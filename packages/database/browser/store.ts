@@ -2,6 +2,7 @@ import { SqliteError, type Database } from "@tursodatabase/database-wasm"
 import type { Dream, SaveInput } from "../../domain/src/dream.ts"
 import { DAY_MS } from "../../domain/src/retention.ts"
 import { JournalError } from "./errors.ts"
+import { forgetContent, protectLegacyRows, readFields, seal, unseal } from "./content.ts"
 import { backfill as backfillLifecycle, isSetAside, lifecycleOf, noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import type { VoiceKeys } from "./voiceKeys.ts"
@@ -249,6 +250,12 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    id: 6,
+    name: "local-content-keys",
+    sql: "CREATE TABLE journal_keys (owner_id TEXT PRIMARY KEY, proof TEXT NOT NULL)",
+    after: protectLegacyRows,
+  },
 ]
 
 interface EntryColumns {
@@ -330,13 +337,13 @@ export function toReceipt(row: ReceiptRow): Dream {
  * the cloud alone keeps the copy already on this phone, marked as expired so it
  * is shown but never sent again. Personal text and tags are never touched.
  */
-export async function readDreamVoice(db: Executor, dreamId: string, now: number): Promise<Dream["voice"] | undefined> {
+export async function readDreamVoice(db: Executor, ownerId: string, dreamId: string, now: number): Promise<Dream["voice"] | undefined> {
   const row:
     | { transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null; expired: number | null }
     | undefined = await db.get(
     `SELECT v.transcript, v.tone, v.expires_at, l.approved_at, l.scope, l.expired
-     FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id WHERE v.dream_id = ?`,
-    dreamId,
+     FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id WHERE v.dream_id = ? AND v.owner_id = ?`,
+    dreamId, ownerId,
   )
   if (row === undefined) return undefined
   if (row.expires_at <= now) {
@@ -348,8 +355,8 @@ export async function readDreamVoice(db: Executor, dreamId: string, now: number)
     if (row.expired !== 1) await db.run("UPDATE dream_voice_life SET expired = 1 WHERE dream_id = ?", dreamId)
   }
   return {
-    transcript: row.transcript,
-    tone: row.tone,
+    transcript: await unseal(ownerId, "dream_voice", dreamId, "transcript", row.transcript),
+    tone: await unseal(ownerId, "dream_voice", dreamId, "tone", row.tone),
     expiresAt: row.expires_at,
     ...(row.expired === 1 || row.expires_at <= now ? { localOnly: true } : {}),
     ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
@@ -376,7 +383,7 @@ export async function readStoredDream(db: Executor, ownerId: string, id: string)
   const row: DreamRow | undefined = await db.get(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
-  return toDream(row.id, row, await readDreamVoice(db, id, Date.now()))
+  return toDream(row.id, await readFields(ownerId, "dreams", id, row), await readDreamVoice(db, ownerId, id, Date.now()))
 }
 
 /** An entry of the journal. One in Recently Deleted, or deleted for good, counts as absent. */
@@ -387,7 +394,8 @@ export async function readDream(db: Executor, ownerId: string, id: string): Prom
 }
 
 export async function readReceipt(db: Executor, ownerId: string, operationId: string): Promise<ReceiptRow | undefined> {
-  return db.get(`SELECT ${RECEIPT_COLUMNS} FROM operations WHERE owner_id = ? AND operation_id = ?`, ownerId, operationId)
+  const row: ReceiptRow | undefined = await db.get(`SELECT ${RECEIPT_COLUMNS} FROM operations WHERE owner_id = ? AND operation_id = ?`, ownerId, operationId)
+  return row && readFields(ownerId, "operations", operationId, row)
 }
 
 export async function assertOwner(tx: Executor, epoch: number): Promise<void> {
@@ -459,8 +467,9 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
       ownerId,
       now,
     )
+  const approved = await Promise.all(voice.map(row => readFields(ownerId, "dream_voice", row.dream_id, row)))
   const byDream = new Map(
-    voice.map((row) => [
+    approved.map((row) => [
       row.dream_id,
       {
         transcript: row.transcript,
@@ -472,7 +481,7 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
       },
     ]),
   )
-  return rows.map((row) => toDream(row.id, row, byDream.get(row.id)))
+  return Promise.all(rows.map(async row => toDream(row.id, await readFields(ownerId, "dreams", row.id, row), byDream.get(row.id))))
 }
 
 /**
@@ -511,8 +520,8 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
       "INSERT INTO dreams (id, owner_id, text, tags, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
       dream.id,
       ownerId,
-      dream.text,
-      JSON.stringify(dream.tags),
+      await seal(ownerId, "dreams", dream.id, "text", dream.text),
+      await seal(ownerId, "dreams", dream.id, "tags", JSON.stringify(dream.tags)),
       dream.createdAt,
       committedAt,
       1,
@@ -521,8 +530,8 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
     if (!current) throw new JournalError("conflict")
     const result = await tx.run(
       "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ? AND revision = ?",
-      input.text,
-      JSON.stringify(input.tags),
+      await seal(ownerId, "dreams", input.id, "text", input.text),
+      await seal(ownerId, "dreams", input.id, "tags", JSON.stringify(input.tags)),
       committedAt,
       input.id,
       ownerId,
@@ -541,9 +550,9 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
     input.operationId,
     dream.id,
     kind,
-    canonical,
-    dream.text,
-    tagJson,
+    await seal(ownerId, "operations", input.operationId, "input", canonical),
+    await seal(ownerId, "operations", input.operationId, "text", dream.text),
+    await seal(ownerId, "operations", input.operationId, "tags", tagJson),
     dream.createdAt,
     dream.updatedAt,
     dream.revision,
@@ -579,8 +588,8 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
   if (row) {
     await tx.run(
       "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ?",
-      dream.text,
-      tags,
+      await seal(ownerId, "dreams", dream.id, "text", dream.text),
+      await seal(ownerId, "dreams", dream.id, "tags", tags),
       dream.updatedAt,
       dream.id,
       ownerId,
@@ -590,8 +599,8 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
       "INSERT INTO dreams (id, owner_id, text, tags, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, 1)",
       dream.id,
       ownerId,
-      dream.text,
-      tags,
+      await seal(ownerId, "dreams", dream.id, "text", dream.text),
+      await seal(ownerId, "dreams", dream.id, "tags", tags),
       dream.createdAt,
       dream.updatedAt,
     )
@@ -608,8 +617,8 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
       "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
       dream.id,
       ownerId,
-      voice.transcript,
-      voice.tone,
+      await seal(ownerId, "dream_voice", dream.id, "transcript", voice.transcript),
+      await seal(ownerId, "dream_voice", dream.id, "tone", voice.tone),
       voice.expiresAt,
     )
     await noteVoiceLife(tx, dream.id, ownerId, voice.approvedAt ?? voice.expiresAt - 30 * DAY_MS, voice.scope ?? "cloud")
@@ -622,7 +631,7 @@ export async function lookup(db: Database, ownerId: string, operationId: string)
   if (!receipt) return null
   const dream = toReceipt(receipt)
   if (isSetAside(await lifecycleOf(db, ownerId, dream.id))) return null
-  const voice = await readDreamVoice(db, dream.id, Date.now())
+  const voice = await readDreamVoice(db, ownerId, dream.id, Date.now())
   return voice === undefined ? dream : { ...dream, voice }
 }
 
@@ -640,6 +649,7 @@ export function toJournalError(cause: unknown): JournalError {
 
 /** Every table that holds rows of one account. The shared tables never lose rows here. */
 const OWNER_TABLES = [
+  "journal_keys",
   "dreams",
   "operations",
   "outbox",
@@ -678,6 +688,7 @@ export async function clearOwner(db: Database, epoch: number, keys: VoiceKeys, o
   for (const name of names) {
     await keys.remove(name)
   }
+  await forgetContent(ownerId)
   // An unreadable key store cannot establish successful erasure.
   if ((await keys.names()).some(name => name.startsWith(prefix))) throw new JournalError("cleanup_pending")
 }

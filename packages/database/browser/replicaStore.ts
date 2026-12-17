@@ -11,6 +11,7 @@ import type { Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
+import { readFields, seal, unseal } from "./content.ts"
 import {
   isSetAside,
   lifecycleOf,
@@ -199,8 +200,8 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     ...(row.audio_expired === 1 ? { expired: true } : {}),
     ...(row.audio_expires_at == null ? {} : { expiresAt: row.audio_expires_at }),
   }))
-  const open: Array<{ record: string }> = await db.all(
-    `SELECT c.record FROM replica_conflicts c
+  const open: Array<{ id: string; record: string }> = await db.all(
+    `SELECT c.id, c.record FROM replica_conflicts c
      WHERE c.owner_id = ? AND NOT EXISTS (
        SELECT 1 FROM lifecycle l WHERE l.owner_id = c.owner_id AND l.id = c.id AND (l.trash IS NOT NULL OR l.purged = 1)
      )
@@ -212,7 +213,8 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,
-    conflicts: open.map((row) => JSON.parse(row.record) as SyncRecord),
+    conflicts: await Promise.all(open.map(async row => JSON.parse(
+      await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord)),
   }
 }
 
@@ -310,7 +312,7 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
       ownerId,
       record.id,
       record.version,
-      JSON.stringify(record),
+      await seal(ownerId, "replica_conflicts", record.id, "record", JSON.stringify(record)),
     )
   }
 
@@ -425,7 +427,8 @@ export async function trashList(db: Database, epoch: number, ownerId: string): P
      WHERE d.owner_id = ? AND l.trash IS NOT NULL AND l.purged = 0`,
     ownerId,
   )
-  return rows
+  const visible = await Promise.all(rows.map(row => readFields(ownerId, "dreams", row.id, row)))
+  return visible
     .map((row) => ({
       id: row.id,
       text: row.text,

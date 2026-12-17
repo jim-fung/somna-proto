@@ -9,6 +9,7 @@ export type JournalErrorCode =
   | "busy"
   | "unavailable"
   | "quota"
+  | "key_missing"
   | "unresponsive"
   | "closed"
   | "cleanup_pending"
@@ -21,6 +22,7 @@ const MESSAGES: Record<JournalErrorCode, string> = {
   busy: "Storage is in use in another tab or window.",
   unavailable: "On-device storage is not available.",
   quota: "On-device storage is full.",
+  key_missing: "The local journal key is unavailable.",
   unresponsive: "Storage did not answer in time.",
   closed: "Storage was closed before the entry was saved.",
   cleanup_pending: "The recording was removed but key deletion could not be verified.",

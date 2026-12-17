@@ -130,7 +130,7 @@ export const SettingsPage = Html.component({
           h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Help.href()).children(Icon(h, Smartphone), "Install help")
         ),
         SyncPanel(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
-        OfflineStatus(h, {}),
+        OfflineStatus(h, { props: { ownerId: h.props.ownerId } }),
         Retention(h, { key: "retention", props: { ownerId: h.props.ownerId } }),
         Trash(h, { key: "trash", props: { ownerId: h.props.ownerId } }),
         AccountPanel(h, {

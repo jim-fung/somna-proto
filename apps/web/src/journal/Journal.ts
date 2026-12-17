@@ -14,6 +14,7 @@ export const JournalCode = Schema.Literals([
   "busy",
   "unavailable",
   "quota",
+  "key_missing",
   "unresponsive",
   "closed",
   "cleanup_pending",
@@ -36,7 +37,7 @@ const codeOf = (error: unknown): JournalCode =>
  * reply, so the operation is looked up before it is ever retried.
  */
 export const certainlyNotCommitted = (code: JournalCode): boolean =>
-  code === "invalid" || code === "conflict" || code === "operation_mismatch" || code === "quota"
+  code === "invalid" || code === "conflict" || code === "operation_mismatch" || code === "quota" || code === "key_missing"
 
 /** What a failure of the device storage means to a person. */
 export const describeCode = (code: JournalCode): string => {
@@ -53,6 +54,8 @@ export const describeCode = (code: JournalCode): string => {
       return "On-device storage did not answer in time."
     case "unavailable":
       return "On-device storage is not available on this phone."
+    case "key_missing":
+      return "This browser can’t unlock its local copy. Try reopening Somna. Check synced dreams on another device before using Clear this phone in Settings. Unsynced entries can’t be recovered without the original key."
     case "invalid":
       return "This entry could not be accepted."
     default:
@@ -81,7 +84,7 @@ export class Journal extends Context.Service<Journal, {
   static readonly layer = Layer.succeed(
     Journal,
     Journal.of({
-      probe: () => attempt(journal.probe),
+      probe: (ownerId) => attempt(() => journal.probe(ownerId)),
       list: (ownerId) => attempt(() => journal.list(ownerId)),
       save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })).pipe(
         Effect.tap(() => Effect.sync(() => localChange(ownerId, input.id)))

@@ -2,6 +2,7 @@ import type { Database } from "@tursodatabase/database-wasm"
 import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
+import { readFields, seal, unseal } from "./content.ts"
 import { noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
@@ -64,7 +65,7 @@ async function readOwned(db: Executor, ownerId: string, id: string): Promise<Rec
   const row: RecordingRow | undefined = await db.get(`SELECT ${COLUMNS} FROM recordings WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
-  return row
+  return readFields(ownerId, "recordings", id, row)
 }
 
 /**
@@ -108,7 +109,7 @@ export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerI
           1,
           "draft",
           1,
-          JSON.stringify(normalizeTags(start.tags)),
+          await seal(ownerId, "recordings", start.id, "tags", JSON.stringify(normalizeTags(start.tags))),
           "",
           "",
           "",
@@ -191,7 +192,8 @@ export async function update(
     const value = patch[field]
     if (value === undefined) continue
     sets.push(`${PATCH_COLUMNS[field]} = ?`)
-    values.push(field === "tags" ? JSON.stringify(normalizeTags(value as readonly string[])) : typeof value === "boolean" ? (value ? 1 : 0) : value)
+    const stored = field === "tags" ? JSON.stringify(normalizeTags(value as readonly string[])) : typeof value === "boolean" ? (value ? 1 : 0) : value
+    values.push(typeof stored === "string" ? await seal(ownerId, "recordings", id, PATCH_COLUMNS[field], stored) : stored)
   }
   return db
     .transactionAsync(async (tx: Tx) => {
@@ -251,6 +253,12 @@ export async function keep(db: Database, epoch: number, ownerId: string, id: str
 export async function installRemote(tx: Executor, ownerId: string, item: RemoteRecording): Promise<void> {
   const row = await readOwned(tx, ownerId, item.id)
   const tags = JSON.stringify(normalizeTags(item.tags))
+  const protectedValues = () => Promise.all([
+    seal(ownerId, "recordings", item.id, "tags", tags),
+    seal(ownerId, "recordings", item.id, "notes", item.notes),
+    seal(ownerId, "recordings", item.id, "transcript", item.transcript),
+    seal(ownerId, "recordings", item.id, "tone", item.tone),
+  ])
   if (!row) {
     await tx.run(
       `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -265,10 +273,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
       1,
       "kept",
       0,
-      tags,
-      item.notes,
-      item.transcript,
-      item.tone,
+      ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
     )
@@ -286,10 +291,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     await tx.run(
       `UPDATE recordings SET tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?,
          revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
-      tags,
-      item.notes,
-      item.transcript,
-      item.tone,
+      ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
       now,
@@ -304,10 +306,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     item.mime,
     item.durationMs,
     item.bytes,
-    tags,
-    item.notes,
-    item.transcript,
-    item.tone,
+    ...await protectedValues(),
     item.toneApproved ? 1 : 0,
     item.analysisUntil ?? null,
     now,
@@ -323,7 +322,7 @@ export const current = (db: Executor, ownerId: string, id: string): Promise<Voic
 export async function list(db: Database, ownerId: string): Promise<VoiceItem[]> {
   await expireGenerated(db, ownerId)
   const rows: RecordingRow[] = await db.all(`SELECT ${COLUMNS} FROM recordings WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
-  return rows.map(toItem)
+  return Promise.all(rows.map(async row => toItem(await readFields(ownerId, "recordings", row.id, row))))
 }
 
 export async function get(db: Database, ownerId: string, id: string): Promise<VoiceItem | null> {
@@ -392,9 +391,9 @@ export async function confirm(
       )
       const receipt = await readReceipt(tx, ownerId, operationId)
       if (prior) {
-        if (prior.input !== canonical || !receipt) throw new JournalError("operation_mismatch")
+        if (await unseal(ownerId, "voice_receipts", operationId, "input", prior.input) !== canonical || !receipt) throw new JournalError("operation_mismatch")
         const original = toReceipt(receipt)
-        const voice = await readDreamVoice(tx, original.id, Date.now())
+        const voice = await readDreamVoice(tx, ownerId, original.id, Date.now())
         return voice === undefined ? original : { ...original, voice }
       }
       // A plain journal save already used this operation id.
@@ -426,8 +425,8 @@ export async function confirm(
           "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
           saved.id,
           ownerId,
-          voice.transcript,
-          voice.tone,
+          await seal(ownerId, "dream_voice", saved.id, "transcript", voice.transcript),
+          await seal(ownerId, "dream_voice", saved.id, "tone", voice.tone),
           voice.expiresAt,
         )
         // The deadline starts at this first approval. No later edit moves it.
@@ -447,7 +446,7 @@ export async function confirm(
         operationId,
         id,
         saved.id,
-        canonical,
+        await seal(ownerId, "voice_receipts", operationId, "input", canonical),
         committedAt,
       )
       return voice === undefined ? saved : { ...saved, voice }

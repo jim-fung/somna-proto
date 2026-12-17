@@ -11,6 +11,7 @@
 import type { Database } from "@tursodatabase/database-wasm"
 import { unlinkDream, type TrainingEdit, type TrainingItem, type TrainingRecord } from "../../domain/src/training.ts"
 import { onDreamPurged } from "./lifecycle.ts"
+import { readFields, seal, unseal } from "./content.ts"
 import { assertOwner, type Executor, type Tx } from "./store.ts"
 
 interface ItemRow {
@@ -78,13 +79,17 @@ const canonical = (item: TrainingItem): string =>
     item.deleted === true,
   ])
 
-const readItem = (db: Executor, ownerId: string, id: string): Promise<ItemRow | undefined> =>
-  db.get(`SELECT ${COLUMNS} FROM training_items WHERE owner_id = ? AND id = ?`, ownerId, id)
+const readItem = async (db: Executor, ownerId: string, id: string): Promise<ItemRow | undefined> => {
+  const row: ItemRow | undefined = await db.get(`SELECT ${COLUMNS} FROM training_items WHERE owner_id = ? AND id = ?`, ownerId, id)
+  return row && readFields(ownerId, "training_items", id, row)
+}
 
-const readMeta = (db: Executor, ownerId: string, id: string): Promise<MetaRow | undefined> =>
-  db.get("SELECT version, operation_id, base, resolve, conflict FROM training_meta WHERE owner_id = ? AND id = ?", ownerId, id)
+const readMeta = async (db: Executor, ownerId: string, id: string): Promise<MetaRow | undefined> => {
+  const row: MetaRow | undefined = await db.get("SELECT version, operation_id, base, resolve, conflict FROM training_meta WHERE owner_id = ? AND id = ?", ownerId, id)
+  return row && readFields(ownerId, "training_meta", id, row)
+}
 
-const writeItem = (tx: Executor, ownerId: string, item: TrainingItem): Promise<{ changes: number }> =>
+const writeItem = async (tx: Executor, ownerId: string, item: TrainingItem): Promise<{ changes: number }> =>
   tx.run(
     `INSERT INTO training_items (owner_id, ${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ownerId,
@@ -95,16 +100,16 @@ const writeItem = (tx: Executor, ownerId: string, item: TrainingItem): Promise<{
     item.technique ?? null,
     item.dreamId ?? null,
     item.sessionId ?? null,
-    item.outcome ?? null,
-    item.note ?? null,
-    item.values === undefined ? null : JSON.stringify(item.values),
+    item.outcome === undefined ? null : await seal(ownerId, "training_items", item.id, "outcome", item.outcome),
+    item.note === undefined ? null : await seal(ownerId, "training_items", item.id, "note", item.note),
+    item.values === undefined ? null : await seal(ownerId, "training_items", item.id, "values_json", JSON.stringify(item.values)),
     item.frequency ?? null,
     item.enabled === undefined ? null : item.enabled ? 1 : 0,
     item.endAt ?? null,
     item.deleted === true ? 1 : 0,
   )
 
-const writeMeta = (tx: Executor, ownerId: string, id: string, meta: MetaRow): Promise<{ changes: number }> =>
+const writeMeta = async (tx: Executor, ownerId: string, id: string, meta: MetaRow): Promise<{ changes: number }> =>
   tx.run(
     "INSERT INTO training_meta (owner_id, id, version, operation_id, base, resolve, conflict) VALUES (?, ?, ?, ?, ?, ?, ?)",
     ownerId,
@@ -113,7 +118,7 @@ const writeMeta = (tx: Executor, ownerId: string, id: string, meta: MetaRow): Pr
     meta.operation_id,
     meta.base,
     meta.resolve,
-    meta.conflict,
+    meta.conflict === null ? null : await seal(ownerId, "training_meta", id, "conflict", meta.conflict),
   )
 
 /**
@@ -163,7 +168,8 @@ export async function state(
   )
   const records: Array<TrainingRecord> = []
   const pending: Array<TrainingEdit> = []
-  for (const row of rows) {
+  const visible = await Promise.all(rows.map(row => readFields(ownerId, "training_items", row.id, row)))
+  for (const row of visible) {
     const item = toItem(row)
     if (row.operation_id !== null && row.operation_id !== undefined) {
       pending.push({ item, base: row.base ?? 0, operationId: row.operation_id, resolve: row.resolve === 1 })
@@ -172,7 +178,8 @@ export async function state(
     records.push({
       item,
       version: row.version ?? 0,
-      ...(row.conflict === null || row.conflict === undefined ? {} : { conflict: JSON.parse(row.conflict) as TrainingItem }),
+      ...(row.conflict == null ? {} : { conflict: JSON.parse(
+        await unseal(ownerId, "training_meta", row.id, "conflict", row.conflict)) as TrainingItem }),
     })
   }
   return { records, pending }
@@ -262,5 +269,8 @@ onDreamPurged(async (tx, ownerId, dreamId) => {
     ownerId,
     dreamId,
   )
-  for (const row of rows) await put(tx, ownerId, unlinkDream(toItem(row)), false)
+  for (const row of rows) {
+    const item = toItem(await readFields(ownerId, "training_items", row.id, row))
+    await put(tx, ownerId, unlinkDream(item), false)
+  }
 })

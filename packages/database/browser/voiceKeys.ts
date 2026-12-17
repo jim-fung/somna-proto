@@ -24,11 +24,11 @@ export const voiceKeyName = (ownerId: string, id: string): string => JSON.string
 
 const unavailable = () => new JournalError("unavailable")
 
-export function openVoiceKeys(): Promise<VoiceKeys> {
+export function openVoiceKeys(database = DATABASE): Promise<VoiceKeys> {
   const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB
   if (!factory) return Promise.reject(unavailable())
   return new Promise<VoiceKeys>((resolve, reject) => {
-    const request = factory.open(DATABASE, 1)
+    const request = factory.open(database, 1)
     request.onupgradeneeded = () => request.result.createObjectStore(STORE)
     request.onerror = request.onblocked = () => reject(unavailable())
     request.onsuccess = () => {

@@ -22,8 +22,8 @@ async function save(ownerId: string, input: SaveInput): Promise<Dream> {
 
 /** On-device journal. `probe` must succeed before a save is offered as available. */
 export const journal = Object.freeze({
-  probe: async (): Promise<void> => {
-    await request({ type: "probe" })
+  probe: async (ownerId: string): Promise<void> => {
+    await request({ type: "probe", ownerId })
   },
   list: async (ownerId: string): Promise<Dream[]> => (await request({ type: "list", ownerId })) as Dream[],
   save,

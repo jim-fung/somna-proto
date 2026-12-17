@@ -38,7 +38,7 @@ export const VoicePatchSchema = Schema.Struct({
 
 /** Everything the page may ask the database worker to do. Decoded again in the worker. */
 export const JournalRequestSchema = Schema.Union([
-  Schema.Struct({ id: RequestId, type: Schema.Literal("probe") }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("probe"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("list"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("save"), ownerId: OwnerIdSchema, input: SaveInputSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("lookup"), ownerId: OwnerIdSchema, operationId: OperationId }),

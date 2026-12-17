@@ -247,7 +247,7 @@ class Coordinator {
       this.show({
         phase: !navigator.onLine ? "offline" : auth ? "auth" : "failed",
         message: auth ? "Sign in again to sync. Your local journal stays available." :
-          "Sync couldn't finish. Your local changes are still here.", transferring: ""
+          "Sync couldn't finish. Check local storage and your connection before retrying.", transferring: ""
       })
       delay = auth ? 60_000 : Math.min(60_000, 1500 * 2 ** Math.min(this.failures++, 6)) + Math.random() * 1200
     } finally {

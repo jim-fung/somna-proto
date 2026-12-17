@@ -9,8 +9,8 @@ import { Button } from "../../../../packages/ui/src/Moonlight.ts"
  * S012 checking, S013 readiness, S014 partial installation): whether it was
  * opened from the home screen, whether the service worker controlling the page
  * holds every app file offline, and whether the journal on this device opens.
- * A pass proves only those two things just now: not a restart offline, not a
- * real phone, and nothing is synced in this version.
+ * The check includes the current owner's local key. Reopening offline and
+ * the state of synchronisation are separate observations.
  */
 
 const Mode = Schema.Literals(["pending", "homeScreen", "browser"])
@@ -87,11 +87,11 @@ const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (
 })
 
 /** Opens the shared journal if needed and leaves it open; the worker is never closed here. */
-const probeStorage = Effect.fn("OfflineStatus.probeStorage")(function* (): Effect.fn.Return<
+const probeStorage = Effect.fn("OfflineStatus.probeStorage")(function* (ownerId: string): Effect.fn.Return<
   typeof StorageState.Type
 > {
   // "busy" means another tab or window holds the journal; every other failure is "failed".
-  return yield* Effect.tryPromise({ try: journal.probe, catch: (cause) => cause }).pipe(
+  return yield* Effect.tryPromise({ try: () => journal.probe(ownerId), catch: (cause) => cause }).pipe(
     Effect.match({
       onSuccess: (): typeof StorageState.Type => "ready",
       onFailure: (cause): typeof StorageState.Type =>
@@ -101,11 +101,12 @@ const probeStorage = Effect.fn("OfflineStatus.probeStorage")(function* (): Effec
 })
 
 class CheckOffline extends Command.Service<CheckOffline>()("somna/install/CheckOffline", {
+  args: { ownerId: Schema.String },
   success: OfflineStatusMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
-    return () =>
-      Effect.all([askServiceWorker(), probeStorage()], { concurrency: 2 }).pipe(
+    return ({ ownerId }) =>
+      Effect.all([askServiceWorker(), probeStorage(ownerId)], { concurrency: 2 }).pipe(
         Effect.map(([files, storage]) => OfflineStatusMessage.CheckedOffline({
           mode: isHomeScreen() ? "homeScreen" : "browser", files, storage
         }))
@@ -159,15 +160,16 @@ const pending = (): OfflineStatusModel => ({
 export const OfflineStatus = Html.component({
   name: "OfflineStatus",
   model: OfflineStatusModel,
+  props: Schema.Struct({ ownerId: Schema.String }),
   message: OfflineStatusMessage,
   restore: false
 }).make({
   init: pending,
   update: {
-    RequestedCheck: ($) => $.run(CheckOffline.make()),
+    RequestedCheck: ($) => $.run(CheckOffline.make({ ownerId: $.props.ownerId })),
     CheckedOffline: ($, { mode, files, storage }) => $.evolve({ mode, files, storage }),
     ClickedRefresh: ($) =>
-      $.evolve({ files: { state: "pending", missing: 0 }, storage: "pending" }).run(CheckOffline.make())
+      $.evolve({ files: { state: "pending", missing: 0 }, storage: "pending" }).run(CheckOffline.make({ ownerId: $.props.ownerId }))
   },
   subscriptions: () => [Subscription.make("check", Stream.make(OfflineStatusMessage.RequestedCheck()))],
   view: (h, model) =>

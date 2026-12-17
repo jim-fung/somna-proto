@@ -16,6 +16,7 @@ import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/reten
 import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
+import { checkpointContent, unlockContent } from "./content.ts"
 import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
@@ -102,6 +103,7 @@ async function open(): Promise<Opened> {
     await db.exec("PRAGMA journal_mode = WAL")
     await db.exec("PRAGMA synchronous = FULL")
     await store.migrate(db)
+    await checkpointContent(db)
     return { db, epoch: await store.claimWriter(db) }
   } catch (cause) {
     await db.close().catch(() => undefined)
@@ -115,6 +117,7 @@ class JournalStore extends Context.Service<
   JournalStore,
   {
     readonly probe: JournalVoid
+    readonly unlock: (ownerId: string) => JournalVoid
     readonly list: (ownerId: string) => Attempt<Dream[]>
     readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
     readonly lookup: (ownerId: string, operationId: string) => Attempt<Dream | null>
@@ -148,6 +151,7 @@ class JournalStore extends Context.Service<
 
       return JournalStore.of({
         probe: attempt(() => store.probe(db, epoch)),
+        unlock: (ownerId) => attempt(() => unlockContent(db, ownerId)),
         list: Effect.fn("JournalStore.list")((ownerId: string) => attempt(() => store.list(db, ownerId))),
         save: Effect.fn("JournalStore.save")((ownerId: string, input: typeof SaveInputSchema.Type) => {
           const prepared = prepareEntry(input)
@@ -217,6 +221,7 @@ const toPatch = (patch: typeof VoicePatchSchema.Type): VoicePatch => ({
 const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Effect<unknown, JournalError, JournalStore> =>
   Effect.gen(function* () {
     const journal = yield* JournalStore
+    if (request.type !== "clear") yield* journal.unlock(request.ownerId)
     switch (request.type) {
       case "probe":
         return yield* journal.probe
