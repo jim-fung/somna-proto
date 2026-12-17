@@ -9,7 +9,9 @@ export function syncKeys(directory: string) {
   const configured = process.env.SOMNA_SYNC_KEY
   if (configured !== undefined && !/^[0-9a-f]{64}$/i.test(configured)) throw new Error("Invalid SOMNA_SYNC_KEY")
   if (!configured && !existsSync(path)) {
-    if (["dreams.db", "audio.db"].some((file) => existsSync(join(directory, file)))) throw new Error("Missing sync key")
+    if (["sync.check", "active-store.seal", "dreams.db", "audio.db"].some((file) => existsSync(join(directory, file)))) {
+      throw new Error("Missing sync key")
+    }
     writeFileSync(path, randomBytes(32), { flag: "wx", mode: 0o600 })
   }
   const master = configured ? Buffer.from(configured, "hex") : readFileSync(path)

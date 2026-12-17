@@ -20,12 +20,13 @@ async function run() {
   const inventory = evidence(root, keys.recovery)
   const accounts = archive.accounts()
   const totals = { accounts: accounts.length, dreams: 0, recordings: 0 }
-  for (const account of accounts) {
-    const status = await archive.inspect(account)
-    totals.dreams += status.dreams
-    totals.recordings += status.recordings
-  }
   if (mode === "verify") {
+    for (const account of accounts) {
+      const status = await archive.inspect(account)
+      totals.dreams += status.dreams
+      totals.recordings += status.recordings
+    }
+    if (inventory !== evidence(root, keys.recovery)) throw boundaryFailure()
     console.log("Verified latest recovery checkpoints", totals)
     return
   }
@@ -38,11 +39,17 @@ async function run() {
   const audio = await openAudio(join(staging, "audio.db"), keys.audio)
   let recovered = 0
   try {
+    // Change numbers are shared across accounts. Import every original row
+    // before expiry can allocate a number another account already owns.
+    for (const account of accounts) {
+      const status = await archive.inspect(account, snapshot => journal.snapshots.importIntoEmpty(snapshot))
+      totals.dreams += status.dreams
+      totals.recordings += status.recordings
+    }
+    await journal.sweep()
     for (const account of accounts) {
       await archive.inspect(account, async (snapshot, read) => {
-        await journal.snapshots.importIntoEmpty(snapshot)
         const owner = snapshot.owner
-        await journal.sweep(owner)
         if (!(await journal.settings(owner)).policy.backupAudio) {
           if (snapshot.media.length) throw boundaryFailure()
           return
@@ -69,7 +76,9 @@ async function run() {
   if (inventory !== evidence(root, keys.recovery) || existsSync(target)) throw boundaryFailure()
   certify(staging, keys.recovery, inventory)
   renameSync(staging, target)
-  console.log("Recovery staged in a separate directory. Live stores are unchanged.", { ...totals, recovered })
+  console.log("Recovery staged in a separate directory. Live stores are unchanged.", {
+    accounts: totals.accounts, dreamsInArchive: totals.dreams, recordingsInArchive: totals.recordings, recordingsRestored: recovered
+  })
 }
 
 try { await run() }

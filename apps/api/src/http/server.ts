@@ -53,7 +53,7 @@ export const HttpServerLive = Layer.effectDiscard(
       (db) => Effect.promise(() => db.close())
     )
     const sync = yield* Effect.acquireRelease(
-      Effect.sync(() => syncApi(config, accounts, journal, keys, location.path, location.epoch)),
+      Effect.sync(() => syncApi(config, accounts, journal, keys, location.path, location.epoch, location.adopted)),
       (service) => Effect.promise(() => service.close())
     )
 

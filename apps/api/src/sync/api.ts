@@ -57,7 +57,7 @@ async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Req
 /** All metadata, including history, uses the account read from Better Auth.
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
 export function syncApi(config: ApiConfigService, accounts: AccountsService, journal: JournalPort,
-  keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string) {
+  keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean) {
   const archive = backups(config.dataDirectory, keys.recovery)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
   const websocket: WebSocketHandler<SocketSession> = {
@@ -118,6 +118,7 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       notify(account)
     }
   }
+  let checkExisting = true
   async function reconcile() {
     await expire()
     await (await audio()).sweep(async (owner, id, complete) => {
@@ -130,6 +131,15 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       }
       return true
     })
+    if (checkExisting) {
+      // Include journals made before backups were introduced and resume work
+      // interrupted after revocation. Never replace inconsistent evidence.
+      for (const owner of await journal.owners()) {
+        const { state } = archive.status(owner)
+        if (state === "pending" || state === "none" || (adopted && state === "ready")) pending.add(owner)
+      }
+      checkExisting = false
+    }
     for (const owner of [...pending]) await preserve(owner)
   }
   const sweep = () => { void serialize(reconcile).catch(() => undefined) }
