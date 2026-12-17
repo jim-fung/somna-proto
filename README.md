@@ -2,6 +2,8 @@
 
 An installable dream journal for the web. This V1 preview syncs kept dreams and unreviewed recordings across devices using the same account and Bun server. Use a disposable email, a unique sample password and fictional material, including for recordings.
 
+See the [V1 coverage and release checklist](docs/v1-coverage.md) for the local walkthrough results, known limits and work left before a phone trial.
+
 ## Run locally
 
 Use Bun 1.4.4. For voice analysis, put `ffmpeg` and `whisper-cli` on the server’s PATH. On this Mac they come from the Homebrew packages `ffmpeg` and `whisper.cpp`. Run these commands from the repository root.
