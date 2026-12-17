@@ -54,7 +54,7 @@ export const LogbookPage = Html.component({
           h.h3.class("entry-title").children(headingOf(dream)),
           excerpt !== null && h.p.class("entry-text").children(excerpt)
         ),
-        dream.tags.length > 0 &&
+        dream.text.trim() !== "" && dream.tags.length > 0 &&
           h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag)))
       )
     }

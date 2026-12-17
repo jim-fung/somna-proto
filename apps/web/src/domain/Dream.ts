@@ -12,6 +12,7 @@ export type Dream = typeof Dream.Type
 
 /** How many tags stay one tap away at night. */
 export const MAX_PINS = 4
+export const MAX_TITLE = 120
 
 type Words = { readonly text: string; readonly tags: ReadonlyArray<string> }
 
@@ -29,10 +30,10 @@ export const composeDream = (title: string, body: string): string => {
 
 export const parseDream = (text: string): { readonly title: string; readonly body: string } => {
   const cut = text.indexOf("\n\n")
-  const oneLine = !text.includes("\n")
-  if (cut < 0) return { title: oneLine ? text.trim() : "", body: oneLine ? "" : text.trim() }
+  const shortLine = !text.includes("\n") && text.trim().length <= MAX_TITLE
+  if (cut < 0) return { title: shortLine ? text.trim() : "", body: shortLine ? "" : text.trim() }
   const title = text.slice(0, cut).trim()
-  if (title === "" || title.includes("\n")) return { title: "", body: text.trim() }
+  if (title === "" || title.includes("\n") || title.length > MAX_TITLE) return { title: "", body: text.trim() }
   return { title, body: text.slice(cut + 2).trim() }
 }
 

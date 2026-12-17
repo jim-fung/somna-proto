@@ -6,10 +6,12 @@ import { Html } from "effect/ui/html"
 import { Button, Icon, Notice, Sheet, Spinner, TextArea, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import {
   DREAM_LIMITS,
+  MAX_TITLE,
   Dream,
   SaveInput,
   composeDream,
   formatStamp,
+  formatTime,
   normalizeTags,
   paragraphs,
   parseDream,
@@ -128,8 +130,8 @@ const sameTags = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =
 
 const canSave = (title: string, body: string, tags: ReadonlyArray<string>): boolean =>
   (title.trim() !== "" || body.trim() !== "" || tags.length > 0) &&
-  body.length <= DREAM_LIMITS.textMaxLength &&
-  title.length <= 120
+  composeDream(title, body).length <= DREAM_LIMITS.textMaxLength &&
+  title.length <= MAX_TITLE
 
 const inFlight = (save: typeof Save.Type | null): boolean =>
   save !== null && (save._tag === "Saving" || save._tag === "Uncertain" || save._tag === "Checking")
@@ -270,12 +272,15 @@ export const DreamPage = Html.component({
 const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream) => {
   const { title, body } = parseDream(dream.text)
   const text = paragraphs(title === "" ? dream.text : body)
+  const edited = new Date(dream.createdAt).toDateString() === new Date(dream.updatedAt).toDateString()
+    ? formatTime(dream.updatedAt)
+    : formatStamp(dream.updatedAt)
   return h.article.class("reading").children(
     h.p.class("eyebrow").children(
       formatStamp(dream.createdAt),
-      dream.revision > 1 ? ` · edited ${formatStamp(dream.updatedAt)}` : ""
+      dream.revision > 1 ? ` · edited ${edited}` : ""
     ),
-    title !== "" && h.h1.class("reading-title").children(title),
+    (title !== "" || text.length === 0) && h.h1.class("reading-title").children(title || "Tags only"),
     text.length > 0 && h.div.class("reading-text").children(text.map((part) => h.p.children(part))),
     dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
     model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),
@@ -324,9 +329,9 @@ const editor = (
       key: "title",
       label: "Title",
       value: model.title,
-      error: model.title.length > 120 ? "Keep the title under 120 characters." : null,
+      error: model.title.length > MAX_TITLE ? `Use up to ${MAX_TITLE} characters for the title.` : null,
       autocomplete: "off",
-      maxlength: 120,
+      maxlength: MAX_TITLE,
       disabled: locked,
       onUpdate: (title) => DreamPageMessage.UpdatedTitle({ title })
     }),
@@ -334,7 +339,9 @@ const editor = (
       key: "body",
       label: "Dream",
       value: model.body,
-      error: model.body.length > DREAM_LIMITS.textMaxLength ? "This dream is too long to keep." : null,
+      error: composeDream(model.title, model.body).length > DREAM_LIMITS.textMaxLength
+        ? "The title and dream together are too long to keep."
+        : null,
       rows: 8,
       disabled: locked,
       onUpdate: (body) => DreamPageMessage.UpdatedBody({ body })
