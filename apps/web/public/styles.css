@@ -965,6 +965,14 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .skeleton-line.is-lg { height: 1.75rem; }
 .skeleton-line:last-child { margin-bottom: 0; }
 
+.log-search { margin: .25rem 0 1rem; }
+.log-search-toggle { display: inline-flex; gap: .5rem; align-items: center; min-height: 44px; }
+.log-search-toggle svg { width: 1.05rem; height: 1.05rem; }
+.log-search-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; padding: .5rem 0; }
+.log-search-fields .mn-input { min-width: 0; max-width: 100%; }
+.log-search-count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  color: var(--ink-2); font-size: var(--text-sm); }
+
 /* Day groups */
 .day + .day { margin-top: 1.75rem; }
 

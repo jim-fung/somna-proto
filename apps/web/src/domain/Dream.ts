@@ -63,13 +63,15 @@ export const paragraphs = (body: string): ReadonlyArray<string> =>
 
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
 const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" })
+const olderDayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" })
 const weekdayFormat = new Intl.DateTimeFormat("en-GB", { weekday: "long" })
 
 /** Local wall-clock `HH:MM`. */
 export const formatTime = (epochMillis: number): string => timeFormat.format(new Date(epochMillis))
 
 /** `17 December` in the device's time zone. */
-export const formatDay = (epochMillis: number): string => dayFormat.format(new Date(epochMillis))
+export const formatDay = (epochMillis: number): string =>
+  (new Date(epochMillis).getFullYear() === new Date().getFullYear() ? dayFormat : olderDayFormat).format(epochMillis)
 
 export const formatWeekday = (epochMillis: number): string => weekdayFormat.format(new Date(epochMillis))
 
