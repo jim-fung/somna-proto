@@ -1,5 +1,10 @@
 import { Context, Effect, Exit, Layer, Schema } from "effect"
+import { join } from "node:path"
+import { Accounts } from "../accounts.ts"
 import { ApiConfig } from "../config.ts"
+import { syncApi, type SocketSession } from "../sync/api.ts"
+import { openJournal } from "../sync/journal.ts"
+import { syncKeys } from "../sync/keys.ts"
 import { isolationHeaders } from "./headers.ts"
 import { HttpRouter } from "./router.ts"
 
@@ -30,24 +35,40 @@ const respond = async (router: HttpRouter["Service"], request: Request): Promise
  */
 export const HttpServerLive = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { port, host, origin, tls } = yield* ApiConfig
+    const config = yield* ApiConfig
+    const { port, host, origin, tls, dataDirectory } = config
+    const accounts = yield* Accounts
     const router = yield* HttpRouter
+    const keys = yield* Effect.try({
+      try: () => syncKeys(dataDirectory),
+      catch: () => new HttpListenError({ port, cause: "Check the Somna synchronization key." })
+    })
+    const journal = yield* Effect.acquireRelease(
+      Effect.tryPromise(() => openJournal(join(dataDirectory, "dreams.db"), keys.journal)),
+      (db) => Effect.promise(() => db.close())
+    )
+    const sync = yield* Effect.acquireRelease(
+      Effect.sync(() => syncApi(config, accounts, journal, keys.audio)),
+      (service) => Effect.promise(() => service.close())
+    )
 
     const server = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
-          Bun.serve({
+          Bun.serve<SocketSession>({
             hostname: host,
             ...(tls ? { tls } : {}),
             port,
             // Voice analysis can hold a request for minutes; an idle connection is otherwise closed sooner.
             idleTimeout: 255,
-            fetch: (request) => respond(router, request),
+            websocket: sync.websocket,
+            fetch: (request, server) => new URL(request.url).pathname.startsWith("/api/sync/")
+              ? sync.handle(request, server) : respond(router, request),
             error: internalError
           }),
         catch: (cause) => new HttpListenError({ port, cause })
       }),
-      (server) => Effect.sync(() => server.stop())
+      (server) => Effect.promise(() => server.stop(true))
     )
 
     if (server.port !== port) {
