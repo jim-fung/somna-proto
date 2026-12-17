@@ -1,0 +1,232 @@
+import { Schema } from "effect"
+import { Component, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Button } from "../../../../../packages/ui/src/index.ts"
+import { TrainingItem, TrainingRecord, removedItem } from "../../../../../packages/domain/src/training.ts"
+import { Dream } from "../../domain/Dream.ts"
+import { ToolProps, action, duration, live, minutes, saveItems, saveLayer } from "./Shared.ts"
+
+const Step = Schema.Struct({ title: Schema.String, body: Schema.String })
+
+/** One rehearsal: its name, a line about it, and its steps in order. */
+export const Plan = Schema.Struct({
+  technique: Schema.Literals(["mild", "wild"]),
+  title: Schema.String,
+  intro: Schema.String,
+  steps: Schema.Array(Step)
+})
+export type Plan = typeof Plan.Type
+
+export const mildPlan: Plan = {
+  technique: "mild",
+  title: "MILD rehearsal",
+  intro: "Revisit a scene and practise recognising it as a dream. Take each step at your own pace.",
+  steps: [
+    { title: "Settle", body: "Lie still and let your body relax, as if going to sleep." },
+    { title: "Recall", body: "Bring back your last dream in as much detail as you can." },
+    { title: "Intend", body: "Choose a short phrase in your own words about remembering to recognise a dream." },
+    { title: "Rehearse", body: "Picture yourself back in that dream, spotting the clue and realising you are dreaming." },
+    { title: "Release", body: "Return to the intention gently each time your mind wanders, and let sleep come." }
+  ]
+}
+
+export const wildPlan: Plan = {
+  technique: "wild",
+  title: "WILD rehearsal",
+  intro: "Notice what changes as you fall asleep. Stop whenever you like.",
+  steps: [
+    { title: "Settle", body: "After waking, lie still and let your body grow heavy. If it feels unpleasant, roll over and sleep normally." },
+    { title: "Watch", body: "Notice the images behind your eyelids without gripping them." },
+    { title: "Sink", body: "Rest your attention on one passing sensation." },
+    { title: "Enter", body: "When a scene forms, step into it gently." },
+    { title: "Confirm", body: "Look at your hands and ask yourself whether you are dreaming." }
+  ]
+}
+
+const Message = UiSchema.TaggedEnum({
+  Begin: {},
+  Next: {},
+  Stop: {},
+  Pause: {},
+  Resume: {},
+  StartOver: {},
+  Discard: {},
+  /** Saved, with where the rehearsal stands now. */
+  Saved: { id: Schema.NullOr(Schema.String), at: Schema.Number, step: Schema.Number, status: Schema.String },
+  Failed: {}
+})
+
+const Model = Schema.Struct({
+  /** The rehearsal's one identity, from its first step to its last. */
+  id: Schema.NullOr(Schema.String),
+  at: Schema.Number,
+  /** The step being read, from zero. */
+  step: Schema.Number,
+  busy: Schema.Boolean,
+  status: Schema.NullOr(Schema.String)
+})
+
+const rest = { id: null, at: 0, step: 0, busy: false, status: null }
+
+const isPausedStep = (item: TrainingItem, technique: string): boolean =>
+  item.kind === "step" && item.technique === technique
+
+/** The rehearsal left unfinished: the newest step record of this technique. */
+const pausedIn = (records: ReadonlyArray<TrainingRecord>, dreams: ReadonlyArray<Dream>, technique: string): TrainingItem | undefined =>
+  live(records, dreams)
+    .filter((item) => isPausedStep(item, technique))
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+
+const stepOf = (item: TrainingItem, count: number): number => {
+  const found = /^Step (\d+) of/.exec(item.values?.[0] ?? "")
+  return Math.min(count, Math.max(1, found === null ? 1 : Number(found[1])))
+}
+
+/**
+ * A self-paced rehearsal, MILD or WILD. Each step reached is kept at once
+ * under one identity, so leaving is a pause: the rehearsal resumes at the
+ * same step, starts over, or is discarded. Only a finished or deliberately
+ * stopped rehearsal counts as practice.
+ */
+export const Rehearsal = Html.component({
+  name: "RehearsalExercise",
+  props: Schema.Struct({ ...ToolProps.fields, plan: Plan }),
+  model: Model,
+  message: Message,
+  restore: false
+}).make({
+  init: () => rest,
+  update: {
+    Begin: ($) => {
+      if ($.model.busy || $.model.id !== null) return $.model
+      const { technique, steps } = $.props.plan
+      const at = Date.now()
+      const id = crypto.randomUUID()
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, [{ ...action("step", technique, at), id, values: [`Step 1 of ${steps.length}`] }], (saved) =>
+          saved ? Message.Saved({ id, at, step: 0, status: "" }) : Message.Failed()
+        )
+      )
+    },
+    Next: ($) => {
+      const id = $.model.id
+      if ($.model.busy || id === null) return $.model
+      const { technique, steps } = $.props.plan
+      const reached = $.model.step + 2
+      const at = $.model.at
+      if (reached <= steps.length) {
+        return $.evolve({ busy: true, status: null }).run(
+          saveItems($.props.ownerId, [{ id, kind: "step", at, updatedAt: Date.now(), technique, values: [`Step ${reached} of ${steps.length}`] }], (saved) =>
+            saved ? Message.Saved({ id, at, step: reached - 1, status: "" }) : Message.Failed()
+          )
+        )
+      }
+      const done = steps.length
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, [{
+          id, kind: "step", at, updatedAt: Date.now(), deleted: true
+        }, {
+          id: "rehearsal:" + id, kind: "practice", at, updatedAt: Date.now(), technique,
+          outcome: `Completed ${done} steps`,
+          values: [`Steps ${done} of ${done}`]
+        }], (saved) =>
+          saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Rehearsal complete. Sleep well." }) : Message.Failed()
+        )
+      )
+    },
+    // Ending early is still a rehearsal; it is kept as practice with the step reached.
+    Stop: ($) => {
+      const id = $.model.id
+      if ($.model.busy || id === null) return $.model
+      const { technique, steps } = $.props.plan
+      const at = $.model.at
+      const reached = $.model.step + 1
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, [{
+          id, kind: "step", at, updatedAt: Date.now(), deleted: true
+        }, {
+          id: "rehearsal:" + id, kind: "practice", at, updatedAt: Date.now(), technique,
+          outcome: `Stopped at step ${reached} of ${steps.length}`,
+          values: [`Steps ${reached} of ${steps.length}`]
+        }], (saved) =>
+          saved ? Message.Saved({ id: null, at: 0, step: 0, status: `Saved. You stopped at step ${reached}.` }) : Message.Failed()
+        )
+      )
+    },
+    Pause: ($) =>
+      $.model.id === null || $.model.busy ? $.model : rest,
+    Resume: ($) => {
+      const paused = pausedIn($.props.records, $.props.dreams, $.props.plan.technique)
+      return paused === undefined || $.model.busy
+        ? $.model
+        : { ...rest, id: paused.id, at: paused.at, step: stepOf(paused, $.props.plan.steps.length) - 1 }
+    },
+    StartOver: ($) => {
+      const paused = pausedIn($.props.records, $.props.dreams, $.props.plan.technique)
+      if (paused === undefined || $.model.busy || $.model.id !== null) return $.model
+      const { technique, steps } = $.props.plan
+      const at = Date.now()
+      const id = crypto.randomUUID()
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, [
+          removedItem(paused),
+          { ...action("step", technique, at), id, values: [`Step 1 of ${steps.length}`] }
+        ], (saved) => (saved ? Message.Saved({ id, at, step: 0, status: "" }) : Message.Failed()))
+      )
+    },
+    Discard: ($) => {
+      const paused = pausedIn($.props.records, $.props.dreams, $.props.plan.technique)
+      if (paused === undefined || $.model.busy || $.model.id !== null) return $.model
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, [removedItem(paused)], (saved) =>
+          saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Rehearsal discarded." }) : Message.Failed()
+        )
+      )
+    },
+    Saved: ($, saved) => ({ busy: false, id: saved.id, at: saved.at, step: saved.step, status: saved.status === "" ? null : saved.status }),
+    Failed: ($) => $.evolve({ busy: false, status: "Couldn't save. Please try again." })
+  },
+  view: (h, m) => {
+    const plan = h.props.plan
+    const count = plan.steps.length
+    const disabled = m.busy
+    return h.div.class("ex").children(
+      h.section.class("ex-card").children(
+        h.h3.class("ex-title").children(plan.title),
+        h.p.class("ex-copy").children(plan.intro),
+        m.id === null
+          ? (() => {
+              const paused = pausedIn(h.props.records, h.props.dreams, plan.technique)
+              return paused === undefined
+                ? h.div.class("ex-stack").children(
+                    h.p.class("ex-copy").children(`${count} short steps. Your place is kept if you leave part-way.`),
+                    Button(h, { variant: "primary", size: "sm", disabled, onPress: Message.Begin() }).children("Begin")
+                  )
+                : h.div.class("ex-stack").children(
+                    h.p.class("ex-copy").children(`Paused at step ${stepOf(paused, count)} of ${count}.`),
+                    h.div.class("ex-row").children(
+                      Button(h, { variant: "primary", size: "sm", disabled, onPress: Message.Resume() }).children("Resume"),
+                      Button(h, { variant: "ghost", size: "sm", disabled, onPress: Message.StartOver() }).children("Start over"),
+                      Button(h, { variant: "quiet", size: "sm", disabled, onPress: Message.Discard() }).children("Discard")
+                    )
+                  )
+            })()
+          : (() => {
+              const step = plan.steps[m.step] ?? plan.steps[count - 1]!
+              const last = m.step + 1 === count
+              return h.div.class("ex-stack").children(
+                h.p.class("ex-tally").attr("aria-live", "polite").children(`Step ${m.step + 1} of ${count}`),
+                h.h4.class("ex-name").children(step.title),
+                h.p.class("ex-scene").children(step.body),
+                h.div.class("ex-row").children(
+                  Button(h, { variant: "primary", size: "sm", disabled, onPress: Message.Next() }).children(last ? "Finish" : "Next step"),
+                  Button(h, { variant: "ghost", size: "sm", disabled, onPress: Message.Pause() }).children("Pause"),
+                  Button(h, { variant: "quiet", size: "sm", disabled, onPress: Message.Stop() }).children("Finish early")
+                )
+              )
+            })(),
+        m.status !== null && h.p.class("ex-status").attr("role", "status").children(m.status)
+      )
+    )
+  }
+}).pipe(Component.provide(saveLayer))

@@ -1,0 +1,17 @@
+.ex, .ex-card, .ex-stack, .ex-target { display: flex; flex-direction: column; min-width: 0; gap: .9rem; }
+.ex-card, .ex-target { padding: 1rem; border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.ex-title, .ex-name { font-family: var(--font-read); color: var(--ink); margin: 0; font-size: 1.35rem; line-height: 1.22; }
+.ex-name { font-size: 1.12rem; }
+.ex-scene { padding: 1rem; color: var(--ink); background: var(--accent-soft); border-radius: var(--radius-md);
+  font-family: var(--font-read); font-size: 1.25rem; line-height: 1.5; }
+.ex-copy, .ex-tally { color: var(--ink-2); font-size: .9rem; line-height: 1.5; }
+.ex-row { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.ex-status { color: var(--accent); font-size: .9rem; font-weight: 500; }
+.ex .mn-choice { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.6rem), 1fr)); gap: .45rem; }
+.ex .mn-choice-item { min-width: 0; }
+.ex [role=radiogroup]::before { content: attr(aria-label); grid-column: 1/-1; margin-top: .35rem; color: var(--ink-2); font-size: .85rem; }
+.ex .mn-btn { flex: 1 1 auto; }
+.tr-questions { margin-block: 1rem; width: 100%; text-align: left; }
+.tr-questions .tr-entry { padding-block: .55rem; }
+.tr-questions h2 { font-size: 1.2rem; }
+@media (max-width: 365px) { .ex-card { padding: .8rem; } .ex .mn-choice { grid-template-columns: 1fr; } }

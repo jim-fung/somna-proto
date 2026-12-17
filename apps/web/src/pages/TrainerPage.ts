@@ -6,6 +6,7 @@ import { Button, ChoiceGroup, Theme } from "../../../../packages/ui/src/index.ts
 import { Frequency, Technique, techniques, type TrainingItem } from "../../../../packages/domain/src/training.ts"
 import { ListDreams } from "../journal/Status.ts"
 import { ListTraining, SaveTraining } from "../trainer/Data.ts"
+import { Exercises } from "../trainer/Exercises.ts"
 import { History } from "../trainer/History.ts"
 import { Sessions } from "../trainer/Sessions.ts"
 import { Timing } from "../trainer/Timing.ts"
@@ -109,6 +110,7 @@ export const TrainerPage = Html.component({
           ),
           m.status && h.p.class("tr-note").attr("role", "status").children(m.status)
         ),
+        enabled && Exercises(h, { key: "exercise-" + selected, props: { ...common, technique: selected } }),
         Button(h, { variant: "ghost", onPress: Message.Read({ technique: null }) }).children("All techniques")
       )
     }
