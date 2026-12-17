@@ -1,7 +1,7 @@
 import { ArrowLeft, Check, Pencil } from "lucide"
 import { Effect, Layer, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Head, UiSchema } from "effect/ui"
+import { Command, Component, Head, Router, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Icon, Notice, Sheet, Spinner, TextArea, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import {
@@ -49,6 +49,7 @@ export const DreamPageMessage = UiSchema.TaggedEnum({
   CheckedSave: { dream: Schema.NullOr(Dream) },
   FailedCheck: {},
   ClickedBackToEdit: {},
+  AttemptedLeave: { attempt: Router.Attempt },
   ConfirmedDiscard: {},
   CancelledDiscard: {},
   ClickedRetryLoad: {}
@@ -117,6 +118,7 @@ const DreamPageModel = Schema.Struct({
   save: Schema.NullOr(Save),
   input: Schema.NullOr(SaveInput),
   discardOpen: Schema.Boolean,
+  leaving: Schema.NullOr(Router.Attempt),
   attempt: Schema.Number,
   justSaved: Schema.Boolean
 })
@@ -144,6 +146,7 @@ const blank: DreamPageModel = {
   save: null,
   input: null,
   discardOpen: false,
+  leaving: null,
   attempt: 0,
   justSaved: false
 }
@@ -229,11 +232,17 @@ export const DreamPage = Html.component({
     CheckedSave: ($, { dream }) =>
       dream === null ? $.evolve({ save: Save.Missing() }) : readingModel({ ...$.model, justSaved: true }),
     FailedCheck: ($) => $.evolve({ save: Save.Uncertain() }),
-    ClickedBackToEdit: ($) => $.evolve({ save: null, input: null }),
-    ConfirmedDiscard: ($) => readingModel($.model),
-    CancelledDiscard: ($) => $.evolve({ discardOpen: false }),
+    ClickedBackToEdit: ($) => inFlight($.model.save) ? $.model : $.evolve({ save: null, input: null }),
+    AttemptedLeave: ($, { attempt }) => $.evolve({ discardOpen: true, leaving: attempt }),
+    ConfirmedDiscard: ($) => $.model.leaving === null ? readingModel($.model) :
+      $.set(readingModel($.model)).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop)),
+    CancelledDiscard: ($) => $.evolve({ discardOpen: false, leaving: null }),
     ClickedRetryLoad: ($) => $.evolve({ attempt: (attempt) => attempt + 1 })
   },
+  subscriptions: ({ model, queries }) => [
+    model.mode._tag === "Editing" && !inFlight(model.save) && dirty(model, current(queries.dream)) &&
+      Router.blocked("edit", (attempt) => DreamPageMessage.AttemptedLeave({ attempt }))
+  ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Dream")],
   view: (h, model) =>
     h.div.class("page page-dream").children(
@@ -304,7 +313,7 @@ const saveNote = (h: Html.H<typeof DreamPageMessage.Type>, save: typeof Save.Typ
   if (save._tag === "Uncertain") {
     return Notice(h, {
       tone: "offline",
-      children: ["No confirmation yet. Check this save before trying again; a check can never make a second entry."]
+      children: ["No confirmation yet. Check this save before trying again. Checking won't create a second entry."]
     })
   }
   return Notice(h, {
@@ -354,7 +363,7 @@ const editor = (
     save !== null && h.div.class("save-note").children(
       saveNote(h, save),
       h.div.class("composer-actions").children(
-        (retryable || save._tag === "Uncertain") &&
+        retryable &&
           Button(h, { variant: "ghost", onPress: DreamPageMessage.ClickedBackToEdit() }).children("Back to your words"),
         retryable && Button(h, { variant: "primary", onPress: DreamPageMessage.RequestedRetry() }).children("Retry this save"),
         save._tag === "Uncertain" &&

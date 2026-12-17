@@ -1,7 +1,7 @@
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { CircleAlert, Check, ChevronRight, Moon, Pencil, Plus, Tag as TagIcon, Mic } from "lucide"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Head, UiSchema } from "effect/ui"
+import { Command, Component, Head, Router, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Landscape, Reflection, Notice, Sheet, Spinner, TextArea, Theme } from "../../../../packages/ui/src/index.ts"
 import {
@@ -57,6 +57,7 @@ export const CapturePageMessage = UiSchema.TaggedEnum({
   FailedCheck: {},
   ClickedBackToWords: {},
   ClickedDiscard: {},
+  AttemptedLeave: { attempt: Router.Attempt },
   ConfirmedDiscard: {},
   CancelledDiscard: {},
   ClickedNewDream: {},
@@ -131,7 +132,7 @@ const hasContent = (text: string, tags: ReadonlyArray<string>): boolean => text.
 const canKeep = (text: string, tags: ReadonlyArray<string>): boolean =>
   hasContent(text, tags) && text.length <= DREAM_LIMITS.textMaxLength && tags.length <= DREAM_LIMITS.maxTags
 
-const home = { phase: Phase.Home(), text: "", tags: [], save: null, input: null, discardOpen: false }
+const home = { phase: Phase.Home(), text: "", tags: [], save: null, input: null, discardOpen: false, leaving: null }
 
 const CapturePageModel = Schema.Struct({
   phase: Phase,
@@ -139,7 +140,8 @@ const CapturePageModel = Schema.Struct({
   tags: Schema.Array(Schema.String),
   save: Schema.NullOr(Save),
   input: Schema.NullOr(SaveInputSchema),
-  discardOpen: Schema.Boolean
+  discardOpen: Schema.Boolean,
+  leaving: Schema.NullOr(Router.Attempt)
 })
 
 /**
@@ -205,11 +207,18 @@ export const CapturePage = Html.component({
         : $.model,
     ClickedDiscard: ($) =>
       hasContent($.model.text, $.model.tags) ? $.evolve({ discardOpen: true }) : $.set(home),
-    ConfirmedDiscard: () => home,
-    CancelledDiscard: ($) => $.evolve({ discardOpen: false }),
+    AttemptedLeave: ($, { attempt }) => $.evolve({ discardOpen: true, leaving: attempt }),
+    ConfirmedDiscard: ($) => $.model.leaving === null ? home :
+      $.set(home).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop)),
+    CancelledDiscard: ($) => $.evolve({ discardOpen: false, leaving: null }),
     ClickedNewDream: () => home,
     ClickedReturnToSleep: ($) => ({ ...home, phase: Phase.Resting() })
   },
+  subscriptions: ({ model }) => [
+    model.phase._tag === "Composing" && hasContent(model.text, model.tags) &&
+      (model.save === null || model.save._tag === "Rejected" || model.save._tag === "Missing") &&
+      Router.blocked("capture", (attempt) => CapturePageMessage.AttemptedLeave({ attempt }))
+  ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Capture")],
   view: (h, model) => {
     const save = model.save
@@ -323,19 +332,7 @@ export const CapturePage = Html.component({
             disabled: !keepable,
             focusableWhenDisabled: true
           }).children(Icon(h, Check), "Keep dream")
-        ),
-        Sheet(h, {
-          open: model.discardOpen,
-          title: "Leave this dream?",
-          description: "The words and tags you started won't be kept.",
-          onRequestClose: () => CapturePageMessage.CancelledDiscard(),
-          children: [
-            h.div.class("composer-actions").children(
-              Button(h, { variant: "tonal", class: "mn-wide", onPress: CapturePageMessage.CancelledDiscard() }).children("Keep writing"),
-              Button(h, { variant: "danger", class: "mn-wide", onPress: CapturePageMessage.ConfirmedDiscard() }).children("Discard")
-            )
-          ]
-        })
+        )
       )
     }
 
@@ -362,7 +359,19 @@ export const CapturePage = Html.component({
         save !== null && save._tag === "Saved" ? savedView(save.dream)
         : inProgress ? progressView()
         : composing ? composerView()
-        : homeView()
+        : homeView(),
+        Sheet(h, {
+          open: model.discardOpen,
+          title: "Leave this dream?",
+          description: "The words and tags you started won't be kept.",
+          onRequestClose: () => CapturePageMessage.CancelledDiscard(),
+          children: [
+            h.div.class("composer-actions").children(
+              Button(h, { variant: "tonal", class: "mn-wide", onPress: CapturePageMessage.CancelledDiscard() }).children("Keep writing"),
+              Button(h, { variant: "danger", class: "mn-wide", onPress: CapturePageMessage.ConfirmedDiscard() }).children("Discard")
+            )
+          ]
+        })
       )
     )
   }
