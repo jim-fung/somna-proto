@@ -19,14 +19,23 @@ export const VoiceItem = Schema.Struct({
   notes: Schema.String,
   transcript: Schema.String,
   tone: Schema.String,
-  toneApproved: Schema.Boolean
+  toneApproved: Schema.Boolean,
+  analysisUntil: Schema.optionalKey(Schema.Number)
 })
 export type VoiceItem = typeof VoiceItem.Type
 
 export type VoicePatch = Partial<Pick<VoiceItem,
-  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved"
+  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil"
 >>
 export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags">
+
+/** Approved machine-derived fields have a separate lifetime from personal notes. */
+export const VoiceApproval = Schema.Struct({
+  transcript: Schema.String,
+  tone: Schema.String,
+  days: Schema.Literals([7, 30, 90])
+})
+export type VoiceApproval = typeof VoiceApproval.Type
 
 /** One local writer. Sequence numbers start at zero. New recordings start as interrupted drafts. */
 export interface VoiceService {
@@ -38,7 +47,7 @@ export interface VoiceService {
   get(ownerId: string, id: string): Promise<VoiceItem | null>
   audio(ownerId: string, id: string): Promise<Blob>
   /** Commit approved words/tags and remove the audio in one transaction. Replays return the original result. */
-  confirm(ownerId: string, id: string, expectedRevision: number, operationId: string, text: string, tags: ReadonlyArray<string>): Promise<Dream>
+  confirm(ownerId: string, id: string, expectedRevision: number, operationId: string, text: string, tags: ReadonlyArray<string>, approval?: VoiceApproval): Promise<Dream>
   /** Explicit, irreversible discard. Never use as a fallback for a failed confirmation. */
   discard(ownerId: string, id: string, expectedRevision: number): Promise<void>
 }

@@ -16,6 +16,7 @@ export type Dream = {
   createdAt: number
   updatedAt: number
   revision: number
+  voice?: { transcript: string; tone: string; expiresAt: number }
 }
 
 /**
@@ -55,6 +56,11 @@ export const DreamSchema = Schema.Struct({
   createdAt: EpochMillis,
   updatedAt: EpochMillis,
   revision: Revision,
+  voice: Schema.optionalKey(Schema.Struct({
+    transcript: EntryText,
+    tone: Schema.String,
+    expiresAt: EpochMillis,
+  })),
 })
 
 export const SaveInputSchema = Schema.Struct({
