@@ -69,6 +69,27 @@ const unlock = (): void => {
 }
 
 /**
+ * Tells this window that it is locked. The other tabs hear it as a storage
+ * event; the window that wrote the lock has to be told separately. If that
+ * cannot be done, the page starts over on the locked surface rather than
+ * leave a private view on screen.
+ */
+const announceLock = (): void => {
+  try {
+    window.dispatchEvent(new StorageEvent("storage", { key: LOCK_KEY, newValue: "1" }))
+  } catch {
+    window.location.reload()
+  }
+}
+export { announceLock }
+
+/** Locks for the account bound right now. The lock and the cleared binding reach every tab at once. */
+export const lockBound = (): void => {
+  lock()
+  clear()
+}
+
+/**
  * Which account this installation is bound to: an opaque id, written once a
  * session has been verified and removed on sign-out. An ordinary expired
  * session leaves it in place, so the eligible local journal stays open.
@@ -84,8 +105,12 @@ export class Binding extends Context.Service<Binding, {
   readonly locked: () => boolean
   readonly lock: () => void
   readonly unlock: () => void
+  /** Locks and clears the binding now, in every tab. Nothing is erased. */
+  readonly lockBound: () => void
+  /** Tells this window about a lock it wrote itself. Call it once the local state is in place. */
+  readonly announceLock: () => void
 }>()("somna/account/Binding") {
-  static readonly layer = Layer.sync(Binding, () => Binding.of({ read, set, clear, locked, lock, unlock }))
+  static readonly layer = Layer.sync(Binding, () => Binding.of({ read, set, clear, locked, lock, unlock, lockBound, announceLock }))
 }
 
 export const bindingKey = KEY

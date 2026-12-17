@@ -98,6 +98,7 @@ export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-trash-list"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-trash"), ownerId: OwnerIdSchema, recordingId: RecordingId, action: TrashAction }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-settings"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("clear"), ownerId: OwnerIdSchema }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type

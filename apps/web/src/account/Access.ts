@@ -4,6 +4,7 @@ import { Html, HtmlSubscription } from "effect/ui/html"
 import { Account, Auth } from "./Auth.ts"
 import { journal } from "../../../../packages/database/browser/index.ts"
 import { Binding, bindingKey, lockKey, parseBinding, parseLock } from "./Binding.ts"
+import { checkDevices, clearRevoked, hasDevice, isRevoked, registerDevice } from "./Devices.ts"
 
 /** What the last session check established. */
 export const SessionState = UiSchema.TaggedEnum({
@@ -79,17 +80,32 @@ class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckS
     const binding = yield* Binding
     return () =>
       Effect.gen(function* () {
+        // A lock or a removal waiting on the server is applied before anything
+        // private is shown, whether this tab is signed in or not.
+        yield* Effect.promise(checkDevices)
         // An explicit sign-out holds until a fresh explicit login: nothing is
         // asked of the network, and a session the server may still hold is not let in.
         if (binding.locked()) return AccessMessage.ResolvedSignOut()
-        const answer = yield* auth.session.pipe(
+        const settled = yield* auth.session.pipe(
           Effect.match({
-            onSuccess: (account) => AccessMessage.ResolvedSession({ account, bound: binding.read() }),
-            onFailure: () => AccessMessage.FailedSessionCheck({ bound: binding.read() })
+            onSuccess: (account) => ({ verified: true as const, account }),
+            onFailure: () => ({ verified: false as const })
           })
         )
         // Signed out in another tab while this check was in flight.
-        return binding.locked() ? AccessMessage.ResolvedSignOut() : answer
+        if (binding.locked()) return AccessMessage.ResolvedSignOut()
+        if (!settled.verified) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
+        if (settled.account !== null && isRevoked(settled.account.id)) {
+          // Locked while signed out. A session the server still holds does not
+          // reopen the journal; only a fresh explicit login does.
+          if (binding.read() === settled.account.id) {
+            binding.lockBound()
+            binding.announceLock()
+            return AccessMessage.ResolvedSignOut()
+          }
+          return AccessMessage.ResolvedSession({ account: null, bound: binding.read() })
+        }
+        return AccessMessage.ResolvedSession({ account: settled.account, bound: binding.read() })
       })
   }))
 }
@@ -117,8 +133,21 @@ class Bind extends Command.Service<Bind>()("somna/account/Bind", { args: { accou
     const binding = yield* Binding
     return ({ accountId, explicit }) => Effect.sync(() => {
       if (explicit || !binding.locked()) binding.set(accountId)
+      // An explicit verified login also lifts a lock this device was told about, even if registering it failed.
+      if (explicit) clearRevoked(accountId)
     })
   }))
+}
+
+/**
+ * Registers this installation as a device of the verified account, when it
+ * has no credential for it yet. Silent: a failure leaves the journal as it is
+ * and is tried again at the next verified session.
+ */
+class RegisterDevice extends Command.Service<RegisterDevice>()("somna/account/RegisterDevice", { args: { accountId: Schema.String } }) {
+  static readonly layer = this.toLayer(Effect.succeed(({ accountId }) =>
+    Effect.promise(() => registerDevice(accountId)).pipe(Effect.ignore)
+  ))
 }
 
 class ReleaseJournal extends Command.Service<ReleaseJournal>()("somna/account/ReleaseJournal", {}) {
@@ -186,7 +215,7 @@ export const Access = Html.component({
       }
       if (account !== null) {
         const same = open !== null && open.ownerId === account.id
-        return $.evolve({
+        const step = $.evolve({
           status: AccessStatus.Open({
             ownerId: account.id,
             account,
@@ -196,6 +225,8 @@ export const Access = Html.component({
           generation: same ? keepGeneration : nextGeneration,
           checking: null
         }).run(Bind.make({ accountId: account.id, explicit: false }))
+        // A verified session on a device without a credential for the account registers it here.
+        return hasDevice(account.id) ? step : step.run(RegisterDevice.make({ accountId: account.id }))
       }
       // No session. A bound installation keeps its local journal.
       if (bound !== null) {
@@ -324,6 +355,6 @@ export const Access = Html.component({
 
 // A hosted provider carries no Layers of its own: the root lists this Layer
 // beside `Access`, so its Commands resolve where the provider is hosted.
-export const accessLayers = Layer.mergeAll(CheckSession.layer, SignOut.layer, Bind.layer, ReleaseJournal.layer).pipe(
-  Layer.provide([Binding.layer, Auth.layer])
-)
+export const accessLayers = Layer.mergeAll(
+  CheckSession.layer, SignOut.layer, Bind.layer, RegisterDevice.layer, ReleaseJournal.layer
+).pipe(Layer.provide([Binding.layer, Auth.layer]))

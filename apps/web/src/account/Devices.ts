@@ -1,0 +1,353 @@
+/**
+ * This installation as a device of each account it has signed into.
+ *
+ * A verified sign-in registers the installation and stores one status-only
+ * credential per account, outside the session. With it the device can ask
+ * whether it was locked or whether the account was deleted, also after
+ * signing out and with an expired session. The credential cannot open a
+ * journal or upload anything.
+ *
+ * The server is asked on launch, on return to the foreground, on reconnect
+ * and at a slow interval while a credential exists. A lock or removal is
+ * applied here first and acknowledged only once that succeeded, so a failed
+ * cleanup is simply tried again. Nothing here puts a token in a URL or a log.
+ */
+import { Schema } from "effect"
+import { journal } from "../../../../packages/database/browser/index.ts"
+import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
+
+const DEVICE_PREFIX = "somna.device.v1:"
+const CLOSURE_PREFIX = "somna.closure.v1:"
+/** Slow enough to stay quiet, quick enough to notice a lock made elsewhere. */
+const POLL_MS = 15_000
+const TIMEOUT_MS = 8_000
+
+const Decision = Schema.Literals(["active", "lock", "erase"])
+
+const RegisterReply = Schema.Struct({
+  deviceId: Schema.String,
+  token: Schema.String,
+  revision: Schema.Number
+})
+
+/** `receipt` is a short opaque reference. `receiptToken` exchanges the credential for a closure-only handle. */
+const StatusReply = Schema.Struct({
+  deviceId: Schema.String,
+  revision: Schema.Number,
+  decision: Decision,
+  receipt: Schema.optionalKey(Schema.String),
+  remaining: Schema.optionalKey(Schema.Number),
+  complete: Schema.optionalKey(Schema.Boolean),
+  receiptToken: Schema.optionalKey(Schema.String)
+})
+
+const ReceiptReply = Schema.Struct({
+  receipt: Schema.String,
+  remaining: Schema.Number,
+  complete: Schema.Boolean
+})
+
+/** What is kept per account while it exists here. `revoked` lasts until a fresh explicit login. */
+const DeviceRecord = Schema.Struct({
+  deviceId: Schema.String,
+  token: Schema.String,
+  revision: Schema.Number,
+  revoked: Schema.optionalKey(Schema.Boolean)
+})
+
+/** What may remain after this account's data was erased: a reference and two counts, never any content. */
+const ClosureRecord = Schema.Struct({
+  receipt: Schema.optionalKey(Schema.String),
+  receiptToken: Schema.optionalKey(Schema.String),
+  remaining: Schema.optionalKey(Schema.Number),
+  complete: Schema.optionalKey(Schema.Boolean)
+})
+type DeviceRecord = typeof DeviceRecord.Type
+type ClosureRecord = typeof ClosureRecord.Type
+
+export interface Closure {
+  readonly ownerId: string
+  readonly record: ClosureRecord
+}
+
+/** The server refused. Only the status is kept: never a path or a payload. */
+class Refused extends Error {
+  constructor(readonly status: number) {
+    super("The account request was refused")
+  }
+}
+
+const readDevice = (ownerId: string): DeviceRecord | null => {
+  try {
+    const raw = localStorage.getItem(DEVICE_PREFIX + ownerId)
+    return raw === null ? null : Schema.decodeUnknownSync(DeviceRecord)(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+const readClosure = (ownerId: string): ClosureRecord | null => {
+  try {
+    const raw = localStorage.getItem(CLOSURE_PREFIX + ownerId)
+    return raw === null ? null : Schema.decodeUnknownSync(ClosureRecord)(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+const write = (key: string, value: unknown): void => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // Storage refused: this holds for the page only.
+  }
+}
+
+const remove = (key: string): void => {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    // Nothing to remove.
+  }
+}
+
+const stored = (prefix: string): Array<string> => {
+  try {
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))
+  } catch {
+    return []
+  }
+}
+
+async function post(path: string, body: unknown, session: boolean, ownerId?: string): Promise<unknown> {
+  const headers: Record<string, string> = { "content-type": "application/json" }
+  if (ownerId !== undefined) headers["X-Somna-Owner"] = ownerId
+  const response = await fetch("/api/account/" + path, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    // Status, acknowledgement and receipt need no session cookie.
+    credentials: session ? "same-origin" : "omit",
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(TIMEOUT_MS)
+  })
+  if (!response.ok) throw new Refused(response.status)
+  return await response.json()
+}
+
+/** A general name for this browser on this system. It names no person and nothing installed beyond the browser. */
+const deviceLabel = (): string => {
+  const agent = navigator.userAgent
+  const system = /Android/i.test(agent)
+    ? "Android"
+    : /iPhone|iPad|iPod/i.test(agent)
+      ? "iPhone"
+      : /Mac OS X|Macintosh/i.test(agent)
+        ? "Mac"
+        : /Windows/i.test(agent)
+          ? "Windows"
+          : /Linux|X11/i.test(agent)
+            ? "Linux"
+            : "this device"
+  const browser = /Edg\//.test(agent)
+    ? "Edge"
+    : /OPR\//.test(agent)
+      ? "Opera"
+      : /Chrome\//.test(agent)
+        ? "Chrome"
+        : /Firefox\//.test(agent)
+          ? "Firefox"
+          : /Safari\//.test(agent)
+            ? "Safari"
+            : "Browser"
+  return `${browser} on ${system}`.slice(0, 48)
+}
+
+// ---- Asking the server -----------------------------------------------------------------------
+
+let running: Promise<void> | null = null
+let watching = false
+
+const whenReachable = () => {
+  if (navigator.onLine && !document.hidden) void checkDevices()
+}
+
+/** Asks whenever the page comes back, the network returns, and at a slow interval while a credential exists. */
+const watch = (): void => {
+  if (watching) return
+  watching = true
+  window.addEventListener("online", whenReachable)
+  window.addEventListener("pageshow", whenReachable)
+  document.addEventListener("visibilitychange", whenReachable)
+  setInterval(() => {
+    if (stored(DEVICE_PREFIX).length > 0) whenReachable()
+  }, POLL_MS)
+}
+
+/** Removes everything of one account from this phone. Other accounts, shared preferences and the app itself stay. */
+async function eraseLocal(ownerId: string): Promise<void> {
+  await journal.clear(ownerId)
+  // Permissions and evidence that belong to this account alone.
+  const own = ":" + ownerId
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith("somna.") || key === DEVICE_PREFIX + ownerId || key === CLOSURE_PREFIX + ownerId) continue
+    if (key.endsWith(own) || key.includes(own + ":")) remove(key)
+  }
+}
+
+/**
+ * Locks first, then erases if that is the decision, and only then tells the
+ * server. The lock reaches every tab at once; this window is told when the
+ * local state is in place, also when a step fails.
+ */
+async function apply(ownerId: string, record: DeviceRecord, reply: typeof StatusReply.Type): Promise<void> {
+  const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
+  if (bound) lockBound()
+  write(DEVICE_PREFIX + ownerId, { ...record, revoked: true })
+  try {
+    if (reply.decision === "erase") await eraseLocal(ownerId)
+    const acked = Schema.decodeUnknownSync(StatusReply)(await post("ack", { token: record.token, revision: reply.revision }, false))
+    if (acked.deviceId !== record.deviceId || acked.revision !== reply.revision || acked.decision !== reply.decision) return
+    if (reply.decision === "lock" && (readDevice(ownerId)?.revision ?? Infinity) <= reply.revision) {
+      write(DEVICE_PREFIX + ownerId, { ...record, revoked: true, revision: reply.revision })
+    }
+    if (reply.decision === "erase") {
+      const latest = { ...record, ...reply, ...acked }
+      write(CLOSURE_PREFIX + ownerId, {
+        ...(latest.receiptToken === undefined ? {} : { receiptToken: latest.receiptToken }),
+        ...(latest.receipt === undefined ? {} : { receipt: latest.receipt }),
+        ...(latest.remaining === undefined ? {} : { remaining: latest.remaining }),
+        ...(latest.complete === undefined ? {} : { complete: latest.complete })
+      })
+      // The closure handle takes the place of a credential that could only report this same decision.
+      if (latest.receiptToken && readClosure(ownerId)?.receiptToken === latest.receiptToken) remove(DEVICE_PREFIX + ownerId)
+    }
+  } finally {
+    if (bound) announceLock()
+  }
+}
+
+async function poll(): Promise<void> {
+  // Offline nothing changes: ordinary loss of the network keeps offline access.
+  if (!navigator.onLine) return
+  for (const ownerId of stored(DEVICE_PREFIX)) {
+    const record = readDevice(ownerId)
+    if (record === null) {
+      remove(DEVICE_PREFIX + ownerId)
+      continue
+    }
+    let reply: typeof StatusReply.Type
+    try {
+      reply = Schema.decodeUnknownSync(StatusReply)(await post("status", { token: record.token }, false))
+    } catch {
+      // A refusal or a timeout is not an authenticated erase or lock decision.
+      continue
+    }
+    const current = readDevice(ownerId)
+    if (!current || reply.deviceId !== current.deviceId || current.token !== record.token ||
+      reply.revision < current.revision || current.revision !== record.revision) continue
+    if (reply.decision === "lock" && current.revoked && current.revision === reply.revision) continue
+    if (reply.decision === "active") {
+      // Active again, but a device that was told to lock stays locked here until someone signs in on it.
+      if (record.revoked === undefined && reply.revision !== record.revision) write(DEVICE_PREFIX + ownerId, { ...record, revision: reply.revision })
+      continue
+    }
+    // A failed cleanup stays unacknowledged and cannot delay unrelated owners.
+    await apply(ownerId, record, reply).catch(() => undefined)
+  }
+}
+
+/** Polls now for every account that left a credential here, and applies any lock or removal. Safe to call often. */
+export function checkDevices(): Promise<void> {
+  watch()
+  if (running !== null) return running
+  running = poll()
+    .catch(() => undefined)
+    .finally(() => {
+      running = null
+    })
+  return running
+}
+
+/** Whether this device holds a credential for the account. */
+export const hasDevice = (ownerId: string): boolean => readDevice(ownerId) !== null
+
+/** Whether the server told this device to lock the account. Only a fresh explicit login lifts it. */
+export const isRevoked = (ownerId: string): boolean => readDevice(ownerId)?.revoked === true
+
+/** Lifts such a lock for this device. Called for an explicit verified login, so a failed registration cannot re-lock. */
+export const clearRevoked = (ownerId: string): void => {
+  const record = readDevice(ownerId)
+  if (record !== null && record.revoked !== undefined) {
+    write(DEVICE_PREFIX + ownerId, { deviceId: record.deviceId, token: record.token, revision: record.revision })
+  }
+}
+
+/**
+ * Registers this installation with a verified session. After a fresh login
+ * the server links it to the same device through the previous credential and
+ * the device is active again here.
+ */
+export async function registerDevice(ownerId: string): Promise<void> {
+  watch()
+  const previous = readDevice(ownerId)?.token
+  const reply = Schema.decodeUnknownSync(RegisterReply)(
+    await post("register", { label: deviceLabel(), ...(previous === undefined ? {} : { previous }) }, true, ownerId)
+  )
+  write(DEVICE_PREFIX + ownerId, { deviceId: reply.deviceId, token: reply.token, revision: reply.revision })
+  if (readDevice(ownerId)?.token !== reply.token) throw new Error("Cannot save the device credential")
+}
+
+/** Ends the session of the account bound right now, as far as the server is reachable. */
+const endSession = async (): Promise<void> => {
+  await fetch("/api/auth/sign-out", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: AbortSignal.timeout(TIMEOUT_MS)
+  }).catch(() => undefined)
+}
+
+/**
+ * The deliberate clearing of this phone for one account. It locks the account
+ * first so nothing is written or shown while the removal runs, removes the
+ * account's data, and signs out. The data is not recovered from here later.
+ */
+export async function clearDevice(ownerId: string): Promise<void> {
+  const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
+  if (bound) lockBound()
+  try {
+    await eraseLocal(ownerId)
+    if (bound) await endSession()
+  } finally {
+    if (bound) announceLock()
+  }
+}
+
+// ---- Closure status --------------------------------------------------------------------------
+
+/** The closure records kept here, one per erased account. They hold no content. A deletion still running comes first. */
+export const closures = (): Array<Closure> =>
+  stored(CLOSURE_PREFIX)
+    .map((ownerId) => ({ ownerId, record: readClosure(ownerId) }))
+    .filter((entry): entry is Closure => entry.record !== null)
+    .sort((a, b) => Number(a.record.complete === true) - Number(b.record.complete === true))
+
+export const rememberClosure = (ownerId: string, record: ClosureRecord): void => {
+  write(CLOSURE_PREFIX + ownerId, record)
+}
+
+/** Asks for the current deletion status with the closure-only handle. */
+export async function refreshClosure(closure: Closure): Promise<ClosureRecord> {
+  if (closure.record.receiptToken === undefined) return closure.record
+  const reply = Schema.decodeUnknownSync(ReceiptReply)(await post("receipt", { receiptToken: closure.record.receiptToken }, false))
+  return { ...closure.record, receipt: reply.receipt, remaining: reply.remaining, complete: reply.complete }
+}
+
+export const dismissClosure = (ownerId: string): void => {
+  remove(CLOSURE_PREFIX + ownerId)
+  remove(DEVICE_PREFIX + ownerId)
+}

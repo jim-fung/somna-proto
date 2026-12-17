@@ -4,6 +4,7 @@ import { DAY_MS } from "../../domain/src/retention.ts"
 import { JournalError } from "./errors.ts"
 import { backfill as backfillLifecycle, isSetAside, lifecycleOf, noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
+import type { VoiceKeys } from "./voiceKeys.ts"
 
 /**
  * One OPFS-backed Turso database holds every local account. Each write checks the
@@ -600,4 +601,46 @@ export function toJournalError(cause: unknown): JournalError {
   }
   if (cause instanceof DOMException && cause.name === "QuotaExceededError") return new JournalError("quota")
   return new JournalError("storage")
+}
+
+/** Every table that holds rows of one account. The shared tables never lose rows here. */
+const OWNER_TABLES = [
+  "dreams",
+  "operations",
+  "outbox",
+  "recordings",
+  "voice_receipts",
+  "dream_voice",
+  "dream_voice_life",
+  "replica_entities",
+  "replica_outbox",
+  "replica_media",
+  "replica_conflicts",
+  "replica_cursor",
+  "lifecycle",
+  "replica_actions",
+  "replica_settings",
+] as const
+
+/**
+ * Removes everything of one account from this phone: entries, drafts,
+ * recordings and their keys, receipts, queues, conflicts and policy. Other
+ * accounts and the shared tables stay. A key that outlives its rows fails
+ * with `cleanup_pending`, so the caller tries again; the rows are gone by then.
+ */
+export async function clearOwner(db: Database, epoch: number, keys: VoiceKeys, ownerId: string): Promise<void> {
+  const prefix = "[" + JSON.stringify(ownerId) + ","
+  const names = (await keys.names()).filter((name) => name.startsWith(prefix))
+  await db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      await tx.run("DELETE FROM voice_chunks WHERE recording_id IN (SELECT id FROM recordings WHERE owner_id = ?)", ownerId)
+      for (const table of OWNER_TABLES) await tx.run(`DELETE FROM ${table} WHERE owner_id = ?`, ownerId)
+    })
+    .immediate()
+  for (const name of names) {
+    await keys.remove(name)
+  }
+  // An unreadable key store cannot establish successful erasure.
+  if ((await keys.names()).some(name => name.startsWith(prefix))) throw new JournalError("cleanup_pending")
 }

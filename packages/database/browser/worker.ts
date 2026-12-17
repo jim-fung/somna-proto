@@ -110,6 +110,7 @@ class JournalStore extends Context.Service<
     readonly list: (ownerId: string) => Attempt<Dream[]>
     readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
     readonly lookup: (ownerId: string, operationId: string) => Attempt<Dream | null>
+    readonly clear: (ownerId: string) => JournalVoid
     readonly voice: VoiceApi
     readonly replica: ReplicaApi
   }
@@ -148,6 +149,7 @@ class JournalStore extends Context.Service<
         lookup: Effect.fn("JournalStore.lookup")((ownerId: string, operationId: string) =>
           attempt(() => store.lookup(db, ownerId, operationId)),
         ),
+        clear: (ownerId) => withKeys((keys) => store.clearOwner(db, epoch, keys, ownerId)).pipe(Effect.asVoid),
         voice: {
           begin: (ownerId, start) => withKeys((keys) => voice.begin(db, epoch, keys, ownerId, start)),
           append: (ownerId, id, sequence, data, durationMs) => withKeys((keys) => voice.append(db, epoch, keys, ownerId, id, sequence, data, durationMs)),
@@ -210,6 +212,8 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.save(request.ownerId, request.input)
       case "lookup":
         return yield* journal.lookup(request.ownerId, request.operationId)
+      case "clear":
+        return yield* journal.clear(request.ownerId)
       case "voice-begin":
         return yield* journal.voice.begin(request.ownerId, { ...request.start, tags: [...request.start.tags] })
       case "voice-append":
