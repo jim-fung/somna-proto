@@ -18,7 +18,7 @@ export function syncKeys(directory: string) {
   const check = join(directory, "sync.check")
   if (!existsSync(check)) writeFileSync(check, derive("check"), { flag: "wx", mode: 0o600 })
   if (!readFileSync(check).equals(derive("check"))) throw new Error("Wrong sync key")
-  return { journal: derive("journal"), audio: derive("audio") }
+  return { journal: derive("journal"), audio: derive("audio"), recovery: derive("recovery") }
 }
 
 export function seal(key: Uint8Array, aad: string, value: Uint8Array) {

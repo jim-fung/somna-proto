@@ -36,3 +36,9 @@ export const Lifecycle = Schema.Struct({
   aiExpired: Schema.optionalKey(Schema.Boolean), aiScope: Schema.optionalKey(Scope)
 })
 export type Lifecycle = typeof Lifecycle.Type
+
+export const BackupStatus = Schema.Struct({
+  state: Schema.Literals(["none", "ready", "pending", "blocked"]),
+  savedAt: Count, dreams: Count, recordings: Count, verified: Schema.Boolean
+})
+export type BackupStatus = typeof BackupStatus.Type

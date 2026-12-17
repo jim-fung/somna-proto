@@ -4,6 +4,7 @@ import {
   ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, SyncRecord, type SyncOperation
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
+import { BackupStatus, PolicyPreview, PolicyState, type Policy } from "../../../../packages/domain/src/retention.ts"
 
 export class SyncFailure extends Error {
   constructor(readonly status: number) { super("Sync request failed") }
@@ -77,12 +78,18 @@ export function transport(ownerId: string, signal: AbortSignal) {
     guard()
     return data
   }
+  const post = (value: unknown) => ({
+    method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" }
+  })
   return {
     upload, download, guard,
+    settings: () => read(PolicyState, "privacy"),
+    preview: (policy: Policy) => read(PolicyPreview, "preview", post(policy)),
+    configure: (preview: PolicyPreview) => read(PolicyState, "configure", post(preview)),
+    backup: (mode: "status" | "create" | "verify") =>
+      read(BackupStatus, "backup", mode === "status" ? undefined : post({ mode })),
     changes: (cursor: number) => read(ChangePage, "changes?after=" + cursor),
     history: (id: string) => read(Schema.Array(SyncRecord), "history?" + key(id)),
-    apply: (op: SyncOperation) => read(SyncRecord, "operations", {
-      method: "POST", body: JSON.stringify(op), headers: { "Content-Type": "application/json" }
-    })
+    apply: (op: SyncOperation) => read(SyncRecord, "operations", post(op))
   }
 }
