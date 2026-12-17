@@ -17,7 +17,7 @@ import {
   type Interruption
 } from "../../../../packages/audio/browser/index.ts"
 import { normalizeTags } from "../domain/Dream.ts"
-import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
+import { TagPicker } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { livePreview } from "./Live.ts"
@@ -426,9 +426,9 @@ export const RecordPage = Html.component({
         phase._tag === "Requesting" &&
           Button(h, { variant: "ghost", onPress: RecordPageMessage.CancelledRequest() }).children("Cancel")
       ),
-      h.section.class("vc-tags").children(h.h2.class("vc-tags-title").children("Tags"), tags),
       notice,
-      phase._tag === "Idle" && model.draft === null && h.section.class("vc-quiet").children(back),
+      h.section.class("vc-tags").children(h.h2.class("vc-tags-title").children("Tags"), tags),
+      phase._tag === "Idle" && !notice && h.section.class("vc-quiet").children(back),
       model.consent ? Sheet(h, {
         open: true,
         title: "Transcribe as you speak?",

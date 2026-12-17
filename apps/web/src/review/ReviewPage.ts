@@ -43,9 +43,17 @@ export const ReviewPage = Html.component({
     UpdatedTranscript: ($, { text }) => ({
       ...edit($.model, { transcript: text }), edited: true, permanent: false
     }),
-    RemovedTranscript: ($) => ({ ...edit($.model, { transcript: "" }), edited: false, permanent: false }),
+    RemovedTranscript: ($) => ({
+      ...edit($.model, { transcript: "" }), edited: false, permanent: false,
+      request: $.model.request?.purpose === "transcribe" ? null : $.model.request,
+      suggestion: $.model.suggestion?.purpose === "transcribe" ? null : $.model.suggestion
+    }),
     UpdatedTone: ($, { text }) => ({ ...edit($.model, { tone: text, toneApproved: false }), editingTone: true }),
-    DismissedTone: ($) => ({ ...edit($.model, { tone: "", toneApproved: false }), editingTone: false }),
+    DismissedTone: ($) => ({
+      ...edit($.model, { tone: "", toneApproved: false }), editingTone: false,
+      request: $.model.request?.purpose === "tone" ? null : $.model.request,
+      suggestion: $.model.suggestion?.purpose === "tone" ? null : $.model.suggestion
+    }),
     ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
     TogglePermanent: ($) => $.evolve({ permanent: $.model.edited && !$.model.permanent }),
     UpdatedDays: ($, { days }) => $.evolve({ days }),
@@ -81,7 +89,8 @@ export const ReviewPage = Html.component({
       if ($.model.request?.serial !== serial || !$.model.item) return $.model
       const model = { ...$.model, request: null }
       const existing = purpose === "tone" ? $.model.item.tone : $.model.item.transcript
-      return existing.trim() ? { ...model, suggestion: { purpose, value } } : applyResult(model, purpose, value)
+      const editing = purpose === "tone" ? model.editingTone : model.edited
+      return existing.trim() || editing ? { ...model, suggestion: { purpose, value } } : applyResult(model, purpose, value)
     },
     NoResult: ($, { serial, reason }) => $.model.request?.serial !== serial ? $.model :
       $.evolve({ request: null, error: reason }),
