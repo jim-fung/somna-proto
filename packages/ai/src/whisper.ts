@@ -17,8 +17,12 @@ function phrases(pcm: Pcm): Pcm[] {
   const frame = sampleRate / 50
   const target = Math.max(8 * sampleRate, samples.length / 24)
   const minimum = 3.5 * sampleRate
-  if (samples.length < target + minimum) return [pcm]
+  // A bilingual take can be shorter than the usual 8-second target. A
+  // sustained pause still separates useful phrases, even in a live frame.
+  const phrase = Math.max(2.4 * sampleRate, samples.length / 36)
+  if (samples.length < 2 * phrase) return [pcm]
   const gaps: number[] = []
+  const pauses: number[] = []
   let start = -1
   for (let i = 0; i + frame <= samples.length; i += frame) {
     let energy = 0
@@ -26,7 +30,9 @@ function phrases(pcm: Pcm): Pcm[] {
     if (energy < frame * 90 ** 2) {
       if (start < 0) start = i
     } else if (start >= 0) {
-      if (i - start >= 10 * frame) gaps.push(Math.round((i + start) / 2))
+      const midpoint = Math.round((i + start) / 2)
+      if (i - start >= 10 * frame) gaps.push(midpoint)
+      if (i - start >= 28 * frame) pauses.push(midpoint)
       start = -1
     }
   }
@@ -35,8 +41,15 @@ function phrases(pcm: Pcm): Pcm[] {
     samples: samples.subarray(from, to), sampleRate, durationMs: (to - from) * 1000 / sampleRate
   })
   let offset = 0
-  while (samples.length - offset >= target + minimum && pieces.length < 23) {
+  while (samples.length - offset >= 2 * phrase && pieces.length < 23) {
     const goal = offset + target
+    const pause = pauses.find(at => at >= offset + phrase && at <= samples.length - phrase && at <= goal + minimum)
+    if (pause !== undefined) {
+      pieces.push(slice(offset, pause))
+      offset = pause
+      continue
+    }
+    if (samples.length - offset < target + minimum) break
     let best = -1
     for (const gap of gaps) {
       if (gap < offset + minimum || gap > samples.length - minimum) continue
