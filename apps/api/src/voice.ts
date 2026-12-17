@@ -147,6 +147,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         const result = yield* analysis.analyze({ mode, language, audio, mime }).pipe(
           Effect.mapError((failure) => failureRejection(mode, failure))
         )
+        yield* authorize(request)
         return jsonResponse({ transcript: result.transcript, tone: result.tone }, 200)
       })
 
@@ -200,6 +201,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         )
         if (!current()) return yield* rejection(403, "invalid_live_attempt")
         grant.busy = false
+        yield* authorize(request)
         return jsonResponse({ sequence, transcript: result.transcript }, 200)
       })
 

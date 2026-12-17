@@ -1,6 +1,8 @@
 import { Context, Effect, Exit, Layer, Schema } from "effect"
 import { join } from "node:path"
 import { Database } from "../../../../packages/database/server/index.ts"
+import { Auth } from "../../../../packages/auth/src/index.ts"
+import { accountRoutes } from "../accountRoutes.ts"
 import { Accounts } from "../accounts.ts"
 import { ApiConfig } from "../config.ts"
 import { syncApi, type SocketSession } from "../sync/api.ts"
@@ -41,6 +43,7 @@ export const HttpServerLive = Layer.effectDiscard(
     const { port, host, origin, tls, dataDirectory } = config
     const accounts = yield* Accounts
     const { kysely } = yield* Database
+    const auth = yield* Auth
     const router = yield* HttpRouter
     const keys = yield* Effect.try({
       try: () => syncKeys(dataDirectory),
@@ -59,6 +62,36 @@ export const HttpServerLive = Layer.effectDiscard(
       (service) => Effect.promise(() => service.close())
     )
 
+    const management = yield* Effect.acquireRelease(
+      Effect.sync(() => accountRoutes(config, auth, kysely, keys.recovery, sync)),
+      routes => Effect.sync(routes.stop)
+    )
+    const protectedWork = new Map<AbortController, Headers>()
+    async function revoked() {
+      await sync.revalidate()
+      for (const [controller, headers] of protectedWork) {
+        const session = await Effect.runPromiseExit(auth.session(headers))
+        if (!Exit.isSuccess(session) || !session.value) controller.abort()
+      }
+    }
+
+    async function dispatch(request: Request) {
+      const path = new URL(request.url).pathname
+      if (path.startsWith("/api/voice/")) {
+        const controller = new AbortController()
+        protectedWork.set(controller, new Headers({ cookie: request.headers.get("cookie") ?? "" }))
+        try {
+          const signal = AbortSignal.any([controller.signal, request.signal])
+          return await respond(router, new Request(request, { signal }))
+        } finally { protectedWork.delete(controller) }
+      }
+      const response = path.startsWith("/api/account/") ? await management.handle(request) : await respond(router, request)
+      if (response.ok && ["/api/account/revoke", "/api/account/close", "/api/account/register",
+        "/api/auth/sign-out", "/api/auth/somna/reset", "/api/auth/somna/password"].includes(path)) {
+        await revoked()
+      }
+      return response
+    }
     const server = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
@@ -70,7 +103,7 @@ export const HttpServerLive = Layer.effectDiscard(
             idleTimeout: 255,
             websocket: sync.websocket,
             fetch: (request, server) => new URL(request.url).pathname.startsWith("/api/sync/")
-              ? sync.handle(request, server) : respond(router, request),
+              ? sync.handle(request, server) : dispatch(request),
             error: internalError
           }),
         catch: (cause) => new HttpListenError({ port, cause })
