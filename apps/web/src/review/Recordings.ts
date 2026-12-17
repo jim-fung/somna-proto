@@ -6,6 +6,9 @@ import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import { Icon, Notice, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatStamp } from "../domain/Dream.ts"
+import { onReplicaChange } from "../sync/Session.ts"
+import { syncStates } from "../sync/Shared.ts"
+import { MediaState } from "../../../../packages/domain/src/sync.ts"
 import { AppRoute } from "../routes.ts"
 
 export function duration(ms: number) {
@@ -14,6 +17,7 @@ export function duration(ms: number) {
 }
 
 const ListMessage = UiSchema.TaggedEnum({
+  Media: { media: Schema.Array(MediaState) },
   Read: { items: Schema.Array(VoiceItem) }, Failed: {}, Retry: {}
 })
 
@@ -22,18 +26,21 @@ export const Recordings = Html.component({
   name: "Recordings",
   props: Schema.Struct({ ownerId: Schema.String, compact: Schema.Boolean, theme: Theme }),
   model: Schema.Struct({
-    rows: Schema.NullOr(Schema.Array(VoiceItem)), failed: Schema.Boolean, attempt: Schema.Number
+    rows: Schema.NullOr(Schema.Array(VoiceItem)), failed: Schema.Boolean, attempt: Schema.Number, media: Schema.Array(MediaState)
   }),
   message: ListMessage,
   restore: false
 }).make({
-  init: () => ({ rows: null, failed: false, attempt: 0 }),
+  init: () => ({ rows: null, failed: false, attempt: 0, media: [] }),
   update: {
+    Media: ($, { media }) => $.evolve({ media }),
     Read: ($, { items }) => $.evolve({ rows: items, failed: false }),
     Failed: ($) => $.evolve({ failed: true }),
     Retry: ($) => $.evolve({ attempt: (n) => n + 1, failed: false })
   },
   subscriptions: ({ props, model }) => [
+    syncStates(props.ownerId, ({ media }) => ListMessage.Media({ media })),
+    onReplicaChange(props.ownerId, null, ListMessage.Retry()),
     Subscription.make("recordings", [props.ownerId, model.attempt] as const, ([ownerId]) =>
       Stream.fromEffect(Effect.tryPromise(() => voice.list(ownerId)).pipe(Effect.match({
         onFailure: () => ListMessage.Failed(),
@@ -45,6 +52,12 @@ export const Recordings = Html.component({
     const rows = model.rows
     const drafts = rows?.filter((row) => row.state === "draft") ?? []
     const kept = rows?.filter((row) => row.state === "kept") ?? []
+    const availability = (item: VoiceItem) => {
+      if (item.state === "draft") return item.interrupted ? "Interrupted · Local draft" : "Local draft"
+      const state = model.media.find((m) => m.id === item.id)
+      if (!state?.ready) return item.chunks ? "On this device · Audio pending" : "Audio pending"
+      return state.local ? "Available offline" : "Available to download"
+    }
     const list = (title: string, items: ReadonlyArray<VoiceItem>) => items.length > 0 &&
       h.section.class("vr-section").children(
         h.h2.class("vr-label").children(title, " · ", String(items.length)),
@@ -54,7 +67,7 @@ export const Recordings = Html.component({
             h.div.children(
               h.strong.children(formatStamp(item.createdAt)),
               h.span.children(item.bytes === 0 ? "No audio stored" :
-                duration(item.durationMs) + (item.interrupted ? " · Interrupted" : " · On this device")),
+                duration(item.durationMs) + " · " + availability(item)),
               item.tags.length > 0 && h.span.children(item.tags.join(" · "))
             ),
             Icon(h, ChevronRight)
@@ -86,7 +99,7 @@ export const Recordings = Html.component({
         h.header.class("page-head").children(
           h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook"),
           h.h1.class("page-title").children("Awaiting review"),
-          h.p.class("vr-note").children("Review at your own pace. Audio stays in this browser until you confirm or discard it.")
+          h.p.class("vr-note").children("Drafts stay here. Kept recordings sync across your devices until you confirm or discard them.")
         ),
         h.div.class("page-body").children(content)
       )
@@ -112,7 +125,17 @@ function playbackSource(blob: Blob) {
   if (blob.type.startsWith("audio/webm")) {
     document.addEventListener("loadedmetadata", metadata, { capture: true, signal: events.signal })
   }
-  return { url, close: () => { events.abort(); URL.revokeObjectURL(url) } }
+  return { url, close: () => {
+    events.abort()
+    for (const player of document.querySelectorAll("audio")) {
+      if (player.src === url) {
+        player.pause()
+        player.removeAttribute("src")
+        player.load()
+      }
+    }
+    URL.revokeObjectURL(url)
+  } }
 }
 
 /** The URL lives for exactly one mounted player. No audio bytes go into UI state or history. */

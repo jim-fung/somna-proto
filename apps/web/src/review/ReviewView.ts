@@ -7,6 +7,7 @@ import { TagPicker } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { DAY, type Purpose } from "./Analysis.ts"
 import { Player, duration } from "./Recordings.ts"
+import { AudioStatus } from "../sync/Views.ts"
 import { Message as M, finalContent, type ReviewModel } from "./Review.ts"
 
 type H = Html.H<M>
@@ -26,7 +27,7 @@ const consent = (h: H, purpose: Purpose, online: boolean) => {
       : "Somna will send this saved recording to the local development server to measure pauses and volume. This request produces no transcript.",
     onRequestClose: () => M.CloseDialog(),
     children: [
-      h.p.class("vr-note").children("No outside provider receives audio. The local server may use a temporary file to decode MP4 audio. It keeps no audio library."),
+      h.p.class("vr-note").children("This is separate from syncing your recording. No outside provider receives audio. MP4 decoding may use a temporary file."),
       !online && h.p.class("vr-note").children("Offline now. Stay on this screen to send when you reconnect, or review later."),
       h.p.class("vr-note").children("Remembering skips this question for this tool on this account. Each recording still needs your tap."),
       Button(h, { variant: "primary", onPress: M.Allow({ purpose, persist: false }) }).children("Allow once"),
@@ -52,7 +53,9 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
     })
     case "discard": return Sheet(h, {
       open: true, title: "Discard this recording?",
-      description: "This permanently removes the audio, notes, tags and suggestions from this recording on this device. No journal entry will be created.",
+      description: item.state === "kept"
+        ? "Discard this recording, including its notes and tags, across your account. Other devices remove their copies when they next sync. This can’t be undone."
+        : "This removes the draft and its audio from this device. No journal entry will be created.",
       onRequestClose: close, children: [
         h.p.class("vr-note").children(formatStamp(item.createdAt), " · ", duration(item.durationMs)),
         Button(h, { variant: "tonal", onPress: M.CloseDialog() }).children("Keep recording"),
@@ -78,7 +81,7 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
             ),
             item.tone && !item.toneApproved && h.p.class("vr-note").children("Unconfirmed voice tone will be left out.")
           ),
-          h.p.class("vr-note").children("There are no synced copies in this preview. Audio removal applies to this browser."),
+          h.p.class("vr-note").children("The server removes its audio when this change syncs. Offline devices remove their copies when they reconnect."),
           Button(h, { variant: "primary", disabled: !valid, onPress: M.ClickedAction({ action: "confirm" }) })
             .children("Save and wipe audio"),
           Button(h, { variant: "ghost", onPress: M.CloseDialog() }).children("Back to editing")
@@ -109,9 +112,9 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
         })
       ),
       h.div.class("vr-actions").children(
-        Button(h, { variant: "tonal", onPress: M.Ask({ purpose: "transcribe" }) })
+        Button(h, { variant: "tonal", disabled: !item.chunks, onPress: M.Ask({ purpose: "transcribe" }) })
           .children(Icon(h, NotebookPen), item.transcript ? "Transcribe again" : "Transcribe"),
-        Button(h, { variant: "tonal", onPress: M.Ask({ purpose: "tone" }) })
+        Button(h, { variant: "tonal", disabled: !item.chunks, onPress: M.Ask({ purpose: "tone" }) })
           .children(Icon(h, AudioLines), item.tone ? "Check tone again" : "Detect tone")
       ),
       (["transcribe", "tone"] as const).map((purpose) => model.permissions[purpose] &&
@@ -158,7 +161,7 @@ const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").at
     : model.outcome === "confirm" ? "Dream saved" : "Recording discarded"),
   h.p.class("empty-text").children(model.outcome === "later"
     ? "You'll find this recording under Awaiting review in your Logbook."
-    : "The recording is no longer available in this browser."),
+    : "Audio removed from this device. Synced copies are removed as each device reconnects."),
   model.dreamId && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Dream.href({ params: { id: model.dreamId } }))
     .children("Open dream", Icon(h, ChevronRight)),
   h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.Logbook.href()).children("Back to Logbook")
@@ -193,10 +196,12 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
     h.div.class("page-body vr-stack").children(
       h.section.class("vr-player").children(
         h.div.class("vr-meta").children(Icon(h, Mic), formatStamp(item.createdAt), " · ", duration(item.durationMs)),
-        !rescue && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
+        !rescue && item.chunks > 0 && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
+        kept && !rescue && AudioStatus(h, { key: item.id, props: { ownerId, id: item.id } }),
         h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
-          : kept ? "Saved on this device · Audio stays until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
+          : kept ? !item.chunks ? "Download to listen or use the voice tools. You can already review your notes and tags."
+            : "Kept until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
         model.liveSummary ? h.p.class("vr-note").children(model.liveSummary) :
         !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(
           "Live text was enabled. Short clips may have reached the local server. ",
@@ -213,7 +218,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         !kept && !rescue && h.div.class("vr-section").children(
           item.tags.length > 0 && h.div.class("entry-tags").children(item.tags.map((tag) => h.span.class("mn-tag").children(tag))),
           Button(h, { variant: "primary", size: "lg", onPress: M.ClickedAction({ action: "keep" }) }).children("Keep recording"),
-          h.p.class("vr-note").children("Keep the audio to review now or later. No further processing happens automatically."),
+          h.p.class("vr-note").children("Keeping syncs this recording to your account when connected. Transcription and tone detection each need your permission."),
           h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.ReviewQueue.href()).children("Leave as draft")
         ),
         kept && !rescue && tools(h, model, item),

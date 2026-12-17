@@ -4,7 +4,8 @@ import { Html, HtmlSubscription } from "effect/ui/html"
 import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { Load, Message, OpenPreview, Permission, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { CheckRemote, Load, Message, OpenPreview, Permission, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { onReplicaChange } from "../sync/Session.ts"
 import { reviewView } from "./ReviewView.ts"
 
 const edit = (model: ReviewModel, changes: Partial<VoiceItem>): ReviewModel => {
@@ -29,6 +30,24 @@ export const ReviewPage = Html.component({
   update: {
     Loaded: ($, { item, permissions, online, liveSummary }) => ({ ...initial, item, permissions, online, liveSummary, loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
+    CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
+    Remote: ($, { item }) => {
+      const previous = $.model.item
+      if (!previous || $.model.outcome || $.model.saving || $.model.cleanup) return $.model
+      if (!item) return { ...initial, loading: false }
+      if (item.revision < previous.revision) return $.model
+      if (item.revision === previous.revision || $.model.dirty) {
+        const conflict = item.revision > previous.revision
+        return $.evolve({
+          item: { ...previous, chunks: item.chunks },
+          request: item.chunks && !conflict ? $.model.request : null,
+          dialog: conflict ? null : $.model.dialog,
+          error: conflict ? "This review changed on another device. Copy your unsaved words before reopening it." : $.model.error
+        })
+      }
+      return $.evolve({ item, dialog: null, request: null, suggestion: null,
+        info: "Updated from another device.", error: null, edited: false, editingTone: false, permanent: false })
+    },
     Failed: ($, { reason, uncertain }) => $.evolve({
       error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
     }),
@@ -125,6 +144,7 @@ export const ReviewPage = Html.component({
       Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
   },
   subscriptions: ({ props, model }) => [
+    onReplicaChange(props.ownerId, props.id, Message.CheckRemote()),
     HtmlSubscription.onConnectivity((online) => Message.Network({ online })),
     model.item !== null && model.request !== null && model.online &&
       processing(props.ownerId, model.item, model.request),
@@ -134,4 +154,4 @@ export const ReviewPage = Html.component({
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],
   view: (h, model) => reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins)
-}).pipe(Component.provide(Layer.mergeAll(Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer)))
+}).pipe(Component.provide(Layer.mergeAll(CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer)))
