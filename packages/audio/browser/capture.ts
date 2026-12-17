@@ -139,7 +139,8 @@ export interface StartedCapture {
  * One foreground capture. Nothing happens until `start` is called from a
  * user's action. Every chunk the recorder produces is written in order
  * through the voice service about once a second, so any stop, deliberate or
- * not, leaves a recoverable draft on this device. No audio ever leaves it.
+ * not, leaves a recoverable draft on this device. An explicitly requested
+ * live preview may borrow the current stream only while it is recording.
  */
 export class VoiceCapture {
   private phase: Phase = "idle"
@@ -147,6 +148,7 @@ export class VoiceCapture {
   // that arrives late is recognised and released untouched.
   private attempt = 0
   private stream: MediaStream | null = null
+  private live = false
   private recorder: MediaRecorder | null = null
   private track: MediaStreamTrack | null = null
   private wakeLock: WakeLockSentinel | null = null
@@ -191,6 +193,10 @@ export class VoiceCapture {
     return this.id
   }
 
+  liveSource(id: string): MediaStream | null {
+    return this.live && this.id === id && this.phase === "recording" ? this.stream : null
+  }
+
   private elapsedNow(): number {
     return Math.max(0, Math.round(performance.now() - this.startedAt))
   }
@@ -199,7 +205,7 @@ export class VoiceCapture {
    * Asks for the microphone and starts recording. Resolves once the draft
    * exists on this device; rejects with a reason, never with audio.
    */
-  async start(ownerId: string, tags: ReadonlyArray<string>): Promise<StartedCapture> {
+  async start(ownerId: string, tags: ReadonlyArray<string>, live = false): Promise<StartedCapture> {
     if (this.phase !== "idle" && this.phase !== "stopped") throw new CaptureError("busy")
     if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       throw new CaptureError("unsupported")
@@ -217,8 +223,9 @@ export class VoiceCapture {
       throw new CaptureError(failureOf(error))
     }
     // The request was cancelled while the prompt was open: the stream is released untouched.
-    if (attempt !== this.attempt) {
+    if (attempt !== this.attempt || document.hidden) {
       stopTracks(stream)
+      if (attempt === this.attempt) this.phase = "idle"
       throw new CaptureError("cancelled")
     }
     const preferred = pickMimeType()
@@ -233,7 +240,8 @@ export class VoiceCapture {
     this.stream = stream
     this.recorder = recorder
     this.ownerId = ownerId
-    this.id = crypto.randomUUID()
+    const id = this.id = crypto.randomUUID()
+    this.live = live
     this.mime = recorder.mimeType === "" ? (preferred ?? "") : recorder.mimeType
     this.tags = [...tags]
     this.tagsDirty = false
@@ -254,30 +262,35 @@ export class VoiceCapture {
     recorder.addEventListener("dataavailable", this.onData)
     recorder.addEventListener("stop", this.onRecorderStop)
     recorder.addEventListener("error", this.onRecorderError)
+    let item: VoiceItem
     try {
-      const item = await this.writer.begin(ownerId, {
-        id: this.id,
+      item = await this.writer.begin(ownerId, {
+        id, live,
         createdAt: Date.now(),
         mime: this.mime,
         tags: [...this.tags]
       })
-      this.revision = item.revision
     } catch {
-      this.teardown()
-      this.phase = "idle"
+      if (attempt === this.attempt) this.cancelRequest()
       throw new CaptureError("storage")
     }
-    if (attempt !== this.attempt) {
-      // Cancelled while the draft was being created: nothing was recorded, so the empty draft goes.
-      this.teardown()
-      this.phase = "idle"
-      await this.writer.discard(ownerId, this.id, this.revision).catch(() => undefined)
+    if (attempt !== this.attempt || document.hidden || !stream.active) {
+      // Another start may already own the recorder. Only discard this empty draft.
+      if (attempt === this.attempt) this.cancelRequest()
+      await this.writer.discard(ownerId, id, item.revision).catch(() => undefined)
       throw new CaptureError("cancelled")
     }
+    this.revision = item.revision
     const startedAt = Date.now()
     this.startedAt = performance.now()
+    try {
+      recorder.start(CHECKPOINT_MS)
+    } catch {
+      this.cancelRequest()
+      await this.writer.discard(ownerId, id, item.revision).catch(() => undefined)
+      throw new CaptureError("failed")
+    }
     this.phase = "recording"
-    recorder.start(CHECKPOINT_MS)
     void this.requestWakeLock()
     this.limitTimer = setTimeout(() => this.autoStop("limit"), MAX_DURATION_MS)
     return { id: this.id, mime: this.mime, startedAt }
@@ -332,7 +345,10 @@ export class VoiceCapture {
   /** Invalidates a pending permission request. A grant that arrives after it is released. */
   cancelRequest(): void {
     this.attempt++
-    if (this.phase === "requesting") this.phase = "idle"
+    if (this.phase === "requesting") {
+      this.teardown()
+      this.phase = "idle"
+    }
   }
 
   /** Live tags: written after the chunks ahead of them, so revisions never race. */

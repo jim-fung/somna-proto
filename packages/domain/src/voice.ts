@@ -4,7 +4,7 @@ import type { Dream } from "./dream.ts"
 export const VoiceLanguage = Schema.Literals(["auto", "en", "nl"])
 export type VoiceLanguage = typeof VoiceLanguage.Type
 
-/** Audio stays local until a kept recording is explicitly submitted for a specific purpose. */
+/** Only explicit live transcription may transmit sound before Keep. */
 export const VoiceItem = Schema.Struct({
   id: Schema.String,
   createdAt: Schema.Number,
@@ -27,7 +27,7 @@ export type VoiceItem = typeof VoiceItem.Type
 export type VoicePatch = Partial<Pick<VoiceItem,
   "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil"
 >>
-export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags">
+export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags"> & { readonly live?: boolean }
 
 /** Approved machine-derived fields have a separate lifetime from personal notes. */
 export const VoiceApproval = Schema.Struct({

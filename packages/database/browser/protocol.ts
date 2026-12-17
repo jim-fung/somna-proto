@@ -19,6 +19,7 @@ export const VoiceStartSchema = Schema.Struct({
   createdAt: NonNegative,
   mime: VoiceMime,
   tags: VoiceTags,
+  live: Schema.optionalKey(Schema.Boolean),
 })
 
 export const VoicePatchSchema = Schema.Struct({

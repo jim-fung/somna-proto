@@ -65,7 +65,7 @@ async function readOwned(db: Executor, ownerId: string, id: string): Promise<Rec
  */
 async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
   await db.run(
-    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, analysis_until = NULL, revision = revision + 1 WHERE owner_id = ? AND analysis_until IS NOT NULL AND analysis_until <= ?",
+    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, revision = revision + 1 WHERE owner_id = ? AND analysis_until <= ? AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)",
     ownerId,
     Date.now(),
   )
@@ -105,7 +105,7 @@ export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerI
           "",
           "",
           0,
-          null,
+          start.live ? now + 30 * 86_400_000 : null,
         )
         return toItem((await readOwned(tx, ownerId, start.id)) as RecordingRow)
       })
@@ -191,6 +191,10 @@ export async function update(
       await expireGenerated(tx, ownerId)
       const row = await readOwned(tx, ownerId, id)
       if (!row) throw new JournalError("conflict")
+      if (row.analysis_until !== null && (
+        (patch.analysisUntil !== undefined && patch.analysisUntil > row.analysis_until) ||
+        (row.analysis_until <= Date.now() && (patch.transcript || patch.tone || patch.toneApproved))
+      )) throw new JournalError("conflict")
       if (sets.length > 0) {
         const result = await tx.run(
           `UPDATE recordings SET ${sets.join(", ")}, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND revision = ?`,

@@ -79,7 +79,8 @@ const toFailure = (error: unknown): CaptureFailed =>
  */
 export class VoiceCaptureService extends Context.Service<VoiceCaptureService, {
   /** Asks for the microphone and starts. Resolves once the draft exists on this device. */
-  readonly start: (ownerId: string, tags: ReadonlyArray<string>) => Effect.Effect<StartedCapture, CaptureFailed>
+  readonly start: (ownerId: string, tags: ReadonlyArray<string>, live?: boolean) => Effect.Effect<StartedCapture, CaptureFailed>
+  readonly liveSource: (id: string) => MediaStream | null
   /** Stops and waits for every chunk to be written. Null when nothing was recording. */
   readonly stop: (reason: Interruption | "user") => Effect.Effect<DraftSummary | null>
   readonly setTags: (tags: ReadonlyArray<string>) => Effect.Effect<void>
@@ -109,7 +110,8 @@ export class VoiceCaptureService extends Context.Service<VoiceCaptureService, {
         yield* Effect.never
       }))
       return VoiceCaptureService.of({
-        start: (ownerId, tags) => Effect.tryPromise({ try: () => capture.start(ownerId, tags), catch: toFailure }),
+        start: (ownerId, tags, live) => Effect.tryPromise({ try: () => capture.start(ownerId, tags, live), catch: toFailure }),
+        liveSource: (id) => capture.liveSource(id),
         stop: (reason) => Effect.promise(() => capture.stop(reason)),
         setTags: (tags) => Effect.sync(() => capture.setTags(tags)),
         cancelRequest: Effect.sync(() => capture.cancelRequest()),
