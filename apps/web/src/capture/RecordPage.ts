@@ -21,6 +21,8 @@ import { TagPicker } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { livePreview } from "./Live.ts"
+import { voice } from "../../../../packages/database/browser/voice.ts"
+import { localChange } from "../sync/Runtime.ts"
 
 const Navigation = Router.navigable(AppRoute)
 
@@ -38,12 +40,15 @@ type StopReason = typeof StopReason.Type
 
 export const RecordPageMessage = UiSchema.TaggedEnum({
   RequestedStart: { live: Schema.Boolean },
+  Hold: { pointerId: Schema.Number, y: Schema.Number },
+  Slide: { pointerId: Schema.Number, y: Schema.Number },
+  Release: { pointerId: Schema.Number, y: Schema.Number, cancelled: Schema.Boolean },
   LiveConsent: { open: Schema.Boolean },
   LivePreview: { id: Schema.String, words: Schema.NullOr(Schema.String) },
   StopPreview: {},
   CancelledRequest: {},
-  Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number },
-  StartFailed: { reason: CaptureFailureReason },
+  Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number, request: Schema.String },
+  StartFailed: { reason: CaptureFailureReason, request: Schema.String },
   RequestedStop: {},
   Stopped: { draft: Schema.NullOr(DraftSummarySchema), reason: StopReason },
   Checkpointed: {
@@ -66,17 +71,17 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
 })
 
 class StartCapture extends Command.Service<StartCapture>()("somna/record/Start", {
-  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String), live: Schema.Boolean },
+  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String), live: Schema.Boolean, request: Schema.String },
   success: RecordPageMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const capture = yield* VoiceCaptureService
-    return ({ ownerId, tags, live }) =>
+    return ({ ownerId, tags, live, request }) =>
       capture.start(ownerId, tags, live).pipe(
         Effect.match({
           onSuccess: (started) =>
-            RecordPageMessage.Started({ id: started.id, mime: started.mime, startedAt: started.startedAt }),
-          onFailure: (error) => RecordPageMessage.StartFailed({ reason: error.reason })
+            RecordPageMessage.Started({ id: started.id, mime: started.mime, startedAt: started.startedAt, request }),
+          onFailure: (error) => RecordPageMessage.StartFailed({ reason: error.reason, request })
         })
       )
   }))
@@ -84,12 +89,21 @@ class StartCapture extends Command.Service<StartCapture>()("somna/record/Start",
 
 /** Stops and waits for every chunk. The reason says whether the draft is left interrupted. */
 class StopCapture extends Command.Service<StopCapture>()("somna/record/Stop", {
-  args: { reason: StopReason },
+  args: { reason: StopReason, keepFor: Schema.optionalKey(Schema.String) },
   success: RecordPageMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const capture = yield* VoiceCaptureService
-    return ({ reason }) => Effect.map(capture.stop(reason), (draft) => RecordPageMessage.Stopped({ draft, reason }))
+    return ({ reason, keepFor }) => Effect.gen(function* () {
+      const draft = yield* capture.stop(reason)
+      if (keepFor && draft?.complete && !draft.interrupted && draft.bytes > 0) {
+        // Only a deliberate release after recording started promotes a
+        // complete draft. On write failure Review still offers the draft.
+        yield* Effect.tryPromise(() => voice.keep(keepFor, draft.id, draft.revision)).pipe(
+          Effect.tap(() => Effect.sync(() => localChange(keepFor, draft.id))), Effect.ignore)
+      }
+      return RecordPageMessage.Stopped({ draft, reason })
+    })
   }))
 }
 
@@ -106,7 +120,7 @@ class SetTags extends Command.Service<SetTags>()("somna/record/SetTags", {
 class CancelRequest extends Command.Service<CancelRequest>()("somna/record/Cancel", {}) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const capture = yield* VoiceCaptureService
-    return () => capture.cancelRequest
+    return () => capture.stop("left").pipe(Effect.asVoid)
   }))
 }
 
@@ -130,6 +144,8 @@ const eventToMessage = (event: CaptureEvent): typeof RecordPageMessage.Type => {
 
 const home = {
   phase: Phase.Idle(),
+  request: "",
+  held: null,
   consent: false,
   live: false,
   preview: "",
@@ -147,6 +163,8 @@ const home = {
 
 const RecordPageModel = Schema.Struct({
   phase: Phase,
+  request: Schema.String,
+  held: Schema.NullOr(Schema.Struct({ pointerId: Schema.Number, y: Schema.Number })),
   consent: Schema.Boolean,
   live: Schema.Boolean,
   preview: Schema.String,
@@ -228,18 +246,37 @@ export const RecordPage = Html.component({
         : $.evolve({ preview: words })
     },
     StopPreview: ($) => $.evolve({ live: false, notice: "Live text is off. Recording continues on this device." }),
-    RequestedStart: ($, { live }) =>
-      $.model.phase._tag !== "Idle" || (live && !$.model.consent)
-        ? $.model
-        : $.set({ ...home, live, phase: Phase.Requesting(), tags: $.model.tags }).run(
-            StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live })
-          ),
+    RequestedStart: ($, { live }) => {
+      if ($.model.phase._tag !== "Idle" || (live && !$.model.consent)) return $.model
+      const request = crypto.randomUUID()
+      return $.set({ ...home, request, live, phase: Phase.Requesting(), tags: $.model.tags }).run(
+        StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live, request }))
+    },
+    Hold: ($, { pointerId, y }) => {
+      if ($.model.phase._tag !== "Idle") return $.model
+      const request = crypto.randomUUID()
+      return $.set({ ...home, request, held: { pointerId, y }, phase: Phase.Requesting(), tags: $.model.tags }).run(
+        StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live: false, request }))
+    },
+    Slide: ($, { pointerId, y }) =>
+      $.model.held?.pointerId === pointerId && $.model.phase._tag === "Recording" && $.model.held.y - y >= 64
+        ? $.evolve({ held: null, notice: "Hands-free. Tap Stop to review the local draft." }) : $.model,
+    Release: ($, { pointerId, y, cancelled }) => {
+      const { phase, held } = $.model
+      if (!held || pointerId !== held.pointerId) return $.model
+      if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags,
+        notice: "Released before recording started. Try again when ready." }).run(CancelRequest.make())
+      if (phase._tag !== "Recording") return $.model
+      if (!cancelled && held.y - y >= 64) return $.evolve({ held: null, notice: "Hands-free. Tap Stop to review the local draft." })
+      return $.evolve({ phase: Phase.Stopping({ id: phase.id }), held: null }).run(StopCapture.make(
+        cancelled ? { reason: "left" } : { reason: "user", keepFor: $.props.ownerId }))
+    },
     CancelledRequest: ($) =>
       $.model.phase._tag === "Requesting"
         ? $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
         : $.model,
-    Started: ($, { id, mime, startedAt }) =>
-      $.model.phase._tag !== "Requesting" ? $.model : $.set({
+    Started: ($, { id, mime, startedAt, request }) =>
+      $.model.phase._tag !== "Requesting" || request !== $.model.request ? $.model : $.set({
         ...$.model,
         phase: Phase.Recording({ id, mime, startedAt }),
         elapsedMs: 0,
@@ -249,7 +286,7 @@ export const RecordPage = Html.component({
         lastError: null,
         draft: null
       }),
-    StartFailed: ($, { reason }) => $.model.phase._tag !== "Requesting"
+    StartFailed: ($, { reason, request }) => $.model.phase._tag !== "Requesting" || request !== $.model.request
       ? $.model : $.set({ ...home, tags: $.model.tags, lastError: reason }),
     RequestedStop: ($) => {
       const phase = $.model.phase
@@ -321,8 +358,12 @@ export const RecordPage = Html.component({
     const phase = model.phase
     const tags = TagPicker(h, {
       key: "tags",
-      props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
-      onEmit: { Toggled: ({ value }) => RecordPageMessage.ToggledTags({ value }) }
+      props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags",
+        recording: phase._tag === "Recording" },
+      onEmit: {
+        Toggled: ({ value }) => RecordPageMessage.ToggledTags({ value }),
+        Stop: () => RecordPageMessage.RequestedStop()
+      }
     })
     const back = h.a.class("quiet-link").attr("href", AppRoute.Capture.href()).children("Type or tag instead")
     const notice = model.draft !== null
@@ -362,10 +403,10 @@ export const RecordPage = Html.component({
           phase._tag === "Stopping" ? "Saving your draft on this device."
             : phase._tag === "Recording"
             ? model.live ? "Live transcription · Sending short clips to the Somna server."
-              : model.notice || "Audio stays here until you choose Keep recording."
+              : model.held ? "Release to keep and sync. Slide up for hands-free." : model.notice || "Audio stays here until you choose Keep recording."
             : phase._tag === "Requesting"
             ? "Allow the microphone to record. Nothing is captured yet."
-            : "Speak, then stop. A few words are enough."
+            : model.notice || (h.reads.preferences.prefs.holdToRecord ? "Release to keep and sync. Slide up for hands-free." : "Speak, then stop. A few words are enough.")
         ),
         h.div.class("vc-timer").attrs({ role: "timer", "aria-label": `Recording time ${formatDuration(model.elapsedMs)}` }).children(
           formatDuration(model.elapsedMs)
@@ -375,6 +416,20 @@ export const RecordPage = Html.component({
           value: String(Math.min(model.elapsedMs, MAX_DURATION_MS)),
           "aria-hidden": "true"
         }),
+        (h.reads.preferences.prefs.holdToRecord || model.held !== null) && h.button.class("mn-btn mn-btn-primary mn-btn-lg vc-hold")
+          .attrs({ type: "button", "aria-pressed": model.held ? "true" : "false" })
+          .disabled(model.held === null && phase._tag !== "Idle")
+          .on("keydown", ({ key }) => key === " " || key === "Enter"
+            ? RecordPageMessage.Hold({ pointerId: -1, y: 0 }) : undefined)
+          .on("keyup", ({ key }) => key === " " || key === "Enter"
+            ? RecordPageMessage.Release({ pointerId: -1, y: 0, cancelled: false }) : undefined)
+          .on("blur", RecordPageMessage.Release({ pointerId: -1, y: 0, cancelled: true }))
+          .on("pointerdown", ({ pointerId, y, button }) => button === 0 ? RecordPageMessage.Hold({ pointerId, y }) : undefined,
+            { capturePointer: true, preventDefault: true })
+          .on("pointermove", ({ pointerId, y }) => RecordPageMessage.Slide({ pointerId, y }))
+          .on("pointerup", ({ pointerId, y }) => RecordPageMessage.Release({ pointerId, y, cancelled: false }))
+          .on("pointercancel", ({ pointerId, y }) => RecordPageMessage.Release({ pointerId, y, cancelled: true }))
+          .children(model.held ? "Release to keep ↑" : phase._tag === "Recording" ? "Hands-free" : "Hold to record"),
         h.div.class("vc-orb-row").children(
           phase._tag === "Idle"
             ? h.button.attrs({ type: "button", class: "vc-orb", "aria-label": "Start recording" }).on(

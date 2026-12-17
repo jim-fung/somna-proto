@@ -232,7 +232,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             value: item.notes, error: null, maxlength: DREAM_LIMITS.textMaxLength, onUpdate: (text) => M.UpdatedNotes({ text })
           }),
           TagPicker(h, { key: "tags", props: { ownerId, selected: item.tags, pins, label: "Dream tags" },
-            onEmit: { Toggled: ({ value }) => M.UpdatedTags({ tags: value }) } }),
+            onEmit: { Stop: () => undefined, Toggled: ({ value }) => M.UpdatedTags({ tags: value }) } }),
           content.approval && h.div.class("vr-section vr-language").children(
             h.h2.class("vr-heading").children("Keep approved suggestions for"),
             ChoiceGroup(h, { key: "days", label: "Keep approved suggestions for", value: String(model.days),

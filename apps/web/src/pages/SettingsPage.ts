@@ -17,6 +17,7 @@ import { PreferencesMessage, PreferencesProvider, type ThemeOverride } from "../
 
 const SettingsMessage = UiSchema.TaggedEnum({
   PickedTheme: { value: Schema.String },
+  Gesture: { hold: Schema.Boolean },
   ChangedStart: { start: Schema.String },
   ChangedUntil: { end: Schema.String },
   SavedHours: {},
@@ -53,6 +54,7 @@ export const SettingsPage = Html.component({
   update: {
     PickedTheme: ($, { value }) =>
       $.send(PreferencesProvider, PreferencesMessage.ChangedTheme({ override: value as ThemeOverride })),
+    Gesture: ($, { hold }) => $.send(PreferencesProvider, PreferencesMessage.ChangedGesture({ hold })),
     ChangedStart: ($, { start }) => $.evolve({ start }),
     ChangedUntil: ($, { end }) => $.evolve({ end }),
     SavedHours: ($) => {
@@ -108,6 +110,15 @@ export const SettingsPage = Html.component({
                 ? h.p.class("mn-notice mn-notice-error").attr("role", "alert").children("Choose two different times.")
                 : Button(h, { variant: "tonal", onPress: SettingsMessage.SavedHours() }).children("Save hours")
             )
+        ),
+        h.section.class("settings-group").children(
+          h.h2.class("settings-title").children("Recording gesture"),
+          ChoiceGroup(h, { key: "gesture", label: "Recording gesture", value: prefs.holdToRecord ? "hold" : "tap",
+            items: [{ value: "tap", label: "Tap to start" }, { value: "hold", label: "Hold to record" }],
+            onPicked: value => SettingsMessage.Gesture({ hold: value === "hold" }) }),
+          h.p.class("settings-help").children(prefs.holdToRecord
+            ? "Release to keep and sync the recording. Slide up to go hands-free. Tap recording stays available."
+            : "Tap again to stop. Review the local draft before deciding whether to keep it.")
         ),
         TagLibrary(h, { key: "tags", props: { ownerId: h.props.ownerId } }),
         h.section.class("settings-group").children(

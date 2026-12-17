@@ -16,7 +16,8 @@ export { SleepHours, ThemeOverride }
 export const Preferences = Schema.Struct({
   theme: ThemeOverride,
   sleep: SleepHours,
-  pins: Schema.Array(Schema.String)
+  pins: Schema.Array(Schema.String),
+  holdToRecord: Schema.optionalKey(Schema.Boolean)
 })
 export type Preferences = typeof Preferences.Type
 
@@ -58,6 +59,7 @@ export const PreferencesMessage = UiSchema.TaggedEnum({
   LoadedPreferences: { prefs: Preferences },
   ChangedTheme: { override: ThemeOverride },
   ChangedSleep: { sleep: SleepHours },
+  ChangedGesture: { hold: Schema.Boolean },
   ChangedPins: { pins: Schema.Array(Schema.String) }
 })
 
@@ -89,7 +91,7 @@ export const PreferencesProvider = Html.component({
   message: PreferencesMessage,
   shares: {
     value: ({ model }) => ({ prefs: model.prefs, loaded: model.loaded }),
-    receives: ["ChangedTheme", "ChangedSleep", "ChangedPins"]
+    receives: ["ChangedTheme", "ChangedSleep", "ChangedPins", "ChangedGesture"]
   },
   restore: false
 }).make({
@@ -103,6 +105,10 @@ export const PreferencesProvider = Html.component({
     },
     ChangedSleep: ($, { sleep }) => {
       const prefs = { ...$.model.prefs, sleep: { start: sleep.start, end: sleep.end } }
+      return $.evolve({ prefs }).run(SavePreferences.make({ prefs }))
+    },
+    ChangedGesture: ($, { hold }) => {
+      const prefs = { ...$.model.prefs, holdToRecord: hold }
       return $.evolve({ prefs }).run(SavePreferences.make({ prefs }))
     },
     ChangedPins: ($, { pins }) => {

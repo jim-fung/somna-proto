@@ -441,7 +441,7 @@ const editor = (
     TagPicker(h, {
       key: "tags",
       props: { ownerId, selected: model.tags, pins, label: "Tags" },
-      onEmit: { Toggled: ({ value }) => DreamPageMessage.ToggledTags({ value }) }
+      onEmit: { Stop: () => undefined, Toggled: ({ value }) => DreamPageMessage.ToggledTags({ value }) }
     }),
     save !== null && h.div.class("save-note").children(
       saveNote(h, save),

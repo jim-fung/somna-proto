@@ -321,7 +321,7 @@ export const CapturePage = Html.component({
         TagPicker(h, {
           key: "tags",
           props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
-          onEmit: { Toggled: ({ value }) => CapturePageMessage.ToggledTags({ value }) }
+          onEmit: { Stop: () => undefined, Toggled: ({ value }) => CapturePageMessage.ToggledTags({ value }) }
         }),
         model.tags.length > DREAM_LIMITS.maxTags && h.p.class("mn-error").attr("role", "alert").children(
           `Choose up to ${DREAM_LIMITS.maxTags} tags for one entry.`

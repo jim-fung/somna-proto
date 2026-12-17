@@ -11,10 +11,12 @@ import { normalizeTags } from "../domain/Dream.ts"
 import { kindLabel, searchCatalogue, TagKind } from "../domain/Tags.ts"
 
 export const TagPickerEvents = UiSchema.TaggedEnum({
+  Stop: {},
   Toggled: { value: Schema.Array(Schema.String) }
 })
 
 const TagPickerMessage = UiSchema.TaggedEnum({
+  Stop: {},
   ToggledPins: { value: Schema.Array(Schema.String) },
   ToggledCatalogue: { value: Schema.Array(Schema.String) },
   RequestedMore: {},
@@ -35,6 +37,7 @@ export const TagPicker = Html.component({
     ownerId: Schema.String,
     selected: Schema.Array(Schema.String),
     pins: Schema.Array(Schema.String),
+    recording: Schema.optionalKey(Schema.Boolean),
     label: Schema.String
   }),
   model: Schema.Struct({ open: Schema.Boolean, search: Schema.String, draft: Schema.String }),
@@ -48,6 +51,7 @@ export const TagPicker = Html.component({
 }).make({
   init: () => ({ open: false, search: "", draft: "" }),
   update: {
+    Stop: ($) => $.evolve({ open: false }).emit(TagPickerEvents.Stop()),
     ToggledPins: ($, { value }) => $.emit(TagPickerEvents.Toggled({ value })),
     ToggledCatalogue: ($, { value }) => $.emit(TagPickerEvents.Toggled({ value })),
     RequestedMore: ($) => $.evolve({ open: true, search: "", draft: "" }),
@@ -92,6 +96,8 @@ export const TagPicker = Html.component({
         description: "People, places and symbols, or one of your own.",
         onRequestClose: () => TagPickerMessage.RequestedCloseSheet(),
         children: [
+          h.props.recording && Button(h, { variant: "primary", class: "mn-wide", onPress: TagPickerMessage.Stop() })
+            .children("Stop recording"),
           TextField(h, {
             key: "search",
             label: "Find a tag",

@@ -173,3 +173,13 @@
   .vc-orb { border-width: 2px; border-color: var(--ink); }
   .vc-orb[data-live] { border-color: var(--ink); }
 }
+
+.vc-hold {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  min-width: 13rem;
+  margin-block: .6rem;
+}
+.vc-hold[aria-pressed="true"] { outline: .22rem solid var(--accent-soft); }
