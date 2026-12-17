@@ -436,7 +436,7 @@ export const Sessions = Html.component({
     const dateTimeField = (label: string, value: string, onChange: (value: string) => Message) =>
       h.label.class("mn-field").children(
         h.span.class("mn-label").children(label),
-        h.input.class("mn-input").attrs({ type: "datetime-local", value }).on("input", ({ value }) => onChange(value))
+        h.input.class("mn-input").attr("type", "datetime-local").value(value).on("input", ({ value }) => onChange(value))
       )
 
     /** Every session but one, as choices. */

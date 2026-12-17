@@ -108,11 +108,11 @@ export const WakeBack = Html.component({
         ),
         h.label.class("mn-field").children(
           h.span.class("mn-label").children("When you woke"),
-          h.input.class("mn-input").attrs({ type: "datetime-local", value: m.woke }).on("input", ({ value }) => Message.Woke({ value }))
+          h.input.class("mn-input").attr("type", "datetime-local").value(m.woke).on("input", ({ value }) => Message.Woke({ value }))
         ),
         h.label.class("mn-field").children(
           h.span.class("mn-label").children("Back in bed (leave empty if not yet)"),
-          h.input.class("mn-input").attrs({ type: "datetime-local", value: m.returned }).on("input", ({ value }) => Message.Returned({ value }))
+          h.input.class("mn-input").attr("type", "datetime-local").value(m.returned).on("input", ({ value }) => Message.Returned({ value }))
         ),
         ChoiceGroup(h, { key: "activity", value: m.activity ?? "", items: options(activities), label: "What you did while awake", onPicked: (value) => Message.PickedActivity({ value }) }),
         ChoiceGroup(h, { key: "result", value: m.result ?? "", items: options(results), label: "How it went", onPicked: (value) => Message.PickedResult({ value }) }),

@@ -93,13 +93,13 @@ export const SettingsPage = Html.component({
           h.div.class("settings-pair").children(
             h.label.class("mn-field").children(
               h.span.class("mn-label").children("From"),
-              h.input.class("mn-input").attrs({ type: "time", value: start }).on("input", ({ value }) =>
+              h.input.class("mn-input").attr("type", "time").value(start).on("input", ({ value }) =>
                 SettingsMessage.ChangedStart({ start: value })
               )
             ),
             h.label.class("mn-field").children(
               h.span.class("mn-label").children("Until"),
-              h.input.class("mn-input").attrs({ type: "time", value: end }).on("input", ({ value }) =>
+              h.input.class("mn-input").attr("type", "time").value(end).on("input", ({ value }) =>
                 SettingsMessage.ChangedUntil({ end: value })
               )
             )

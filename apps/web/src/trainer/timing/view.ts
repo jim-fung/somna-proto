@@ -132,7 +132,7 @@ const addGroup = (h: H, model: TimingModel): Part => {
         h.span.class("mn-label").children("Time of day"),
         h.input
           .class("mn-input")
-          .attrs({ type: "time", value: draft.time })
+          .attr("type", "time").value(draft.time)
           .on("input", ({ value }) => TimingMessage.EditedTime({ value }))
       ),
     draft.kind === "bedtime" &&
@@ -151,7 +151,7 @@ const addGroup = (h: H, model: TimingModel): Part => {
         h.span.class("mn-label").children("Date and time"),
         h.input
           .class("mn-input")
-          .attrs({ type: "datetime-local", value: draft.date })
+          .attr("type", "datetime-local").value(draft.date)
           .on("input", ({ value }) => TimingMessage.EditedDate({ value }))
       ),
     h.div.class("timing-actions").children(
@@ -176,7 +176,7 @@ const bedtimeGroup = (h: H, model: TimingModel): Part => {
       h.span.class("mn-label").children("Bedtime"),
       h.input
         .class("mn-input")
-        .attrs({ type: "time", value: typed })
+        .attr("type", "time").value(typed)
         .on("input", ({ value }) => TimingMessage.EditedBedtime({ value }))
     ),
     h.div.class("timing-actions").children(

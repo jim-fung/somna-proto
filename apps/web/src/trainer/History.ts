@@ -94,11 +94,11 @@ export const History = Html.component({
         link(i),
         m.edit?.id === i.id ? h.div.class("tr-stack").children(
           h.label.class("mn-field").children(h.span.class("mn-label").children("When you practised"),
-            h.input.class("mn-input").attrs({ type: "datetime-local", value: m.at }).on("input", ({ value }) => Message.Time({ value }))),
+            h.input.class("mn-input").attr("type", "datetime-local").value(m.at).on("input", ({ value }) => Message.Time({ value }))),
           h.label.class("mn-field").children(h.span.class("mn-label").children("Outcome"),
-            h.input.class("mn-input").attrs({ value: m.outcome, maxlength: "160" }).on("input", ({ value }) => Message.Outcome({ value }))),
+            h.input.class("mn-input").attr("maxlength", "160").value(m.outcome).on("input", ({ value }) => Message.Outcome({ value }))),
           m.details.map((detail,index) => h.label.class("mn-field").children(h.span.class("mn-label").children("Detail " + (index + 1)),
-            h.input.class("mn-input").attrs({ value: detail, maxlength: "240" }).on("input", ({ value }) => Message.Detail({ index, value })))),
+            h.input.class("mn-input").attr("maxlength", "240").value(detail).on("input", ({ value }) => Message.Detail({ index, value })))),
           TextArea(h, { key: "note", label: "Notes", value: m.note, rows: 3, error: null, maxlength: 4000, onUpdate: value => Message.Note({ value }) }),
           h.div.class("tr-actions").children(save({ ...m.edit, note: m.note.trim(), outcome: m.outcome.trim(), values: m.details,
             at: m.at === localInput(m.edit.at) ? m.edit.at : new Date(m.at).getTime() }, false, "Save changes"), cancel())
