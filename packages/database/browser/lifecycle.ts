@@ -110,15 +110,21 @@ export async function purgeTrashed(tx: Executor, ownerId: string, id: string, ev
 }
 
 /** Recently Deleted lasts thirty days. Due entries are deleted here, each citing its own event. */
-export async function sweepTrash(tx: Executor, ownerId: string, now: number): Promise<void> {
+export async function sweepTrash(tx: Executor, ownerId: string, now: number) {
+  const expiredIds: string[] = []
+  let nextExpiry = Infinity
   const due: Array<{ id: string; trash: string }> = await tx.all(
     "SELECT id, trash FROM lifecycle WHERE owner_id = ? AND purged = 0 AND trash IS NOT NULL",
     ownerId,
   )
   for (const row of due) {
     const event = JSON.parse(row.trash) as TrashEvent
-    if (event.purgeAt <= now) await purgeTrashed(tx, ownerId, row.id, event, now)
+    if (event.purgeAt <= now) {
+      await purgeTrashed(tx, ownerId, row.id, event, now)
+      expiredIds.push(row.id)
+    } else nextExpiry = Math.min(nextExpiry, event.purgeAt)
   }
+  return { expiredIds, nextExpiry }
 }
 
 // ---- Approved machine-derived fields -------------------------------------------------------

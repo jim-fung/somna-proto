@@ -71,7 +71,7 @@ async function readOwned(db: Executor, ownerId: string, id: string): Promise<Rec
  * Past its analysis deadline a recording keeps its audio, tags and notes, and
  * loses only what a processor produced. Invalidate editors with stale suggestions.
  */
-async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
+export async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
   await db.run(
     "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, revision = revision + 1 WHERE owner_id = ? AND analysis_until <= ? AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)",
     ownerId,

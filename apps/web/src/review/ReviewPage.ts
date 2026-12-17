@@ -32,11 +32,21 @@ export const ReviewPage = Html.component({
       ({ ...initial, item, permissions, online, liveSummary, days, scope, loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
-    Remote: ($, { item }) => {
+    Remote: ($, { item, now }) => {
       const previous = $.model.item
       if (!previous || $.model.outcome || $.model.saving || $.model.cleanup) return $.model
       if (!item) return { ...initial, loading: false }
       if (item.revision < previous.revision) return $.model
+      if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestion)) {
+        return $.evolve({
+          item: $.model.dirty
+            ? { ...previous, chunks: item.chunks, transcript: "", tone: "", toneApproved: false }
+            : item,
+          request: null, suggestion: null, dialog: null, edited: false, editingTone: false, permanent: false,
+          info: "Temporary suggestions expired. Your own notes and tags are still here.",
+          error: $.model.dirty && item.revision > previous.revision ? "Copy your unsaved notes before reopening this review." : null
+        })
+      }
       if (item.revision === previous.revision || $.model.dirty) {
         const conflict = item.revision > previous.revision
         return $.evolve({

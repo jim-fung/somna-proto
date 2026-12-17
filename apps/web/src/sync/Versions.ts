@@ -6,6 +6,7 @@ import { SyncRecord } from "../../../../packages/domain/src/sync.ts"
 import { paragraphs } from "../domain/Dream.ts"
 import * as Runtime from "./Runtime.ts"
 import { formatWhen } from "./Shared.ts"
+import { onReplicaChange } from "./Session.ts"
 
 const History = UiSchema.TaggedEnum({
   Closed: {},
@@ -19,6 +20,7 @@ const VersionsModel = Schema.Struct({ history: History })
 export const VersionsMessage = UiSchema.TaggedEnum({
   ClickedToggle: {},
   ClickedRetry: {},
+  Invalidated: {},
   Loaded: { records: Schema.Array(SyncRecord) },
   FailedLoad: {}
 })
@@ -68,9 +70,11 @@ export const Versions = Html.component({
         ? $.evolve({ history: History.Loading() }).run(LoadHistory.make({ ownerId: $.props.ownerId, id: $.props.id }))
         : $.evolve({ history: History.Closed() }),
     ClickedRetry: ($) => $.evolve({ history: History.Loading() }).run(LoadHistory.make({ ownerId: $.props.ownerId, id: $.props.id })),
-    Loaded: ($, { records }) => $.evolve({ history: History.Loaded({ records }) }),
-    FailedLoad: ($) => $.evolve({ history: History.Failed() })
+    Invalidated: ($) => $.evolve({ history: History.Closed() }),
+    Loaded: ($, { records }) => $.model.history._tag === "Loading" ? $.evolve({ history: History.Loaded({ records }) }) : $.model,
+    FailedLoad: ($) => $.model.history._tag === "Loading" ? $.evolve({ history: History.Failed() }) : $.model
   },
+  subscriptions: ({ props }) => [onReplicaChange(props.ownerId, props.id, VersionsMessage.Invalidated())],
   view: (h, model) => {
     const history = model.history
     const open = history._tag !== "Closed"

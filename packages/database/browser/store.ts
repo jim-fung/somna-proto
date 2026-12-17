@@ -322,7 +322,7 @@ export async function readDreamVoice(db: Executor, dreamId: string, now: number)
 }
 
 /** Brings the approved fields of an account up to date before a list reads them. */
-async function expireDreamVoice(db: Executor, ownerId: string, now: number): Promise<void> {
+export async function expireDreamVoice(db: Executor, ownerId: string, now: number): Promise<void> {
   await db.run(
     "DELETE FROM dream_voice WHERE owner_id = ? AND expires_at <= ? AND dream_id IN (SELECT dream_id FROM dream_voice_life WHERE scope = 'all')",
     ownerId,

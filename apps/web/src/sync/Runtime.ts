@@ -43,6 +43,7 @@ class Coordinator {
   private readonly scope = new AbortController()
   private readonly requested = new Set<string>()
   private timer?: ReturnType<typeof setTimeout>
+  private expiry?: ReturnType<typeof setTimeout>
   private socket: WebSocket | null = null
   private work: AbortController | null = null
   private again = false
@@ -83,6 +84,7 @@ class Coordinator {
 
   stop() {
     this.scope.abort()
+    clearTimeout(this.expiry)
     this.pause()
     this.requested.clear()
   }
@@ -122,6 +124,16 @@ class Coordinator {
 
   private async snapshot() {
     const state: ReplicaState = await replica.state(this.owner)
+    if (!this.scope.signal.aborted) {
+      clearTimeout(this.expiry)
+      if (state.nextExpiry) {
+        // Browser timers have a signed 32-bit delay. Re-read long windows
+        // periodically and always check again when the page becomes visible.
+        const delay = Math.min(86_400_000, Math.max(50, state.nextExpiry - Date.now()))
+        this.expiry = setTimeout(this.wake, delay)
+      }
+      this.refresh(state.expiredIds)
+    }
     this.show({ pending: state.pending.length, media: state.media, conflicts: state.conflicts })
     return state
   }

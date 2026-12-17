@@ -22,8 +22,8 @@ import {
   sweepTrash,
 } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
-import { applyRemoteDream, assertOwner, readStoredDream, type Executor, type Tx } from "./store.ts"
-import { finishRemoval, current, installRemote } from "./voiceStore.ts"
+import { applyRemoteDream, assertOwner, expireDreamVoice, readStoredDream, type Executor, type Tx } from "./store.ts"
+import { finishRemoval, current, expireGenerated, installRemote } from "./voiceStore.ts"
 import { generateVoiceKey, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
 
 /** Downloaded audio is sealed in pieces of this size, like a recording's checkpoints. */
@@ -96,19 +96,41 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   return wiped ? { dream: null, recording: null, wiped: true } : null
 }
 
-/** Recently Deleted entries whose thirty days are up are deleted before anything reads them. */
-async function sweep(db: Database, epoch: number, ownerId: string): Promise<void> {
-  await db
+/** Return the next local deadline so an open, disconnected journal also
+ * refreshes on expiry. Do not copy any journal words into the timer. */
+async function sweep(db: Database, epoch: number, ownerId: string) {
+  return db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
-      await sweepTrash(tx, ownerId, Date.now())
+      const now = Date.now()
+      const deadlines = await sweepTrash(tx, ownerId, now)
+      const approvals = await tx.all(
+        `SELECT v.dream_id AS id, v.expires_at AS deadline FROM dream_voice v
+         JOIN dream_voice_life l ON v.dream_id = l.dream_id WHERE v.owner_id = ? AND l.expired = 0`, ownerId)
+      const temporary = await tx.all(
+        `SELECT id, analysis_until AS deadline FROM recordings WHERE owner_id = ? AND analysis_until IS NOT NULL
+         AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)`, ownerId)
+      for (const { id, deadline } of [...approvals, ...temporary]) {
+        if (deadline <= now) deadlines.expiredIds.push(id)
+        else deadlines.nextExpiry = Math.min(deadlines.nextExpiry, deadline)
+      }
+      if (deadlines.expiredIds.length) {
+        await expireDreamVoice(tx, ownerId, now)
+        await expireGenerated(tx, ownerId)
+        // Never offer a previously cached version for conflict resolution
+        // after its deadline. The server keeps the redacted version.
+        for (const id of deadlines.expiredIds) {
+          await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
+        }
+      }
+      return { expiredIds: deadlines.expiredIds, nextExpiry: Number.isFinite(deadlines.nextExpiry) ? deadlines.nextExpiry : 0 }
     })
     .immediate()
 }
 
 /** The cursor, every unsent intent with its current value, the kept audio and the open conflicts. */
 export async function state(db: Database, epoch: number, ownerId: string): Promise<ReplicaState> {
-  await sweep(db, epoch, ownerId)
+  const deadlines = await sweep(db, epoch, ownerId)
   const cursor: { cursor: number } | undefined = await db.get("SELECT cursor FROM replica_cursor WHERE owner_id = ?", ownerId)
   // An action whose intent was replaced or answered no longer travels with anything.
   await db.run(
@@ -186,6 +208,7 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     ownerId,
   )
   return {
+    ...deadlines,
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,

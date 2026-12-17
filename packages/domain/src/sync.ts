@@ -40,6 +40,7 @@ export const MediaState = Schema.Struct({
 export type MediaState = typeof MediaState.Type
 
 export const ReplicaState = Schema.Struct({
+  nextExpiry: Count, expiredIds: Schema.Array(Id),
   cursor: Count, pending: Schema.Array(SyncOperation), media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord)
 })
 export type ReplicaState = typeof ReplicaState.Type

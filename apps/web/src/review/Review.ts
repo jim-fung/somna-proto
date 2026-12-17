@@ -52,7 +52,7 @@ export const Message = UiSchema.TaggedEnum({
   CleanupPending: { action: Schema.Literals(["confirm", "discard"]) },
   Reload: {},
   CheckRemote: {},
-  Remote: { item: Schema.NullOr(VoiceItem) },
+  Remote: { item: Schema.NullOr(VoiceItem), now: Schema.Number },
   Network: { online: Schema.Boolean },
   ClickedAction: { action: Action },
   Saved: { action: Action, item: Schema.NullOr(VoiceItem), dreamId: Schema.NullOr(Schema.String) },
@@ -140,7 +140,7 @@ export class CheckRemote extends Command.Service<CheckRemote>()("somna/review/Ch
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
     Effect.tryPromise(() => voice.get(ownerId, id)).pipe(Effect.match({
-      onSuccess: (item) => Message.Remote({ item }),
+      onSuccess: (item) => Message.Remote({ item, now: Date.now() }),
       onFailure: (failure) => failed(failure.cause)
     }))))
 }
