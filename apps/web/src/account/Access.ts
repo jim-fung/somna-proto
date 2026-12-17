@@ -105,6 +105,12 @@ class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckS
           }
           return AccessMessage.ResolvedSession({ account: null, bound: binding.read() })
         }
+        if (settled.account && !hasDevice(settled.account.id)) {
+          const owner = settled.account.id
+          const registered = yield* Effect.tryPromise(() => registerDevice(owner)).pipe(Effect.isSuccess)
+          if (binding.locked()) return AccessMessage.ResolvedSignOut()
+          if (!registered) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
+        }
         return AccessMessage.ResolvedSession({ account: settled.account, bound: binding.read() })
       })
   }))
@@ -137,17 +143,6 @@ class Bind extends Command.Service<Bind>()("somna/account/Bind", { args: { accou
       if (explicit) clearRevoked(accountId)
     })
   }))
-}
-
-/**
- * Registers this installation as a device of the verified account, when it
- * has no credential for it yet. Silent: a failure leaves the journal as it is
- * and is tried again at the next verified session.
- */
-class RegisterDevice extends Command.Service<RegisterDevice>()("somna/account/RegisterDevice", { args: { accountId: Schema.String } }) {
-  static readonly layer = this.toLayer(Effect.succeed(({ accountId }) =>
-    Effect.promise(() => registerDevice(accountId)).pipe(Effect.ignore)
-  ))
 }
 
 class ReleaseJournal extends Command.Service<ReleaseJournal>()("somna/account/ReleaseJournal", {}) {
@@ -225,8 +220,7 @@ export const Access = Html.component({
           generation: same ? keepGeneration : nextGeneration,
           checking: null
         }).run(Bind.make({ accountId: account.id, explicit: false }))
-        // A verified session on a device without a credential for the account registers it here.
-        return hasDevice(account.id) ? step : step.run(RegisterDevice.make({ accountId: account.id }))
+        return step
       }
       // No session. A bound installation keeps its local journal.
       if (bound !== null) {
@@ -356,5 +350,5 @@ export const Access = Html.component({
 // A hosted provider carries no Layers of its own: the root lists this Layer
 // beside `Access`, so its Commands resolve where the provider is hosted.
 export const accessLayers = Layer.mergeAll(
-  CheckSession.layer, SignOut.layer, Bind.layer, RegisterDevice.layer, ReleaseJournal.layer
+  CheckSession.layer, SignOut.layer, Bind.layer, ReleaseJournal.layer
 ).pipe(Layer.provide([Binding.layer, Auth.layer]))

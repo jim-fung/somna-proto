@@ -1,14 +1,15 @@
-import { LogOut, Smartphone } from "lucide"
+import { Smartphone } from "lucide"
 import { Schema } from "effect"
 import { Head, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Button, ChoiceGroup, Icon, Sheet, TagGroup, Theme } from "../../../../packages/ui/src/index.ts"
+import { Button, ChoiceGroup, Icon, TagGroup, Theme } from "../../../../packages/ui/src/index.ts"
 import { MAX_PINS } from "../domain/Dream.ts"
 import { feelings } from "../domain/Tags.ts"
 import { localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
-import { Access, AccessMessage, SessionState } from "../account/Access.ts"
+import { SessionState } from "../account/Access.ts"
 import { Account } from "../account/Auth.ts"
+import { AccountPanel } from "../account/AccountPanel.ts"
 import { OfflineStatus } from "../install/OfflineStatus.ts"
 import { SyncPanel } from "../sync/Views.ts"
 import { Retention } from "../privacy/Retention.ts"
@@ -20,10 +21,7 @@ const SettingsMessage = UiSchema.TaggedEnum({
   ChangedStart: { start: Schema.String },
   ChangedUntil: { end: Schema.String },
   SavedHours: {},
-  PickedPin: { value: Schema.Array(Schema.String) },
-  ClickedSignOut: {},
-  ConfirmedSignOut: {},
-  CancelledSignOut: {}
+  PickedPin: { value: Schema.Array(Schema.String) }
 })
 
 const themes: ReadonlyArray<{ readonly value: ThemeOverride; readonly label: string }> = [
@@ -35,11 +33,7 @@ const themes: ReadonlyArray<{ readonly value: ThemeOverride; readonly label: str
 
 const isClock = (value: string): boolean => /^\d{2}:\d{2}$/.test(value)
 
-/**
- * Appearance, sleep hours, pinned tags and the account on this phone.
- * Sign-out asks first: entries are kept on the device and locked until the
- * next sign-in.
- */
+/** Appearance, sleep hours and pinned tags. The account, its devices and this phone's data sit in AccountPanel. */
 export const SettingsPage = Html.component({
   name: "SettingsPage",
   props: Schema.Struct({
@@ -51,15 +45,14 @@ export const SettingsPage = Html.component({
   model: Schema.Struct({
     start: Schema.NullOr(Schema.String),
     end: Schema.NullOr(Schema.String),
-    confirmSignOut: Schema.Boolean,
     pinsFull: Schema.Boolean
   }),
   message: SettingsMessage,
-  reads: { preferences: PreferencesProvider, access: Access },
+  reads: { preferences: PreferencesProvider },
   restore: false,
   queries: { ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) } }
 }).make({
-  init: () => ({ start: null, end: null, confirmSignOut: false, pinsFull: false }),
+  init: () => ({ start: null, end: null, pinsFull: false }),
   update: {
     PickedTheme: ($, { value }) =>
       $.send(PreferencesProvider, PreferencesMessage.ChangedTheme({ override: value as ThemeOverride })),
@@ -75,12 +68,6 @@ export const SettingsPage = Html.component({
       value.length > MAX_PINS
         ? $.evolve({ pinsFull: true })
         : $.evolve({ pinsFull: false }).send(PreferencesProvider, PreferencesMessage.ChangedPins({ pins: value })),
-    ClickedSignOut: ($) => $.evolve({ confirmSignOut: true }),
-    ConfirmedSignOut: ($) => $.set({ start: null, end: null, confirmSignOut: false, pinsFull: false }).send(
-      Access,
-      AccessMessage.RequestedSignOut()
-    ),
-    CancelledSignOut: ($) => $.evolve({ confirmSignOut: false })
   },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Settings")],
   view: (h, model) => {
@@ -154,26 +141,9 @@ export const SettingsPage = Html.component({
         OfflineStatus(h, {}),
         Retention(h, { key: "retention", props: { ownerId: h.props.ownerId } }),
         Trash(h, { key: "trash", props: { ownerId: h.props.ownerId } }),
-        h.section.class("settings-group").children(
-          h.h2.class("settings-title").children("Account"),
-          h.props.account === null
-            ? h.p.class("settings-help").children("No signed-in session on this phone. Your entries stay available here.")
-            : h.p.class("settings-account").children(
-                h.span.class("settings-account-email").children(h.props.account.email)
-              ),
-          Button(h, { variant: "danger", onPress: SettingsMessage.ClickedSignOut() }).children(Icon(h, LogOut), "Sign out")
-        ),
-        Sheet(h, {
-          open: model.confirmSignOut,
-          title: "Sign out of this phone?",
-          description: "Your saved entries will stay in this browser. Sign back in with the same account to reopen them. You’ll need a connection to sign in.",
-          onRequestClose: () => SettingsMessage.CancelledSignOut(),
-          children: [
-            h.div.class("composer-actions").children(
-              Button(h, { variant: "tonal", class: "mn-wide", onPress: SettingsMessage.CancelledSignOut() }).children("Stay signed in"),
-              Button(h, { variant: "danger", class: "mn-wide", onPress: SettingsMessage.ConfirmedSignOut() }).children("Sign out and lock")
-            )
-          ]
+        AccountPanel(h, {
+          key: "account",
+          props: { ownerId: h.props.ownerId, email: h.props.account === null ? null : h.props.account.email }
         })
       )
     )

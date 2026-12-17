@@ -1,41 +1,124 @@
-import { Effect, Layer, Option, Redacted, Schema } from "effect"
-import { Command, Component, Head, Router, UiSchema, Validation } from "effect/ui"
+import { Effect, Layer, Redacted, Schema } from "effect"
+import { Command, Component, Head, Router, UiSchema } from "effect/ui"
+import type { View } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Button, Landscape, Notice, Reflection, TextField, Theme } from "../../../../packages/ui/src/index.ts"
+import { Button, Landscape, Notice, Reflection, Sheet, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import { Access, AccessMessage } from "../account/Access.ts"
-import { Account, Auth, AuthReason, AuthUnreachable } from "../account/Auth.ts"
+import {
+  Account,
+  Auth,
+  AuthReason,
+  AuthRejected,
+  AuthUnreachable,
+  NEW_PASSWORD_MIN,
+  PASSWORD_MAX,
+  PASSWORD_MIN
+} from "../account/Auth.ts"
+import { registerDevice } from "../account/Devices.ts"
+import { CleanupNotice } from "../account/CleanupNotice.ts"
 import { AppRoute } from "../routes.ts"
 
-const Mode = Schema.Literals(["signIn", "signUp"])
-export type Mode = typeof Mode.Type
+const Step = UiSchema.TaggedEnum({
+  SignIn: {},
+  SignUp: {},
+  /** A six-digit code has been sent and is read here. */
+  Verify: {},
+  /** The address a reset code goes to. */
+  ResetAddress: {},
+  /** The reset code and the new password. */
+  ResetCode: {}
+})
 
 const Secret = Schema.Redacted(Schema.String)
 
-type FieldName = "email" | "password"
+const Failure = Schema.Literals([...AuthReason.literals, "unreachable"])
+type Failure = typeof Failure.Type
 
-export const AuthValidation = Validation.make({
-  email: { required: "Enter your email", rules: [Validation.Rule.email()] },
-  password: {
-    value: Secret,
-    required: "Enter a password",
-    rules: [[(password) => Redacted.value(password).length >= 8, "At least 8 characters"]]
-  }
+/** What a step explains in its quiet line. */
+const Info = Schema.Literals(["unverified", "codeSent", "passwordReset"])
+
+type Kids = View.Children<typeof AuthPageMessage.Type, never>
+
+const AuthPageModel = Schema.Struct({
+  step: Step,
+  email: Schema.String,
+  password: Secret,
+  code: Secret,
+  newPassword: Secret,
+  submitting: Schema.Boolean,
+  /** A submit was tried, so field problems are shown. */
+  tried: Schema.Boolean,
+  error: Schema.NullOr(Failure),
+  info: Schema.NullOr(Info),
+  /** Signed in with another account than the journal on this phone: asked before switching. */
+  switching: Schema.NullOr(Account)
 })
+type AuthPageModel = typeof AuthPageModel.Type
 
 const empty = Redacted.make("")
-const blank = (mode: Mode): AuthPageModel => ({
-  mode,
-  form: AuthValidation.init({ email: "", password: empty }),
+
+const blank = (step: typeof Step.Type, email: string): AuthPageModel => ({
+  step,
+  email,
+  password: empty,
+  code: empty,
+  newPassword: empty,
   submitting: false,
-  error: null
+  tried: false,
+  error: null,
+  info: null,
+  switching: null
 })
 
-const describeError = (reason: AuthReason | "unreachable"): string => {
+export const AuthPageMessage = UiSchema.TaggedEnum({
+  UpdatedEmail: { email: Schema.String },
+  UpdatedPassword: { password: Secret },
+  UpdatedCode: { code: Secret },
+  UpdatedNewPassword: { password: Secret },
+  Submitted: {},
+  ClickedSignUp: {},
+  ClickedSignIn: {},
+  ClickedForgotPassword: {},
+  ClickedResendCode: {},
+  ClickedChangeEmail: {},
+  Entered: { account: Account },
+  Refused: { reason: AuthReason },
+  Unreachable: {},
+  CodeSent: {},
+  Verified: {},
+  PasswordReset: {},
+  ConfirmedSwitch: {},
+  CancelledSwitch: {}
+})
+
+const emailError = (email: string): string | null =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? null : "Enter an email address."
+
+const passwordError = (password: Redacted.Redacted<string>, minimum: number): string | null => {
+  const length = Redacted.value(password).length
+  return length < minimum
+    ? `Use at least ${minimum} characters.`
+    : length > PASSWORD_MAX
+    ? `Use at most ${PASSWORD_MAX} characters.`
+    : null
+}
+
+/** Six decimal digits, leading zeros included. */
+const codeError = (code: Redacted.Redacted<string>): string | null =>
+  /^\d{6}$/.test(Redacted.value(code)) ? null : "Enter the six digits from the email."
+
+const describeError = (reason: Failure): string => {
   switch (reason) {
     case "credentials":
       return "That email and password don't match."
     case "exists":
       return "An account with this email already exists. Sign in instead."
+    case "code":
+      return "That code isn't right or has expired. Use the newest email, or resend the code."
+    case "rateLimited":
+      return "Too many tries. Wait a few minutes, then try again."
+    case "delivery":
+      return "The code couldn't be sent. Try again in a moment."
     case "invalid":
       return "Check the details and try again."
     case "unreachable":
@@ -45,101 +128,348 @@ const describeError = (reason: AuthReason | "unreachable"): string => {
   }
 }
 
-export const AuthPageMessage = UiSchema.TaggedEnum({
-  UpdatedEmail: { email: Schema.String },
-  UpdatedPassword: { password: Secret },
-  SubmittedAuthForm: {},
-  SucceededSignIn: { account: Account },
-  RejectedSignIn: { reason: AuthReason },
-  UnreachableSignIn: {},
-  ClickedSwitchMode: {}
-})
+/** Session, then the account check, then this phone registered as a device. Only then does a journal open. */
+const enterJournal = (auth: Auth["Service"], expected: Account): Effect.Effect<Account, AuthRejected | AuthUnreachable> =>
+  auth.account.pipe(
+    Effect.flatMap((current) =>
+      current !== null && current.id === expected.id ? Effect.succeed(expected) : Effect.fail(new AuthUnreachable())
+    ),
+    Effect.tap(account => Effect.tryPromise({
+      try: () => registerDevice(account.id),
+      catch: () => new AuthUnreachable()
+    }).pipe(Effect.tapError(() => auth.signOut)))
+  )
+
+const refused = (error: AuthRejected | AuthUnreachable): typeof AuthPageMessage.Type =>
+  "reason" in error ? AuthPageMessage.Refused({ reason: error.reason }) : AuthPageMessage.Unreachable()
 
 class SubmitAuth extends Command.Service<SubmitAuth>()("somna/account/Submit", {
-  args: { mode: Mode, email: Schema.String, password: Secret },
+  args: { step: Step, email: Schema.String, password: Secret, code: Secret, newPassword: Secret },
   success: AuthPageMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const auth = yield* Auth
-    // Better Auth needs a display name. Somna only asks for email and password.
-    return ({ mode, email, password }) =>
-      (mode === "signUp" ? auth.signUp({ name: "Dreamer", email, password }) : auth.signIn({ email, password })).pipe(
-        Effect.flatMap((expected) => auth.session.pipe(
-          Effect.filterOrFail(
-            (current): current is Account => current?.id === expected.id,
-            () => new AuthUnreachable()
+    return ({ step, email, password, code, newPassword }) => {
+      switch (step._tag) {
+        case "SignUp":
+          // Better Auth needs a display name. Somna asks only for email and password.
+          return auth.signUp({ name: "Dreamer", email, password }).pipe(
+            Effect.match({ onSuccess: () => AuthPageMessage.CodeSent(), onFailure: refused })
           )
-        )),
-        Effect.match({
-          onSuccess: (account) => AuthPageMessage.SucceededSignIn({ account }),
-          onFailure: (error) =>
-            "reason" in error
-              ? AuthPageMessage.RejectedSignIn({ reason: error.reason })
-              : AuthPageMessage.UnreachableSignIn()
-        })
+        case "SignIn":
+          return auth.signIn({ email, password }).pipe(
+            Effect.flatMap((expected) => enterJournal(auth, expected)),
+            Effect.match({ onSuccess: (account) => AuthPageMessage.Entered({ account }), onFailure: refused })
+          )
+        case "ResetAddress":
+          return auth.sendCode({ email, purpose: "reset" }).pipe(
+            Effect.match({ onSuccess: () => AuthPageMessage.CodeSent(), onFailure: refused })
+          )
+        case "ResetCode":
+          return auth.reset({ email, code, newPassword }).pipe(
+            Effect.match({ onSuccess: () => AuthPageMessage.PasswordReset(), onFailure: refused })
+          )
+        default:
+          return auth.verify({ email, code }).pipe(
+            Effect.match({ onSuccess: () => AuthPageMessage.Verified(), onFailure: refused })
+          )
+      }
+    }
+  }))
+}
+
+/** A new code, which replaces the one before it. */
+class ResendCode extends Command.Service<ResendCode>()("somna/account/Resend", {
+  args: { email: Schema.String, purpose: Schema.Literals(["verify", "reset"]) },
+  success: AuthPageMessage
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const auth = yield* Auth
+    return ({ email, purpose }) =>
+      auth.sendCode({ email, purpose }).pipe(
+        Effect.match({ onSuccess: () => AuthPageMessage.CodeSent(), onFailure: refused })
       )
   }))
 }
 
-const AuthPageModel = Schema.Struct({
-  mode: Mode,
-  form: AuthValidation.State,
-  submitting: Schema.Boolean,
-  error: Schema.NullOr(Schema.Literals(["credentials", "exists", "invalid", "unknown", "unreachable"]))
-})
-type AuthPageModel = typeof AuthPageModel.Type
+/** Ends a session that was not used, leaving this phone's own journal and binding as they were. */
+class EndSession extends Command.Service<EndSession>()("somna/account/EndSession", {}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const auth = yield* Auth
+    return () => auth.signOut.pipe(Effect.catch(() => Effect.void))
+  }))
+}
 
-/**
- * Sign in or create an account. The password is `Redacted` throughout: it
- * reaches only the request body, and a refusal clears it before a retry.
- */
-export const AuthPage = Html.component({
+const AuthPageDef = Html.component({
   name: "AuthPage",
   props: Schema.Struct({ theme: Theme, resume: Schema.Boolean, redirect: Schema.Boolean }),
   model: AuthPageModel,
   message: AuthPageMessage,
+  reads: { access: Access },
   restore: false
-}).make({
-  init: ($) => blank("signIn"),
+})
+
+type HandOver = Component.Update<
+  AuthPageModel,
+  typeof AuthPageMessage.Type,
+  never,
+  { readonly theme: Theme; readonly resume: boolean; readonly redirect: boolean }
+>
+
+// Hands the verified account to the access provider, which binds this phone and opens its journal.
+const handOver = ($: HandOver, account: Account) => {
+  const opened = $.set(blank(Step.SignIn(), "")).send(Access, AccessMessage.SignedIn({ account }))
+  return $.props.redirect ? opened.run(Router.navigable(AppRoute).Logbook.replace().pipe(Command.asNoop)) : opened
+}
+
+/**
+ * Sign in, create an account, verify an address and reset a password.
+ * Secrets are `Redacted` throughout and reach only request bodies; no code
+ * or address ever enters a URL. A journal opens only for a verified account
+ * that has signed in.
+ */
+export const AuthPage = AuthPageDef.make({
+  init: () => blank(Step.SignIn(), ""),
   update: {
-    UpdatedEmail: ($, { email }) => $.evolve({ form: AuthValidation.change($.model.form, "email", email), error: null }),
-    UpdatedPassword: ($, { password }) =>
-      $.evolve({ form: AuthValidation.change($.model.form, "password", password), error: null }),
-    SubmittedAuthForm: ($) => {
+    UpdatedEmail: ($, { email }) => $.evolve({ email, error: null }),
+    UpdatedPassword: ($, { password }) => $.evolve({ password, error: null }),
+    UpdatedCode: ($, { code }) => $.evolve({ code, error: null }),
+    UpdatedNewPassword: ($, { password }) => $.evolve({ newPassword: password, error: null }),
+    Submitted: ($) => {
       if ($.model.submitting) return $.model
-      const form = AuthValidation.submit($.model.form)
-      return Option.match(AuthValidation.validate(form).value, {
-        onNone: () => $.evolve({ form, error: null }),
-        onSome: ({ email, password }) =>
-          $.evolve({ form, submitting: true, error: null }).run(
-            SubmitAuth.make({ mode: $.model.mode, email: email.trim(), password })
-          )
-      })
+      const email = $.model.email.trim()
+      const password = $.model.password
+      let problem: string | null
+      switch ($.model.step._tag) {
+        case "SignIn":
+          problem = emailError(email) ?? passwordError(password, PASSWORD_MIN)
+          break
+        case "SignUp":
+          problem = emailError(email) ?? passwordError(password, NEW_PASSWORD_MIN)
+          break
+        case "Verify":
+          problem = codeError($.model.code)
+          break
+        case "ResetAddress":
+          problem = emailError(email)
+          break
+        default:
+          problem = codeError($.model.code) ?? passwordError($.model.newPassword, NEW_PASSWORD_MIN)
+      }
+      if (problem !== null) return $.evolve({ tried: true, error: null })
+      return $.evolve({ tried: false, submitting: true, error: null, info: null }).run(
+        SubmitAuth.make({
+          step: $.model.step,
+          email,
+          password,
+          code: $.model.code,
+          newPassword: $.model.newPassword
+        })
+      )
     },
-    // Only a verified sign-in opens a journal: the access provider binds and scopes it.
-    SucceededSignIn: ($, { account }) => {
-      const signedIn = $.set(blank($.model.mode)).send(Access, AccessMessage.SignedIn({ account }))
-      return $.props.redirect
-        ? signedIn.run(Router.navigable(AppRoute).Logbook.replace().pipe(Command.asNoop))
-        : signedIn
+    ClickedSignUp: ($) => ($.model.submitting ? $.model : blank(Step.SignUp(), $.model.email)),
+    ClickedSignIn: ($) => ($.model.submitting ? $.model : blank(Step.SignIn(), $.model.email)),
+    ClickedForgotPassword: ($) => ($.model.submitting ? $.model : blank(Step.ResetAddress(), $.model.email)),
+    // Resending supersedes the earlier code after a cooldown.
+    ClickedResendCode: ($) =>
+      $.model.submitting || ($.model.step._tag !== "Verify" && $.model.step._tag !== "ResetCode")
+        ? $.model
+        : $.evolve({ submitting: true, error: null, info: null }).run(
+            ResendCode.make({
+              email: $.model.email.trim(),
+              purpose: $.model.step._tag === "ResetCode" ? "reset" : "verify"
+            })
+          ),
+    // The address was wrong: go back and sign up, or ask, again with the right one.
+    ClickedChangeEmail: ($) =>
+      $.model.submitting
+        ? $.model
+        : blank($.model.step._tag === "ResetCode" ? Step.ResetAddress() : Step.SignUp(), $.model.email),
+    Entered: ($, { account }) => {
+      const open = $.reads.access.status
+      // Resuming another account's journal is a choice, not an accident.
+      if ($.props.resume && open._tag === "Open" && open.ownerId !== account.id) {
+        return $.evolve({ submitting: false, switching: account })
+      }
+      return handOver($, account)
     },
-    // The address stays; a refused password is cleared before the next try.
-    RejectedSignIn: ($, { reason }) =>
+    Refused: ($, { reason }) =>
+      reason === "unverified"
+        // Right password, unverified address: the code is entered next. The password stays for the sign-in after it.
+        ? $.evolve({ step: Step.Verify(), submitting: false, error: null, info: "unverified", tried: false })
+        : $.evolve({
+            submitting: false,
+            error: reason,
+            // A refused password is cleared before the next try.
+            password: reason === "credentials" ? empty : $.model.password
+          }),
+    Unreachable: ($) => $.evolve({ submitting: false, error: "unreachable" }),
+    CodeSent: ($) =>
       $.evolve({
-        form: reason === "credentials" ? AuthValidation.change($.model.form, "password", empty) : $.model.form,
+        step: $.model.step._tag === "SignUp"
+          ? Step.Verify()
+          : $.model.step._tag === "ResetAddress"
+          ? Step.ResetCode()
+          : $.model.step,
         submitting: false,
-        error: reason
+        error: null,
+        info: "codeSent",
+        tried: false,
+        code: empty
       }),
-    UnreachableSignIn: ($) => $.evolve({ submitting: false, error: "unreachable" }),
-    ClickedSwitchMode: ($) => $.model.submitting ? $.model : blank($.model.mode === "signIn" ? "signUp" : "signIn")
+    // Verified: the sign-in that opens the journal follows at once, with the password already typed.
+    Verified: ($) =>
+      $.set({ ...$.model, step: Step.SignIn(), info: null, error: null, tried: false, submitting: true }).run(
+        SubmitAuth.make({
+          step: Step.SignIn(),
+          email: $.model.email.trim(),
+          password: $.model.password,
+          code: empty,
+          newPassword: empty
+        })
+      ),
+    // A reset ends every old password: a fresh sign-in follows, so no password is kept.
+    PasswordReset: ($) => ({ ...blank(Step.SignIn(), $.model.email), info: "passwordReset" }),
+    ConfirmedSwitch: ($) => {
+      const account = $.model.switching
+      return account === null ? $.model : handOver($, account)
+    },
+    CancelledSwitch: ($) =>
+      $.model.switching === null ? $.model : $.set(blank(Step.SignIn(), "")).run(EndSession.make())
   },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Sign in")],
   view: (h, model) => {
-    const { fields } = AuthValidation.validate(model.form)
-    const signingIn = model.mode === "signIn"
-    // While a form-level refusal shows, it is the one message about the password.
-    const invalid = (name: FieldName): string | null =>
-      model.error === null && fields[name]._tag === "Invalid" ? (fields[name].errors[0] ?? null) : null
+    const step = model.step._tag
+    const busy = model.submitting
+    const address = model.email.trim()
+
+    const field = (options: Parameters<typeof TextField<typeof AuthPageMessage.Type>>[1]) => TextField(h, options)
+
+    const emailField = (autocomplete: string) =>
+      field({
+        key: "email",
+        label: "Email",
+        value: model.email,
+        error: model.tried ? emailError(address) : null,
+        onUpdate: (email) => AuthPageMessage.UpdatedEmail({ email }),
+        type: "email",
+        name: "email",
+        autocomplete,
+        inputmode: "email",
+        autocapitalize: "none",
+        spellcheck: false,
+        disabled: busy
+      })
+    // No `name` on a secret: the form never reports what was typed there.
+    const passwordField = (key: string, label: string, value: Redacted.Redacted<string>, update: (password: Redacted.Redacted<string>) => typeof AuthPageMessage.Type, autocomplete: string, minimum: number) =>
+      field({
+        key,
+        label,
+        value: Redacted.value(value),
+        error: model.tried ? passwordError(value, minimum) : null,
+        onUpdate: (password) => update(Redacted.make(password)),
+        type: "password",
+        autocomplete,
+        disabled: busy
+      })
+    const codeField = () =>
+      h.div.class("ac-code").children(
+        field({
+          key: "code",
+          label: "Six-digit code",
+          value: Redacted.value(model.code),
+          error: model.tried ? codeError(model.code) : null,
+          onUpdate: (code) => AuthPageMessage.UpdatedCode({ code: Redacted.make(code) }),
+          inputmode: "numeric",
+          autocomplete: "one-time-code",
+          placeholder: "000000",
+          maxlength: 6,
+          disabled: busy
+        })
+      )
+    const submit = (label: string) =>
+      Button(h, {
+        type: "submit",
+        variant: "primary",
+        size: "lg",
+        class: "mn-wide",
+        disabled: busy,
+        focusableWhenDisabled: true
+      }).children(busy ? "One moment…" : label)
+    const quiet = (label: string, onPress: typeof AuthPageMessage.Type) =>
+      Button(h, { variant: "quiet", size: "sm", disabled: busy, onPress }).children(label)
+    const form = (...children: Kids) =>
+      h.form.attr("novalidate", "").class("auth-form").on("submit", AuthPageMessage.Submitted()).children(children)
+
+    const links: Kids = (() => {
+      switch (step) {
+        case "SignIn":
+          return [quiet("Forgot password?", AuthPageMessage.ClickedForgotPassword())]
+        case "Verify":
+        case "ResetCode":
+          return [
+            quiet("Resend code", AuthPageMessage.ClickedResendCode()),
+            quiet("Wrong email address?", AuthPageMessage.ClickedChangeEmail())
+          ]
+        default:
+          return []
+      }
+    })()
+
+    const body = (() => {
+      switch (step) {
+        case "SignUp":
+          return form(
+            emailField("email"),
+            passwordField("password", "Choose a password", model.password, (password) => AuthPageMessage.UpdatedPassword({ password }), "new-password", NEW_PASSWORD_MIN),
+            h.p.class("auth-fine").children("12 to 128 characters. We email a six-digit code to verify the address. Nothing opens until you verify and sign in."),
+            submit("Create account")
+          )
+        case "Verify":
+        case "ResetCode":
+          return form(
+            codeField(),
+            step === "ResetCode" &&
+              passwordField("new-password", "New password", model.newPassword, (password) => AuthPageMessage.UpdatedNewPassword({ password }), "new-password", NEW_PASSWORD_MIN),
+            submit(step === "Verify" ? "Verify" : "Reset password")
+          )
+        case "ResetAddress":
+          return form(emailField("email"), submit("Send reset code"))
+        default:
+          return form(
+            emailField("username email"),
+            passwordField("password", "Password", model.password, (password) => AuthPageMessage.UpdatedPassword({ password }), "current-password", PASSWORD_MIN),
+            submit("Sign in")
+          )
+      }
+    })()
+
+    const sentTo = `We emailed a six-digit code to ${address}. It expires in 10 minutes.`
+    const intro = (() => {
+      switch (step) {
+        case "SignUp":
+          return "Create an account to start a journal on this phone."
+        case "Verify":
+          return model.info === "unverified"
+            ? "This email isn't verified yet. Enter the six-digit code from the email, or resend it."
+            : model.info === "codeSent"
+            ? `Code sent to ${address}. Use the latest code within 10 minutes.`
+            : sentTo
+        case "ResetAddress":
+          return "Enter your email for a six-digit code. Resetting signs you out on all devices. Offline devices lock when they next connect."
+        case "ResetCode":
+          return model.info === "codeSent" ? `If ${address} has an account, use the latest code within 10 minutes. Resetting ends all sessions.` : sentTo
+        default:
+          return h.props.resume ? "Sign in with the same account to sync changes saved on this device." : "Sign in to open your journal on this phone."
+      }
+    })()
+
+    const title = step === "SignUp" ? "Create your account"
+      : step === "Verify" ? "Check your email"
+      : step === "ResetAddress" ? "Reset your password"
+      : step === "ResetCode" ? "Set a new password"
+      : h.props.resume ? "Resume sync" : "Welcome to Somna"
+
     return h.div.class("page page-auth").children(
       h.div.class("auth-card").children(
         !h.props.resume && h.div.class("auth-hero").children(
@@ -148,65 +478,42 @@ export const AuthPage = Html.component({
           h.span.class("wordmark").children("Somna")
         ),
         h.div.class("auth-body").children(
-          h.h1.class("auth-title").children(h.props.resume ? "Resume sync" : signingIn ? "Welcome to Somna" : "Create your account"),
-          h.p.class("auth-sub").children(
-            h.props.resume ? "Sign in with the same account to sync changes saved on this device." : signingIn
-              ? "Sign in to open your journal on this phone."
-              : "Create an account to start a journal on this phone."
-          ),
+          CleanupNotice(h, {}),
+          h.h1.class("auth-title").children(title),
+          h.p.class("auth-sub").children(intro),
+          model.info === "passwordReset" && Notice(h, { tone: "success", children: ["Password changed. Sign in with your new password."] }),
           model.error !== null && Notice(h, { tone: "error", alert: true, children: [describeError(model.error)] }),
-          h.form
-            .attr("novalidate", "")
-            .on("submit", AuthPageMessage.SubmittedAuthForm())
-            .class("auth-form")
-            .children(
-              TextField(h, {
-                key: "email",
-                label: "Email",
-                value: fields.email.value,
-                error: invalid("email"),
-                onUpdate: (email) => AuthPageMessage.UpdatedEmail({ email }),
-                type: "email",
-                name: "email",
-                autocomplete: "email",
-                inputmode: "email",
-                autocapitalize: "none",
-                spellcheck: false,
-                disabled: model.submitting
-              }),
-              // No `name`: the form never reports what was typed here.
-              TextField(h, {
-                key: "password",
-                label: signingIn ? "Password" : "Choose a password",
-                value: Redacted.value(fields.password.value),
-                error: invalid("password"),
-                onUpdate: (password) => AuthPageMessage.UpdatedPassword({ password: Redacted.make(password) }),
-                type: "password",
-                autocomplete: signingIn ? "current-password" : "new-password",
-                disabled: model.submitting
-              }),
-              !signingIn && h.p.class("auth-fine").children("Choose a unique passphrase of 12 or more characters."),
-              Button(h, {
-                type: "submit",
-                variant: "primary",
-                size: "lg",
-                class: "mn-wide",
-                disabled: model.submitting,
-                focusableWhenDisabled: true
-              }).children(model.submitting ? "One moment…" : signingIn ? "Sign in" : "Create account")
-            ),
-          h.props.resume ? h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Logbook.href()).children("Back to Logbook") : h.p.class("auth-switch").children(
-            signingIn ? "New to Somna?" : "Already have an account?",
-            Button(h, { variant: "quiet", size: "sm", disabled: model.submitting, onPress: AuthPageMessage.ClickedSwitchMode() }).children(
-              signingIn ? "Create an account" : "Sign in"
-            )
+          body,
+          links.length > 0 && h.div.class("ac-links").children(links),
+          h.div.class("auth-switch").children(
+            step === "SignUp"
+              ? [h.span.children("Already have an account?"), quiet("Sign in", AuthPageMessage.ClickedSignIn())]
+              : step === "SignIn"
+              ? [h.span.children("New to Somna?"), quiet("Create an account", AuthPageMessage.ClickedSignUp())]
+              : [quiet("Back to sign in", AuthPageMessage.ClickedSignIn())]
           ),
-          h.p.class("auth-fine").children(
-            "Dreams and kept recordings sync across devices on this server. Use a sample account and fictional entries. ",
-            h.a.attr("href", AppRoute.Help.href()).children("Privacy and install help")
-          )
+          h.props.resume
+            ? h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Logbook.href()).children("Back to Logbook")
+            : h.p.class("auth-fine").children(
+                "Dreams and kept recordings sync across devices on this server. Use a sample account and fictional entries. ",
+                h.a.attr("href", AppRoute.Help.href()).children("Privacy and install help")
+              )
         )
-      )
+      ),
+      Sheet(h, {
+        open: model.switching !== null,
+        title: "Use a different account?",
+        description: "This phone holds the journal of another account. Its entries and unsynced changes stay here, but won't sync until you sign back in to that account.",
+        onRequestClose: () => AuthPageMessage.CancelledSwitch(),
+        children: [
+          h.div.class("composer-actions").children(
+            Button(h, { variant: "tonal", class: "mn-wide", onPress: AuthPageMessage.CancelledSwitch() }).children("Keep the other account"),
+            Button(h, { variant: "primary", class: "mn-wide", onPress: AuthPageMessage.ConfirmedSwitch() }).children("Switch to this account")
+          )
+        ]
+      })
     )
   }
-}).pipe(Component.provide(SubmitAuth.layer.pipe(Layer.provide(Auth.layer))))
+}).pipe(
+  Component.provide(Layer.mergeAll(SubmitAuth.layer, ResendCode.layer, EndSession.layer).pipe(Layer.provide(Auth.layer)))
+)
