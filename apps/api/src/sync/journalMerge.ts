@@ -1,7 +1,19 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
+import { defaultPolicy, type Policy } from "../../../../packages/domain/src/retention.ts"
 import { SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict } from "./journalCrypto.ts"
+import {
+  journalAnchor,
+  journalCurrent,
+  journalLifecycle,
+  journalNoLife,
+  journalPurgedLife,
+  journalSettled,
+  journalTrashEvent,
+  journalWithoutVoice,
+  type JournalLife
+} from "./journalLife.ts"
 
 /** The two kinds of value an entry can hold, as the shared contract types them (immutable). */
 type DreamValue = NonNullable<SyncValue["dream"]>
@@ -9,33 +21,14 @@ type RecordingValue = NonNullable<SyncValue["recording"]>
 
 /**
  * The pure rules of the server journal: what may be written, how two changes
- * to one entry combine, and what a wipe forgets. Nothing here touches storage.
+ * to one entry combine, and what a wipe or a purge forgets. Nothing here
+ * touches storage.
  */
 
 /** The most conflict proposals kept under one entry. */
 const MAX_PROPOSALS = 16
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
-
-/**
- * Machine suggestions live only until their deadline. One that has passed is
- * left out here, so expired content cannot reappear through a later sync.
- */
-export const journalCurrent = (value: SyncValue, now: number): SyncValue => {
-  const { dream, recording } = value
-  return {
-    dream: dream !== null && dream.voice !== undefined && dream.voice.expiresAt <= now ? withoutVoice(dream) : dream,
-    recording: recording !== null && recording.analysisUntil !== undefined && recording.analysisUntil <= now
-      ? { ...recording, transcript: "", tone: "", toneApproved: false }
-      : recording,
-    wiped: value.wiped
-  }
-}
-
-const withoutVoice = (dream: DreamValue): DreamValue => {
-  const { voice: _expired, ...rest } = dream
-  return rest
-}
 
 /** An operation the journal will consider. Anything else is a conflict. */
 export const journalAccepts = (op: SyncOperation): boolean => {
@@ -46,6 +39,8 @@ export const journalAccepts = (op: SyncOperation): boolean => {
   // Only a kept recording is ever offered, and never for an entry whose audio is gone.
   if (recording !== null && (recording.id !== op.id || recording.state !== "kept" || wiped)) return false
   if (dream === null && recording === null && !wiped) return false
+  // The trash is for dreams; a recording is discarded, not trashed or restored.
+  if (op.action !== undefined && op.action.kind !== "purge" && recording !== null) return false
   return true
 }
 
@@ -85,7 +80,7 @@ const mergeDream = (
     updatedAt: Math.max(head.updatedAt, offer.updatedAt),
     revision: Math.max(head.revision, offer.revision)
   }
-  const dream: DreamValue = voice.value === null ? withoutVoice(kept) : { ...kept, voice: voice.value }
+  const dream: DreamValue = voice.value === null ? journalWithoutVoice(kept) : { ...kept, voice: voice.value }
   return { dream, conflict: overflow || text.conflict || createdAt.conflict || voice.conflict }
 }
 
@@ -118,32 +113,116 @@ export interface JournalHead {
   readonly value: SyncValue
   readonly ready: boolean
   readonly conflicts: ReadonlyArray<SyncValue>
+  readonly life: JournalLife
 }
 
 export interface JournalOutcome {
   readonly value: SyncValue
   readonly conflicts: ReadonlyArray<SyncValue>
+  readonly life: JournalLife
   /** This change removed audio: every earlier mention of the recording must be forgotten. */
   readonly wipe: boolean
+  /** This change deleted the entry for good: only the terminal marker may remain. */
+  readonly purge: boolean
   /** No version needs writing; the entry already says exactly this. */
   readonly unchanged: boolean
 }
 
+/** The entry as it stands, for an operation that changes nothing. */
+const staying = (head: JournalHead, now: number, policy: Policy): JournalOutcome => ({
+  value: journalCurrent(head.value, now, policy),
+  conflicts: head.conflicts.map((proposal) => journalCurrent(proposal, now, policy)),
+  life: head.life,
+  wipe: false,
+  purge: false,
+  unchanged: true
+})
+
 /**
  * Decides what `op` makes of the entry as it stands. `base` is the value of
  * the version the caller started from, or null when there was none.
+ *
+ * A trash, restore or purge action names one trash event. Only that exact
+ * event is restored or purged; an action that names any other state, or
+ * arrives after it already succeeded, changes nothing and returns the entry as
+ * it is, so a device that retries never gets stuck and never deletes twice.
  */
-export const journalMerge = (head: JournalHead | null, base: SyncValue | null, op: SyncOperation, now: number): JournalOutcome => {
+export const journalMerge = (
+  head: JournalHead | null,
+  base: SyncValue | null,
+  op: SyncOperation,
+  now: number,
+  policy: Policy = defaultPolicy
+): JournalOutcome => {
+  if (op.action === undefined) return mergePlain(head, base, op, now, policy)
+  const { kind, eventId } = op.action
+  const at = Math.min(now, op.action.at)
+  const { action: _event, ...edit } = op
+  if (op.action.unpublished && !head?.life.trash && !head?.life.purged && op.base === (head?.version ?? 0)) {
+    // Both actions happened offline against one version. A newer server event
+    // always takes precedence over this shortcut.
+    if (kind === "restore" && op.value.dream) return mergePlain(head, base, edit, now, policy)
+    if (kind === "purge") return {
+      value: { dream: null, recording: null, wiped: true }, conflicts: [], life: journalPurgedLife(),
+      wipe: true, purge: true, unchanged: false
+    }
+  }
+
+  if (head === null) {
+    // A dream trashed on its device before it was ever synced arrives with its words.
+    if (kind !== "trash" || op.base !== 0 || op.value.dream === null) throw journalConflict()
+    const life = journalAnchor(op.value, journalNoLife(), now)
+    const value = journalCurrent(journalSettled(journalCurrent(op.value, now, policy), life, policy), now, policy)
+    return { value, conflicts: [], life: { ...life, trash: journalTrashEvent(eventId, at) }, wipe: false, purge: false, unchanged: false }
+  }
+
+  const asItStands = staying(head, now, policy)
+  if (head.life.purged) return asItStands
+  const trashed = head.life.trash
+  if (kind === "restore") {
+    if (trashed === null || trashed.eventId !== eventId) return asItStands
+    if (trashed.purgeAt <= now) return asItStands
+    const active = { ...head, life: { ...head.life, trash: null } }
+    const restored = op.value.dream ? mergePlain(active, base, edit, now, policy) : asItStands
+    return { ...restored, life: active.life, unchanged: false }
+  }
+  if (kind === "purge") {
+    if (trashed === null || trashed.eventId !== eventId) return asItStands
+    return { value: { dream: null, recording: null, wiped: true }, conflicts: [], life: journalPurgedLife(), wipe: true, purge: true, unchanged: false }
+  }
+  if (currentRecording(head, now, policy) && !op.value.dream) throw journalConflict()
+  // Already in the trash: the same event is a repeat, another event is stale. Neither moves the purge date.
+  if (trashed !== null) return asItStands
+  const { action: _action, ...plain } = op
+  const offered = op.value.dream === null ? asItStands : mergePlain(head, base, plain, now, policy)
+  return { ...offered, life: { ...offered.life, trash: journalTrashEvent(eventId, at) }, unchanged: false }
+}
+
+const currentRecording = (head: JournalHead, now: number, policy: Policy): boolean =>
+  journalCurrent(head.value, now, policy).recording !== null
+
+/** An ordinary write: a new entry, an edit, a discard or a confirmation. */
+const mergePlain = (
+  head: JournalHead | null,
+  base: SyncValue | null,
+  op: SyncOperation,
+  now: number,
+  policy: Policy
+): JournalOutcome => {
   if (head === null) {
     if (op.base !== 0) throw journalConflict()
-    const value = journalCurrent(op.value, now)
-    return { value, conflicts: [], wipe: value.wiped, unchanged: false }
+    const life = journalAnchor(op.value, journalNoLife(), now)
+    const value = journalCurrent(journalSettled(journalCurrent(op.value, now, policy), life, policy), now, policy)
+    return { value, conflicts: [], life, wipe: value.wiped, purge: false, unchanged: false }
   }
   if (op.base > head.version) throw journalConflict()
-  const current = journalCurrent(head.value, now)
-  if (base) base = journalCurrent(base, now)
-  let offer = journalCurrent(op.value, now)
+  const current = journalCurrent(head.value, now, policy)
+  if (base) base = journalCurrent(base, now, policy)
+  let offer = journalCurrent(op.value, now, policy)
   let wiped = current.wiped
+
+  // A deleted entry is gone for good: nothing that was still in flight recreates it.
+  if (head.life.purged || head.life.trash) return staying(head, now, policy)
   if (current.recording && offer.recording) {
     const a = current.recording, b = offer.recording
     if (a.mime !== b.mime || a.bytes !== b.bytes || a.createdAt !== b.createdAt || a.durationMs !== b.durationMs) {
@@ -162,11 +241,11 @@ export const journalMerge = (head: JournalHead | null, base: SyncValue | null, o
   // An older resolution must merge like any offline edit. It cannot settle newer conflicts.
   if (op.resolve && op.base === head.version) {
     const value = withWipe(offer, wiped)
-    return { value, conflicts: [], wipe: wiped && !current.wiped, unchanged: same(value, current) && head.conflicts.length === 0 }
+    return settled(value, [], head, now, policy, wiped && !current.wiped, same(value, current) && head.conflicts.length === 0)
   }
 
   let value: SyncValue
-  let conflicts: ReadonlyArray<SyncValue> = head.conflicts.map((item) => journalCurrent(item, now))
+  let conflicts: ReadonlyArray<SyncValue> = head.conflicts.map((item) => journalCurrent(item, now, policy))
   if (offer.dream === null && offer.recording === null) {
     // The audio fence: what was typed survives, the recording does not.
     value = { dream: current.dream, recording: null, wiped: true }
@@ -193,8 +272,37 @@ export const journalMerge = (head: JournalHead | null, base: SyncValue | null, o
   }
   value = withWipe(value, wiped)
   if (wiped) conflicts = journalPurgedConflicts(conflicts)
-  const unchanged = same(value, current) && same(conflicts, head.conflicts)
-  return { value, conflicts, wipe: wiped && !current.wiped, unchanged }
+  return settled(value, conflicts, head, now, policy, wiped && !current.wiped, false)
+}
+
+/**
+ * Gives the merged value its lifecycle: a first approval is anchored, approved
+ * text carries the dates of its anchor, and text that already ended stays gone.
+ * `unchanged` is decided here, once everything the entry says is known.
+ */
+const settled = (
+  merged: SyncValue,
+  conflicts: ReadonlyArray<SyncValue>,
+  head: JournalHead,
+  now: number,
+  policy: Policy,
+  wipe: boolean,
+  unchanged: boolean
+): JournalOutcome => {
+  let life = journalAnchor(merged, head.life, now)
+  if (wipe) life = { ...life, publishedAt: null, audioExpired: false }
+  let value = journalSettled(merged, life, policy)
+  if (life.aiExpired && value.dream?.voice !== undefined) value = { ...value, dream: journalWithoutVoice(value.dream) }
+  value = journalCurrent(value, now, policy)
+  const current = journalCurrent(head.value, now, policy)
+  return {
+    value,
+    conflicts,
+    life,
+    wipe,
+    purge: false,
+    unchanged: unchanged || (same(value, current) && same(conflicts, head.conflicts) && same(life, head.life))
+  }
 }
 
 /** Both sides changed the same thing: the incoming version waits under the entry as a proposal. */
@@ -212,13 +320,25 @@ export const journalPurged = (value: SyncValue): SyncValue =>
 export const journalPurgedConflicts = (conflicts: ReadonlyArray<SyncValue>): ReadonlyArray<SyncValue> =>
   conflicts.filter((proposal) => proposal.recording === null)
 
-/** The record a client sees: one value, its revision and any proposals waiting for a decision. */
-export const journalRecordOf = (id: string, version: number, ready: boolean, conflicts: ReadonlyArray<SyncValue>, value: SyncValue): SyncRecord => ({
-  dream: value.dream,
-  recording: value.recording,
-  wiped: value.wiped,
-  id,
-  version,
-  ready,
-  conflicts: [...conflicts]
-})
+/** The record a client sees: one value, its revision, any proposals waiting for a decision, and its lifecycle. */
+export const journalRecordOf = (
+  id: string,
+  version: number,
+  ready: boolean,
+  conflicts: ReadonlyArray<SyncValue>,
+  value: SyncValue,
+  life?: JournalLife,
+  policy: Policy = defaultPolicy
+): SyncRecord => {
+  const shown = journalLifecycle(life ?? journalNoLife(), policy)
+  return {
+    dream: value.dream,
+    recording: value.recording,
+    wiped: value.wiped,
+    id,
+    version,
+    ready,
+    conflicts: [...conflicts],
+    ...(shown === undefined ? {} : { life: shown })
+  }
+}

@@ -1,53 +1,94 @@
 import { connect, type Transaction } from "@tursodatabase/database"
-import { createHash } from "node:crypto"
+import { snapshotStore, type SnapshotStore } from "../recovery/snapshot.ts"
+import { createHash, createHmac } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { Schema } from "effect"
 import { OwnerIdSchema } from "../../../../packages/domain/src/dream.ts"
+import {
+  DAY_MS,
+  Policy,
+  PolicyPreview,
+  defaultPolicy,
+  defaultSettings,
+  type Lifecycle,
+  type PolicyState
+} from "../../../../packages/domain/src/retention.ts"
 import { ChangePage, SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict, journalOpen, journalSeal } from "./journalCrypto.ts"
 import {
   journalAccepts,
-  journalCurrent,
   journalMerge,
   journalPurged,
   journalPurgedConflicts,
-  journalRecordOf,
-  type JournalHead
+  journalRecordOf
 } from "./journalMerge.ts"
+import {
+  journalAudioEnded,
+  journalAnchor,
+  journalSettled,
+  journalCurrent,
+  journalNoLife,
+  journalPurgedLife,
+  journalTemporaryLeft,
+  journalWithoutEnded,
+  type JournalLife
+} from "./journalLife.ts"
 
 /**
  * The server journal: one Turso file per server, separate from the account
  * database. Every accepted operation writes its new version, its receipt and
- * its change number in one transaction. Values, proposals and receipts are
- * sealed at rest; only opaque ids, versions and numbers are readable in the
- * file. The one failure is Error("conflict"); nothing is logged.
+ * its change number in one transaction. Values, proposals, lifecycles,
+ * receipts and policies are sealed at rest; only opaque ids, versions and
+ * numbers are readable in the file. The one failure is Error("conflict");
+ * nothing is logged.
  *
  * The caller serializes calls to one journal.
  */
 export interface Journal {
-  /** Current records changed after `after`, oldest change first. `cursor` resumes the read. */
+  readonly snapshots: SnapshotStore
+  /** Current records changed after `after`, oldest change first, with the account's policy. */
   changes(owner: string, after: number): Promise<ChangePage>
   /** Applies one operation. A repeated operation id returns its first answer. */
   apply(owner: string, op: SyncOperation): Promise<SyncRecord>
   get(owner: string, id: string): Promise<SyncRecord | null>
-  /** Every version of one entry, newest first. */
+  /** Every version of one entry, newest first. Empty while it sits in the trash. */
   history(owner: string, id: string): Promise<readonly SyncRecord[]>
   /** Marks a kept recording's audio as verified. Refuses anything else; repeating it changes nothing. */
   publish(owner: string, id: string): Promise<SyncRecord>
+  /** The account's retention policy; the default until it is configured. */
+  settings(owner: string): Promise<PolicyState>
+  /** What a policy would end. Its token holds for exactly this account, revision and set of entries. */
+  preview(owner: string, policy: Policy): Promise<PolicyPreview>
+  /** Installs a policy shown by `preview`. A token from another revision or another set of entries is refused. */
+  configure(owner: string, preview: PolicyPreview): Promise<PolicyState>
+  /**
+   * Enforces deadlines: deletes trash whose day has come, ends cloud audio and
+   * machine text past their time, and removes ended text from older versions
+   * and receipts. Returns every entry that changed, whatever changed it.
+   */
+  sweep(owner?: string): Promise<ReadonlyArray<{ readonly owner: string; readonly id: string }>>
   close(): Promise<void>
+}
+
+interface JournalChange {
+  readonly owner: string
+  readonly id: string
 }
 
 const PAGE_SIZE = 100
 const MASTER_KEY_BYTES = 32
+const TOMBSTONE: SyncValue = { dream: null, recording: null, wiped: true }
+const PURGED: Lifecycle = { purged: true }
 
 const statements = [
   "create table if not exists journal_change (seq integer primary key autoincrement, owner text not null, id text not null)",
-  "create table if not exists journal_version (owner text not null, id text not null, version integer not null, change integer not null, ready integer not null, value blob not null, conflicts blob not null, primary key (owner, id, version))",
+  "create table if not exists journal_version (owner text not null, id text not null, version integer not null, change integer not null, ready integer not null, value blob not null, conflicts blob not null, life blob, primary key (owner, id, version))",
   "create table if not exists journal_head (owner text not null, id text not null, version integer not null, change integer not null, primary key (owner, id))",
   "create index if not exists journal_head_order on journal_head (owner, change)",
   "create table if not exists journal_receipt (owner text not null, operation text not null, id text not null, fingerprint text not null, result blob not null, primary key (owner, operation))",
-  "create index if not exists journal_receipt_entry on journal_receipt (owner, id)"
+  "create index if not exists journal_receipt_entry on journal_receipt (owner, id)",
+  "create table if not exists journal_policy (owner text primary key, revision integer not null, policy blob not null)"
 ] as const
 
 /** What the database and a transaction handle both offer. */
@@ -61,11 +102,33 @@ interface Stored {
   readonly value: SyncValue
   readonly conflicts: ReadonlyArray<SyncValue>
   readonly ready: boolean
+  readonly life: JournalLife
+}
+
+/** An entry as devices see it: ended content left out and its lifecycle decided for now. */
+interface Shown {
+  readonly value: SyncValue
+  readonly conflicts: ReadonlyArray<SyncValue>
+  readonly ready: boolean
+  readonly life: JournalLife
+}
+
+/** What a preview's token covers: every entry with an anchored date, at its current version. */
+interface Anchored {
+  readonly id: string
+  readonly version: number
+  readonly publishedAt: number | null
+  readonly approvedAt: number | null
 }
 
 const valueAad = (owner: string, id: string, version: number): ReadonlyArray<string> => ["journal:value", owner, id, String(version)]
 const proposalsAad = (owner: string, id: string, version: number): ReadonlyArray<string> => ["journal:proposals", owner, id, String(version)]
+const lifeAad = (owner: string, id: string, version: number): ReadonlyArray<string> => ["journal:life", owner, id, String(version)]
 const receiptAad = (owner: string, operation: string): ReadonlyArray<string> => ["journal:receipt", owner, operation]
+const policyAad = (owner: string): ReadonlyArray<string> => ["journal:policy", owner]
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+const present = (row: unknown): boolean => row !== null && row !== undefined
 
 const checkOwner = (owner: unknown): string => {
   if (!Schema.is(OwnerIdSchema)(owner)) throw journalConflict()
@@ -93,44 +156,79 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const db = await connect(path)
   for (const statement of statements) await db.exec(statement)
+  // A file opened before lifecycles existed gains the column; its versions read as having none.
+  const columns = await db.all("pragma table_info(journal_version)")
+  if (!columns.some((column) => column.name === "life")) await db.exec("alter table journal_version add column life blob")
 
   const seal = (aad: ReadonlyArray<string>, plain: unknown): Buffer => Buffer.from(journalSeal(master, aad, plain))
   const transaction = <T>(work: (txn: Transaction) => Promise<T>): Promise<T> =>
     db.transactionAsync((txn: Transaction): Promise<T> => work(txn)).immediate()
 
+  const readLife = (owner: string, id: string, version: number, sealed: unknown): JournalLife =>
+    present(sealed) ? journalOpen<JournalLife>(master, lifeAad(owner, id, version), sealed) : journalNoLife()
+
   const readStored = async (db: Executor, owner: string, id: string, version: number): Promise<Stored | null> => {
     const row = await db.get(
-      "select ready, value, conflicts from journal_version where owner = ? and id = ? and version = ?",
+      "select ready, value, conflicts, life from journal_version where owner = ? and id = ? and version = ?",
       owner, id, version
     )
-    if (row === null || row === undefined) return null
+    if (!present(row)) return null
     return {
       ready: Number(row.ready) === 1,
       value: journalOpen<SyncValue>(master, valueAad(owner, id, version), row.value),
-      conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts)
+      conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts),
+      life: readLife(owner, id, version, row.life)
     }
   }
 
   const readHead = async (db: Executor, owner: string, id: string): Promise<(Stored & { readonly version: number }) | null> => {
     const row = await db.get(
-      "select v.version, v.ready, v.value, v.conflicts from journal_head h join journal_version v on v.owner = h.owner and v.id = h.id and v.version = h.version where h.owner = ? and h.id = ?",
+      "select v.version, v.ready, v.value, v.conflicts, v.life from journal_head h join journal_version v on v.owner = h.owner and v.id = h.id and v.version = h.version where h.owner = ? and h.id = ?",
       owner, id
     )
-    if (row === null || row === undefined) return null
+    if (!present(row)) return null
     const version = Number(row.version)
     return {
       version,
       ready: Number(row.ready) === 1,
       value: journalOpen<SyncValue>(master, valueAad(owner, id, version), row.value),
-      conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts)
+      conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts),
+      life: readLife(owner, id, version, row.life)
     }
   }
 
-  /** Machine suggestions are left out of everything a client is shown once their deadline passes. */
-  const shown = (stored: Stored, now: number): { readonly value: SyncValue; readonly conflicts: ReadonlyArray<SyncValue> } => ({
-    value: journalCurrent(stored.value, now),
-    conflicts: stored.conflicts.map((proposal) => journalCurrent(proposal, now))
-  })
+  const readPolicy = async (db: Executor, owner: string): Promise<PolicyState> => {
+    const row = await db.get("select revision, policy from journal_policy where owner = ?", owner)
+    if (!present(row)) return defaultSettings
+    const policy = journalOpen<Policy>(master, policyAad(owner), row.policy)
+    return { revision: Number(row.revision), policy: Schema.is(Policy)(policy) ? policy : defaultPolicy }
+  }
+
+  /**
+   * Decides the entry as of now. Deadlines hold on reads even before a sweep
+   * has run: audio past its end is not ready, text past its end is not shown.
+   */
+  const shown = (stored: Stored, now: number, policy: Policy): Shown => {
+    const visible = (value: SyncValue) => {
+      const current = journalCurrent(journalSettled(value, stored.life, policy), now, policy)
+      return stored.life.aiExpired ? journalWithoutEnded(current, true, now, policy) : current
+    }
+    const value = visible(stored.value)
+    const life: JournalLife = {
+      ...stored.life,
+      audioExpired: stored.life.audioExpired || journalAudioEnded(stored.life, policy, now),
+      aiExpired: stored.life.aiExpired || (stored.value.dream?.voice !== undefined && value.dream?.voice === undefined)
+    }
+    return {
+      value,
+      conflicts: stored.conflicts.map(visible),
+      ready: stored.ready && !life.audioExpired && !life.purged,
+      life
+    }
+  }
+
+  const record = (id: string, version: number, view: Shown, policy: Policy): SyncRecord =>
+    journalRecordOf(id, version, view.ready, view.conflicts, view.value, view.life, policy)
 
   const writeVersion = async (
     txn: Transaction,
@@ -139,15 +237,17 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     version: number,
     ready: boolean,
     value: SyncValue,
-    conflicts: ReadonlyArray<SyncValue>
+    conflicts: ReadonlyArray<SyncValue>,
+    life: JournalLife
   ): Promise<void> => {
     const change = await txn.run("insert into journal_change (owner, id) values (?, ?)", owner, id)
     const seq = Number(change.lastInsertRowid)
     await txn.run(
-      "insert into journal_version (owner, id, version, change, ready, value, conflicts) values (?, ?, ?, ?, ?, ?, ?)",
+      "insert into journal_version (owner, id, version, change, ready, value, conflicts, life) values (?, ?, ?, ?, ?, ?, ?, ?)",
       owner, id, version, seq, ready ? 1 : 0,
       seal(valueAad(owner, id, version), value),
-      seal(proposalsAad(owner, id, version), conflicts)
+      seal(proposalsAad(owner, id, version), conflicts),
+      seal(lifeAad(owner, id, version), life)
     )
     await txn.run(
       "insert into journal_head (owner, id, version, change) values (?, ?, ?, ?) on conflict (owner, id) do update set version = excluded.version, change = excluded.change",
@@ -155,60 +255,162 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     )
   }
 
+  /** Rewrites an older version in place; its readiness changes only when told. */
+  const rewriteVersion = async (
+    txn: Transaction,
+    owner: string,
+    id: string,
+    version: number,
+    value: SyncValue,
+    conflicts: ReadonlyArray<SyncValue>,
+    life: JournalLife,
+    ready?: boolean
+  ): Promise<void> => {
+    await txn.run(
+      "update journal_version set value = ?, conflicts = ?, life = ?, ready = case when ? then 0 else ready end where owner = ? and id = ? and version = ?",
+      seal(valueAad(owner, id, version), value),
+      seal(proposalsAad(owner, id, version), conflicts),
+      seal(lifeAad(owner, id, version), life),
+      ready === false ? 1 : 0,
+      owner, id, version
+    )
+  }
+
+  /** Older versions and receipts of one entry, each opened with its own keys. */
+  const olderVersions = async (txn: Transaction, owner: string, id: string, below: number) => {
+    const rows = await txn.all(
+      "select version, value, conflicts, life from journal_version where owner = ? and id = ? and version < ?",
+      owner, id, below
+    )
+    return rows.map((row) => {
+      const version = Number(row.version)
+      return {
+        version,
+        value: journalOpen<SyncValue>(master, valueAad(owner, id, version), row.value),
+        conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts),
+        life: readLife(owner, id, version, row.life)
+      }
+    })
+  }
+
+  const olderReceipts = async (txn: Transaction, owner: string, id: string) => {
+    const rows = await txn.all("select operation, result from journal_receipt where owner = ? and id = ?", owner, id)
+    return rows.map((row) => ({
+      operation: String(row.operation),
+      stored: journalOpen<SyncRecord>(master, receiptAad(owner, String(row.operation)), row.result)
+    }))
+  }
+
+  const writeReceipt = (txn: Transaction, owner: string, operation: string, stored: SyncRecord): Promise<unknown> =>
+    txn.run(
+      "update journal_receipt set result = ? where owner = ? and operation = ?",
+      seal(receiptAad(owner, operation), stored), owner, operation
+    )
+
   /**
    * After a wipe no earlier version or receipt remembers the recording: each
    * keeps only the irreversible fence. Unrelated typed text is left as it is.
    */
   const forgetRecording = async (txn: Transaction, owner: string, id: string, below: number): Promise<void> => {
-    const versions = await txn.all(
-      "select version, value, conflicts from journal_version where owner = ? and id = ? and version < ?",
-      owner, id, below
-    )
-    for (const row of versions) {
-      const version = Number(row.version)
-      const value = journalOpen<SyncValue>(master, valueAad(owner, id, version), row.value)
-      const conflicts = journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(owner, id, version), row.conflicts)
-      const forgotten = journalPurgedConflicts(conflicts)
-      if (value.recording === null && forgotten.length === conflicts.length) continue
-      await txn.run(
-        "update journal_version set ready = 0, value = ?, conflicts = ? where owner = ? and id = ? and version = ?",
-        seal(valueAad(owner, id, version), journalPurged(value)),
-        seal(proposalsAad(owner, id, version), forgotten),
-        owner, id, version
-      )
+    for (const row of await olderVersions(txn, owner, id, below)) {
+      const forgotten = journalPurgedConflicts(row.conflicts)
+      if (row.value.recording === null && forgotten.length === row.conflicts.length) continue
+      await rewriteVersion(txn, owner, id, row.version, journalPurged(row.value), forgotten, row.life, false)
     }
-    const receipts = await txn.all("select operation, result from journal_receipt where owner = ? and id = ?", owner, id)
-    for (const row of receipts) {
-      const aad = receiptAad(owner, String(row.operation))
-      const record = journalOpen<SyncRecord>(master, aad, row.result)
-      const conflicts = journalPurgedConflicts(record.conflicts)
-      if (record.recording === null && conflicts.length === record.conflicts.length) continue
-      const forgotten: SyncRecord = record.recording === null
-        ? { ...record, conflicts }
-        : { ...record, dream: null, recording: null, wiped: true, ready: false, conflicts }
-      await txn.run("update journal_receipt set result = ? where owner = ? and operation = ?", seal(aad, forgotten), owner, String(row.operation))
+    for (const { operation, stored } of await olderReceipts(txn, owner, id)) {
+      const conflicts = journalPurgedConflicts(stored.conflicts)
+      if (stored.recording === null && conflicts.length === stored.conflicts.length) continue
+      const forgotten: SyncRecord = stored.recording === null
+        ? { ...stored, conflicts }
+        : { ...stored, dream: null, recording: null, wiped: true, ready: false, conflicts }
+      await writeReceipt(txn, owner, operation, forgotten)
     }
   }
+
+  /** Takes ended machine text out of every older version and receipt of the entry. */
+  const forgetEndedText = async (
+    txn: Transaction,
+    owner: string,
+    id: string,
+    below: number,
+    aiEnded: boolean,
+    now: number,
+    policy: Policy
+  ): Promise<void> => {
+    for (const row of await olderVersions(txn, owner, id, below)) {
+      const cleaned = journalWithoutEnded(row.value, aiEnded, now, policy)
+      const proposals = row.conflicts.map((proposal) => journalWithoutEnded(proposal, aiEnded, now, policy))
+      if (same(cleaned, row.value) && same(proposals, row.conflicts)) continue
+      await rewriteVersion(txn, owner, id, row.version, cleaned, proposals, { ...row.life, aiExpired: row.life.aiExpired || aiEnded })
+    }
+    for (const { operation, stored } of await olderReceipts(txn, owner, id)) {
+      const cleaned = journalWithoutEnded(stored, aiEnded, now, policy)
+      const conflicts = stored.conflicts.map((proposal) => journalWithoutEnded(proposal, aiEnded, now, policy))
+      if (same(cleaned.dream, stored.dream) && same(cleaned.recording, stored.recording) && same(conflicts, stored.conflicts)) continue
+      const life: Lifecycle | undefined = aiEnded ? { ...stored.life, aiExpired: true } : stored.life
+      await writeReceipt(txn, owner, operation, {
+        ...stored,
+        dream: cleaned.dream,
+        recording: cleaned.recording,
+        conflicts,
+        ready: cleaned.recording === null || cleaned.wiped ? false : stored.ready,
+        ...(life === undefined ? {} : { life })
+      })
+    }
+  }
+
+  /** A deleted entry: every version, proposal and receipt gives up its content and keeps only the marker. */
+  const forgetEntry = async (txn: Transaction, owner: string, id: string, below: number): Promise<void> => {
+    for (const row of await olderVersions(txn, owner, id, below)) {
+      await rewriteVersion(txn, owner, id, row.version, TOMBSTONE, [], journalPurgedLife(), false)
+    }
+    for (const { operation, stored } of await olderReceipts(txn, owner, id)) {
+      await writeReceipt(txn, owner, operation, { ...stored, dream: null, recording: null, wiped: true, ready: false, conflicts: [], life: PURGED })
+    }
+  }
+
+  /** Every current entry of the account. */
+  const scan = async (db: Executor, owner: string): Promise<ReadonlyArray<Stored & { readonly id: string; readonly version: number }>> => {
+    const rows = await db.all("select id from journal_head where owner = ? order by id", owner)
+    const heads: Array<Stored & { readonly id: string; readonly version: number }> = []
+    for (const row of rows) {
+      const head = await readHead(db, owner, String(row.id))
+      if (head !== null) heads.push({ ...head, id: String(row.id) })
+    }
+    return heads
+  }
+
+  const anchoredOf = (heads: ReadonlyArray<{ readonly id: string; readonly version: number; readonly life: JournalLife }>): ReadonlyArray<Anchored> =>
+    heads
+      .filter((head) => head.life.publishedAt !== null || head.life.approvedAt !== null)
+      .map((head) => ({ id: head.id, version: head.version, publishedAt: head.life.publishedAt, approvedAt: head.life.approvedAt }))
+
+  /** The token names the account, the revision it was shown at, the policy it was shown for and the entries it would touch. */
+  const tokenFor = (owner: string, revision: number, policy: Policy, anchored: ReadonlyArray<Anchored>): string =>
+    createHmac("sha256", master)
+      .update(JSON.stringify({ owner, revision, policy: Schema.encodeSync(Policy)(policy), anchored }))
+      .digest("hex")
 
   const changes = async (owner: string, after: number): Promise<ChangePage> => {
     const account = checkOwner(owner)
     const from = checkCount(after)
+    const now = Date.now()
+    const state = await readPolicy(db, account)
     const heads = await db.all(
       "select id, version, change from journal_head where owner = ? and change > ? order by change limit ?",
       account, from, PAGE_SIZE + 1
     )
     const page = heads.slice(0, PAGE_SIZE)
-    const now = Date.now()
     const records: Array<SyncRecord> = []
     let cursor = from
     for (const head of page) {
       const stored = await readStored(db, account, String(head.id), Number(head.version))
       if (stored === null) throw journalConflict()
-      const visible = shown(stored, now)
-      records.push(journalRecordOf(String(head.id), Number(head.version), stored.ready, visible.conflicts, visible.value))
+      records.push(record(String(head.id), Number(head.version), shown(stored, now, state.policy), state.policy))
       cursor = Number(head.change)
     }
-    return { cursor, more: heads.length > PAGE_SIZE, records }
+    // The policy rides with every page, so a device always knows the deadlines its copies are held to.
+    return { cursor, more: heads.length > PAGE_SIZE, records, settings: state }
   }
 
   const apply = async (owner: string, op: SyncOperation): Promise<SyncRecord> => {
@@ -223,30 +425,37 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
         account, op.operationId
       )
       // The same mutation asks for its first answer; a different one under the same id is refused.
-      if (replay !== null && replay !== undefined) {
+      if (present(replay)) {
         if (replay.fingerprint !== fingerprint) throw journalConflict()
         return journalOpen<SyncRecord>(master, receiptAad(account, op.operationId), replay.result)
       }
 
+      const policy = (await readPolicy(txn, account)).policy
       const head = await readHead(txn, account, op.id)
       const base = head === null || op.base === 0 ? null : (await readStored(txn, account, op.id, op.base))?.value ?? null
-      const outcome = journalMerge(head, base, op, now)
-      let record: SyncRecord
-      if (head !== null && outcome.unchanged) {
-        record = journalRecordOf(op.id, head.version, head.ready, outcome.conflicts, outcome.value)
+      const outcome = journalMerge(head, base, op, now, policy)
+      let answer: SyncRecord
+      if (outcome.purge && head !== null) {
+        const version = head.version + 1
+        await writeVersion(txn, account, op.id, version, false, TOMBSTONE, [], outcome.life)
+        await forgetEntry(txn, account, op.id, version)
+        answer = journalRecordOf(op.id, version, false, [], TOMBSTONE, outcome.life, policy)
+      } else if (head !== null && outcome.unchanged) {
+        answer = record(op.id, head.version, shown({ ...head, value: outcome.value, conflicts: outcome.conflicts }, now, policy), policy)
       } else {
         const version = (head?.version ?? 0) + 1
         // Readiness outlives later edits of the same recording and ends with its audio.
-        const ready = !outcome.wipe && (head?.ready ?? false)
-        await writeVersion(txn, account, op.id, version, ready, outcome.value, outcome.conflicts)
+        const ready = !outcome.wipe && !outcome.life.audioExpired && !outcome.life.purged && (head?.ready ?? false)
+        await writeVersion(txn, account, op.id, version, ready, outcome.value, outcome.conflicts, outcome.life)
         if (outcome.wipe) await forgetRecording(txn, account, op.id, version)
-        record = journalRecordOf(op.id, version, ready, outcome.conflicts, outcome.value)
+        if (outcome.life.aiExpired) await forgetEndedText(txn, account, op.id, version, true, now, policy)
+        answer = journalRecordOf(op.id, version, ready, outcome.conflicts, outcome.value, outcome.life, policy)
       }
       await txn.run(
         "insert into journal_receipt (owner, operation, id, fingerprint, result) values (?, ?, ?, ?, ?)",
-        account, op.operationId, op.id, fingerprint, seal(receiptAad(account, op.operationId), record)
+        account, op.operationId, op.id, fingerprint, seal(receiptAad(account, op.operationId), answer)
       )
-      return record
+      return answer
     })
   }
 
@@ -255,26 +464,31 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     const entry = checkId(id)
     const head = await readHead(db, account, entry)
     if (head === null) return null
-    const visible = shown(head, Date.now())
-    return journalRecordOf(entry, head.version, head.ready, visible.conflicts, visible.value)
+    const policy = (await readPolicy(db, account)).policy
+    return record(entry, head.version, shown(head, Date.now(), policy), policy)
   }
 
   const history = async (owner: string, id: string): Promise<ReadonlyArray<SyncRecord>> => {
     const account = checkOwner(owner)
     const entry = checkId(id)
+    const policy = (await readPolicy(db, account)).policy
+    const head = await readHead(db, account, entry)
+    // While an entry is in the trash only the trash item is offered, not its earlier versions.
+    if (head === null || head.life.trash !== null || head.life.purged) return []
     const rows = await db.all(
-      "select version, ready, value, conflicts from journal_version where owner = ? and id = ? order by version desc",
+      "select version, ready, value, conflicts, life from journal_version where owner = ? and id = ? order by version desc",
       account, entry
     )
     const now = Date.now()
     return rows.map((row) => {
       const version = Number(row.version)
-      const visible = shown({
+      const stored: Stored = {
         ready: Number(row.ready) === 1,
         value: journalOpen<SyncValue>(master, valueAad(account, entry, version), row.value),
-        conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(account, entry, version), row.conflicts)
-      }, now)
-      return journalRecordOf(entry, version, Number(row.ready) === 1, visible.conflicts, visible.value)
+        conflicts: journalOpen<ReadonlyArray<SyncValue>>(master, proposalsAad(account, entry, version), row.conflicts),
+        life: readLife(account, entry, version, row.life)
+      }
+      return record(entry, version, shown(stored, now, policy), policy)
     })
   }
 
@@ -282,16 +496,148 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     const account = checkOwner(owner)
     const entry = checkId(id)
     return transaction(async (txn) => {
+      const now = Date.now()
+      const policy = (await readPolicy(txn, account)).policy
       const head = await readHead(txn, account, entry)
       // Only a kept recording whose audio is still there can become ready.
-      if (head === null || head.value.recording === null || head.value.wiped) throw journalConflict()
-      if (head.ready) return journalRecordOf(entry, head.version, true, head.conflicts, head.value)
-      const visible = shown(head, Date.now())
+      if (head === null || head.value.recording === null || head.value.wiped || head.life.purged) throw journalConflict()
+      // Audio whose end has come, or is already due, is never published again.
+      if (journalAudioEnded(head.life, policy, now)) throw journalConflict()
+      const view = shown(head, now, policy)
+      if (head.ready) return record(entry, head.version, view, policy)
+      // First publication is the anchor cloud audio days count from.
+      const life: JournalLife = { ...head.life, publishedAt: head.life.publishedAt ?? now }
       const version = head.version + 1
-      await writeVersion(txn, account, entry, version, true, visible.value, visible.conflicts)
-      return journalRecordOf(entry, version, true, visible.conflicts, visible.value)
+      await writeVersion(txn, account, entry, version, true, view.value, view.conflicts, life)
+      return journalRecordOf(entry, version, true, view.conflicts, view.value, life, policy)
     })
   }
 
-  return { changes, apply, get, history, publish, close: () => db.close() }
+  const settings = async (owner: string): Promise<PolicyState> => readPolicy(db, checkOwner(owner))
+
+  const preview = async (owner: string, policy: Policy): Promise<PolicyPreview> => {
+    const account = checkOwner(owner)
+    if (!Schema.is(Policy)(policy)) throw journalConflict()
+    const now = Date.now()
+    const state = await readPolicy(db, account)
+    const heads = await scan(db, account)
+    let audioCount = 0
+    let aiCount = 0
+    let audioDue = 0
+    let aiDue = 0
+    let nextAudioAt = 0
+    let nextAiAt = 0
+    const soonest = (soFar: number, at: number): number => (soFar === 0 ? at : Math.min(soFar, at))
+    for (const head of heads) {
+      if (head.life.purged) continue
+      if (head.value.recording && head.life.publishedAt !== null && !head.life.audioExpired) {
+        audioCount += 1
+        if (policy.audioDays > 0) {
+          const at = head.life.publishedAt + policy.audioDays * DAY_MS
+          if (at <= now) audioDue += 1
+          else nextAudioAt = soonest(nextAudioAt, at)
+        }
+      }
+      if (head.life.approvedAt !== null && !head.life.aiExpired) {
+        aiCount += 1
+        const at = state.policy.aiDays === policy.aiDays && head.life.approvedUntil !== undefined
+          ? head.life.approvedUntil : head.life.approvedAt + policy.aiDays * DAY_MS
+        if (at <= now) aiDue += 1
+        else nextAiAt = soonest(nextAiAt, at)
+      }
+    }
+    return {
+      revision: state.revision,
+      policy,
+      token: tokenFor(account, state.revision, policy, anchoredOf(heads)),
+      audioCount,
+      aiCount,
+      audioDue,
+      aiDue,
+      nextAudioAt,
+      nextAiAt
+    }
+  }
+
+  /**
+   * Applies one policy's deadlines to every current entry of the account.
+   * Each entry that changes gets a new version, so devices hear of it.
+   */
+  const enforce = async (
+    txn: Transaction,
+    owner: string,
+    policy: Policy,
+    now: number,
+    changed: Array<JournalChange>,
+    previous?: Policy
+  ): Promise<void> => {
+    for (const head of await scan(txn, owner)) {
+      const { id, life } = head
+      if (life.purged) continue
+      if (life.trash && life.trash.purgeAt <= now) {
+        const version = head.version + 1
+        await writeVersion(txn, owner, id, version, false, TOMBSTONE, [], journalPurgedLife())
+        await forgetEntry(txn, owner, id, version)
+        changed.push({ owner, id })
+        continue
+      }
+      // Being in trash never pauses other deadlines. Legacy audio lacked a
+      // publication timestamp, so its first observed verified state anchors it.
+      let next = journalAnchor(head.value, life, now)
+      if (head.ready && head.value.recording && next.publishedAt === null) next = { ...next, publishedAt: now }
+      if (next.approvedAt !== null && !next.aiExpired && previous) next = {
+        ...next,
+        ...(previous.aiDays !== policy.aiDays ? { approvedUntil: next.approvedAt + policy.aiDays * DAY_MS } : {}),
+        ...(previous.aiScope !== policy.aiScope ? { scope: policy.aiScope } : {})
+      }
+      const view = shown({ ...head, life: next }, now, policy)
+      const deadlineChanged = previous && previous.audioDays !== policy.audioDays && !!head.value.recording && !life.audioExpired
+      // Only a difference from what is stored writes a version; a settled entry stays as it is.
+      if (!deadlineChanged && same(view.life, life) && same(view.value, head.value) && same(view.conflicts, head.conflicts)) continue
+      const temporary = head.value.recording !== null && journalTemporaryLeft(head.value.recording, now)
+      const version = head.version + 1
+      await writeVersion(txn, owner, id, version, view.ready, view.value, view.conflicts, view.life)
+      if (view.life.aiExpired || temporary) await forgetEndedText(txn, owner, id, version, view.life.aiExpired, now, policy)
+      changed.push({ owner, id })
+    }
+  }
+
+  const sweep = async (owner?: string): Promise<ReadonlyArray<JournalChange>> => {
+    const owners = owner === undefined
+      ? (await db.all("select distinct owner from journal_head")).map((row) => String(row.owner))
+      : [checkOwner(owner)]
+    const changed: Array<JournalChange> = []
+    for (const account of owners) {
+      await transaction(async (txn) => {
+        await enforce(txn, account, (await readPolicy(txn, account)).policy, Date.now(), changed)
+      })
+    }
+    return changed
+  }
+
+  const configure = async (owner: string, shown: PolicyPreview): Promise<PolicyState> => {
+    const account = checkOwner(owner)
+    if (!Schema.is(PolicyPreview)(shown)) throw journalConflict()
+    return transaction(async (txn) => {
+      const now = Date.now()
+      const current = await readPolicy(txn, account)
+      // A preview of another revision, or of entries that have changed since, settles nothing.
+      if (shown.revision !== current.revision || shown.token !== tokenFor(account, current.revision, shown.policy, anchoredOf(await scan(txn, account)))) {
+        throw journalConflict()
+      }
+      // Whatever ended under the outgoing policy ends for good before a longer deadline could revive it.
+      await enforce(txn, account, current.policy, now, [])
+      const next: PolicyState = { revision: current.revision + 1, policy: shown.policy }
+      await txn.run(
+        "insert into journal_policy (owner, revision, policy) values (?, ?, ?) on conflict (owner) do update set revision = excluded.revision, policy = excluded.policy",
+        account, next.revision, seal(policyAad(account), next.policy)
+      )
+      await enforce(txn, account, next.policy, now, [], current.policy)
+      return next
+    })
+  }
+
+  return {
+    snapshots: snapshotStore(db), changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
+  }
 }
