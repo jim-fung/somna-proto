@@ -1,0 +1,19 @@
+import { Route } from "effect/ui"
+import { Schema } from "effect"
+
+/**
+ * Somna's typed routes. Private destinations carry no journal content: the
+ * only parameter is an opaque entry id. `/*` is the safe default.
+ */
+export const AppRoute = Route.union({
+  Home: Route.make("/"),
+  Capture: Route.make("/capture"),
+  Logbook: Route.make("/logbook"),
+  Dream: Route.make("/dreams/:id", { params: { id: Schema.String } }),
+  Patterns: Route.make("/patterns"),
+  Settings: Route.make("/settings"),
+  SignIn: Route.make("/signin"),
+  Help: Route.make("/help"),
+  NotFound: Route.make("/*")
+})
+export type AppRoute = typeof AppRoute.Type
