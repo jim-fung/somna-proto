@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { TrainingBatch, TrainingRecord, type TrainingEdit } from "../../../../packages/domain/src/training.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import {
   ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, SyncRecord, type SyncOperation
@@ -98,6 +99,8 @@ export function transport(ownerId: string, signal: AbortSignal) {
     backup: (mode: "status" | "create" | "verify") =>
       read(BackupStatus, "backup", mode === "status" ? undefined : post({ mode })),
     changes: (cursor: number) => read(ChangePage, "changes?after=" + cursor),
+    training: () => read(TrainingBatch, "training"),
+    practice: (edit: TrainingEdit) => read(TrainingRecord, "training", post(edit)),
     history: (id: string) => read(Schema.Array(SyncRecord), "history?" + key(id)),
     apply: (op: SyncOperation) => read(SyncRecord, "operations", post(op))
   }

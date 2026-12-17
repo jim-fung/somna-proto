@@ -13,11 +13,13 @@ import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Schema } from "eff
 import { prepareEntry, SaveInputSchema, type Dream } from "../../domain/src/dream.ts"
 import type { ChangePage, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
+import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
+import * as training from "./trainingStore.ts"
 import * as voice from "./voiceStore.ts"
 import { openVoiceKeys, type VoiceKeys } from "./voiceKeys.ts"
 
@@ -68,6 +70,12 @@ interface ReplicaApi {
   readonly settings: (ownerId: string) => Attempt<PolicyState>
 }
 
+interface TrainingApi {
+  readonly state: (ownerId: string) => Attempt<{ records: ReadonlyArray<TrainingRecord>; pending: ReadonlyArray<TrainingEdit> }>
+  readonly write: (ownerId: string, items: ReadonlyArray<TrainingItem>, resolve: boolean) => JournalVoid
+  readonly receive: (ownerId: string, records: ReadonlyArray<TrainingRecord>, operationId: string | undefined) => Attempt<boolean>
+}
+
 type Runtime = ManagedRuntime.ManagedRuntime<JournalStore, JournalError>
 
 /** Resolves null when another tab or window is the writer. Holds the lock until release. */
@@ -113,6 +121,7 @@ class JournalStore extends Context.Service<
     readonly clear: (ownerId: string) => JournalVoid
     readonly voice: VoiceApi
     readonly replica: ReplicaApi
+    readonly training: TrainingApi
   }
 >()("somna/database-browser/JournalStore") {
   static readonly layer = Layer.effect(
@@ -172,6 +181,11 @@ class JournalStore extends Context.Service<
           trashList: (ownerId) => attempt(() => replica.trashList(db, epoch, ownerId)),
           trash: (ownerId, id, action) => attempt(() => replica.trash(db, epoch, ownerId, id, action)).pipe(Effect.asVoid),
           settings: (ownerId) => attempt(() => replica.settings(db, ownerId)),
+        },
+        training: {
+          state: (ownerId) => attempt(() => training.state(db, ownerId)),
+          write: (ownerId, items, resolve) => attempt(() => training.write(db, epoch, ownerId, items, resolve)).pipe(Effect.asVoid),
+          receive: (ownerId, records, operationId) => attempt(() => training.receive(db, epoch, ownerId, records, operationId)),
         },
       })
     }),
@@ -258,6 +272,12 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.replica.trash(request.ownerId, request.recordingId, request.action)
       case "replica-settings":
         return yield* journal.replica.settings(request.ownerId)
+      case "training-state":
+        return yield* journal.training.state(request.ownerId)
+      case "training-write":
+        return yield* journal.training.write(request.ownerId, request.items, request.resolve === true)
+      case "training-receive":
+        return yield* journal.training.receive(request.ownerId, request.records, request.operationId)
     }
   })
 

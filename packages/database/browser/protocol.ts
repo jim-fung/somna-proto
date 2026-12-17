@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
 import { TrashAction } from "../../domain/src/retention.ts"
 import { ChangePage, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
 
@@ -99,6 +100,21 @@ export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-trash"), ownerId: OwnerIdSchema, recordingId: RecordingId, action: TrashAction }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-settings"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("clear"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("training-state"), ownerId: OwnerIdSchema }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("training-write"),
+    ownerId: OwnerIdSchema,
+    items: Schema.Array(TrainingItem),
+    resolve: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("training-receive"),
+    ownerId: OwnerIdSchema,
+    records: Schema.Array(TrainingRecord),
+    operationId: Schema.optionalKey(OperationId),
+  }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type

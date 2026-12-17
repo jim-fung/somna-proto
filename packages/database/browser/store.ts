@@ -214,6 +214,41 @@ export const MIGRATIONS: readonly Migration[] = [
     `,
     after: (tx) => backfillLifecycle(tx),
   },
+  {
+    id: 5,
+    name: "training",
+    sql: `
+      CREATE TABLE training_items (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        technique TEXT,
+        dream_id TEXT,
+        session_id TEXT,
+        outcome TEXT,
+        note TEXT,
+        values_json TEXT,
+        frequency TEXT,
+        enabled INTEGER,
+        end_at INTEGER,
+        deleted INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE INDEX training_items_dream ON training_items (owner_id, dream_id);
+      CREATE TABLE training_meta (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operation_id TEXT,
+        base INTEGER,
+        resolve INTEGER NOT NULL,
+        conflict TEXT,
+        PRIMARY KEY (owner_id, id)
+      );
+    `,
+  },
 ]
 
 interface EntryColumns {
@@ -620,6 +655,8 @@ const OWNER_TABLES = [
   "lifecycle",
   "replica_actions",
   "replica_settings",
+  "training_items",
+  "training_meta",
 ] as const
 
 /**

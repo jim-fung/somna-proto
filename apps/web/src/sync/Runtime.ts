@@ -5,6 +5,7 @@ import {
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
+import { receiveTraining, trainingState } from "../trainer/Storage.ts"
 
 const policyKey = (owner: string) => "somna.sync.download.v1:" + owner
 const initial = (owner: string): SyncStatus => {
@@ -134,7 +135,8 @@ class Coordinator {
       }
       this.refresh(state.expiredIds)
     }
-    this.show({ pending: state.pending.length, media: state.media, conflicts: state.conflicts })
+    const training = await trainingState(this.owner)
+    this.show({ pending: state.pending.length + training.pending.length, media: state.media, conflicts: state.conflicts })
     return state
   }
 
@@ -183,7 +185,7 @@ class Coordinator {
         this.show({ phase: "offline", message: "" })
         return
       }
-      if (!this.status.lastChecked || first.pending.length) this.show({ phase: "checking", message: "" })
+      if (!this.status.lastChecked || this.status.pending) this.show({ phase: "checking", message: "" })
       await pull(first.cursor)
       wire.guard()
       this.connect()
@@ -199,6 +201,20 @@ class Coordinator {
         } catch (error) { tolerate(error) }
       }
       const state = writes.length ? await this.snapshot() : latest
+      // A linked question may be queued alongside the dream that owns it.
+      // Publish the journal first, then reconcile independent practice.
+      try {
+        const { records } = await wire.training()
+        if (await receiveTraining(this.owner, records)) this.refresh(["training"])
+        for (const edit of (await trainingState(this.owner)).pending) {
+          if (state.pending.some(op => op.id === edit.item.dreamId)) continue
+          try {
+            const result = await wire.practice(edit)
+            if (result.item.id !== edit.item.id) throw new SyncFailure(409)
+            if (await receiveTraining(this.owner, [result], edit.operationId)) this.refresh(["training"])
+          } catch (error) { tolerate(error) }
+        }
+      } catch (error) { tolerate(error) }
       let transferred = false
       for (const item of state.media) {
         const upload = !item.expired && item.original && item.local && !item.ready

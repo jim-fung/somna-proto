@@ -11,7 +11,7 @@ import { DAY_MS, defaultSettings, type PolicyState, type TrashAction, type Trash
 import { JournalError } from "./errors.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 
-interface Executor {
+export interface Executor {
   get(sql: string, ...args: unknown[]): Promise<any>
   all(sql: string, ...args: unknown[]): Promise<any[]>
   run(sql: string, ...args: unknown[]): Promise<{ changes: number }>
@@ -88,6 +88,14 @@ export async function setLifecycle(tx: Executor, ownerId: string, id: string, pa
   }
 }
 
+type PurgeHook = (tx: Executor, ownerId: string, dreamId: string) => Promise<void>
+const purgeHooks: Array<PurgeHook> = []
+
+/** Lets another collection react to an entry deleted for good, inside the same transaction. */
+export const onDreamPurged = (hook: PurgeHook): void => {
+  purgeHooks.push(hook)
+}
+
 /** Removes every row of an entry that holds content. Only the lifecycle tombstone stays. */
 export async function purgeDream(tx: Executor, ownerId: string, id: string): Promise<void> {
   await tx.run("DELETE FROM dreams WHERE id = ? AND owner_id = ?", id, ownerId)
@@ -98,6 +106,7 @@ export async function purgeDream(tx: Executor, ownerId: string, id: string): Pro
   await tx.run("DELETE FROM outbox WHERE dream_id = ? AND owner_id = ?", id, ownerId)
   await tx.run("DELETE FROM voice_receipts WHERE dream_id = ? AND owner_id = ?", id, ownerId)
   await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
+  for (const hook of purgeHooks) await hook(tx, ownerId, id)
 }
 
 /** Cites the current trash event for good and queues the deletion for the server. */
