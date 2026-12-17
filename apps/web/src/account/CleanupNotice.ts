@@ -2,7 +2,7 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button } from "../../../../packages/ui/src/Moonlight.ts"
-import { closures, dismissClosure, rememberClosure, refreshClosure } from "./Devices.ts"
+import { closures, dismissClosure, finished, rememberClosure, refreshClosure } from "./Devices.ts"
 
 /** What the notice shows. `receipt` is null while there is no closure to report. */
 const NoticeModel = Schema.Struct({
@@ -29,25 +29,26 @@ class ReadClosure extends Command.Service<ReadClosure>()("somna/account/ReadClos
       const record = await refreshClosure(closure).catch(() => null)
       if (record !== null) rememberClosure(closure.ownerId, record)
       const shown = record ?? closure.record
-      return NoticeMessage.Read({ receipt: shown.receipt ?? null, remaining: shown.remaining ?? 0, complete: shown.complete === true })
+      return NoticeMessage.Read({ receipt: shown.receipt ?? null, remaining: shown.remaining ?? 0, complete: finished(shown) })
     })
   ))
 }
 
 /** Forgets a finished deletion. Nothing else is kept or sent. */
-class ForgetClosure extends Command.Service<ForgetClosure>()("somna/account/ForgetClosure", { success: NoticeMessage }) {
-  static readonly layer = this.toLayer(Effect.sync(() => () =>
+class ForgetClosure extends Command.Service<ForgetClosure>()("somna/account/ForgetClosure", {
+  args: { receipt: Schema.String }, success: NoticeMessage
+}) {
+  static readonly layer = this.toLayer(Effect.sync(() => ({ receipt }) =>
     Effect.sync(() => {
-      for (const closure of closures()) dismissClosure(closure.ownerId)
-      return NoticeMessage.Read({ receipt: null, remaining: 0, complete: false })
+      for (const closure of closures()) if (closure.record.receipt === receipt) dismissClosure(closure.ownerId)
+      return NoticeMessage.ClickedRefresh()
     })
   ))
 }
 
 const describe = (model: NoticeModel): string => {
-  if (model.complete) return "The account was deleted. Its journal, drafts, recordings and backups are gone from the server."
-  if (model.remaining === 1) return "Deletion is waiting for 1 other device to confirm. Connect it if you can."
-  if (model.remaining > 1) return `Deletion is waiting for ${model.remaining} other devices to confirm. Connect them if you can.`
+  if (model.complete) return "Server deletion has finished. All registered devices have confirmed local removal."
+  if (model.remaining > 0) return `Access revoked. Waiting for ${model.remaining} ${model.remaining === 1 ? "device" : "devices"} to confirm removal. Offline copies may remain accessible until Somna reconnects.`
   return "The account is being deleted. This may take a little while."
 }
 
@@ -66,7 +67,7 @@ export const CleanupNotice = Html.component({
   update: {
     Read: ($, { receipt, remaining, complete }) => $.evolve({ receipt, remaining, complete, checking: false }),
     ClickedRefresh: ($) => $.evolve({ checking: true }).run(ReadClosure.make()),
-    ClickedDismiss: ($) => $.run(ForgetClosure.make())
+    ClickedDismiss: ($) => $.model.receipt && $.model.complete ? $.run(ForgetClosure.make({ receipt: $.model.receipt })) : $.model
   },
   subscriptions: () => [Subscription.make("read", Stream.make(NoticeMessage.ClickedRefresh()))],
   view: (h, model) => {
@@ -78,7 +79,7 @@ export const CleanupNotice = Html.component({
       model.checking
         ? h.p.class("settings-help").children("Checking the deletion status…")
         : Button(h, { size: "sm", variant: "quiet", onPress: NoticeMessage.ClickedRefresh() }).children("Check again"),
-      model.complete && Button(h, { size: "sm", variant: "quiet", onPress: NoticeMessage.ClickedDismiss() }).children("Dismiss")
+      model.complete && !model.checking && Button(h, { size: "sm", variant: "quiet", onPress: NoticeMessage.ClickedDismiss() }).children("Dismiss")
     )
   }
 }).pipe(Component.provide(Layer.mergeAll(ReadClosure.layer, ForgetClosure.layer)))

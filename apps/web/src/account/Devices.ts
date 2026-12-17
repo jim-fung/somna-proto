@@ -334,7 +334,10 @@ export const closures = (): Array<Closure> =>
   stored(CLOSURE_PREFIX)
     .map((ownerId) => ({ ownerId, record: readClosure(ownerId) }))
     .filter((entry): entry is Closure => entry.record !== null)
-    .sort((a, b) => Number(a.record.complete === true) - Number(b.record.complete === true))
+    .sort((a, b) => Number(finished(a.record)) - Number(finished(b.record)))
+
+/** The service reports its own completion separately from installation receipts. */
+export const finished = (record: ClosureRecord): boolean => record.complete === true && record.remaining === 0
 
 export const rememberClosure = (ownerId: string, record: ClosureRecord): void => {
   write(CLOSURE_PREFIX + ownerId, record)
@@ -348,6 +351,7 @@ export async function refreshClosure(closure: Closure): Promise<ClosureRecord> {
 }
 
 export const dismissClosure = (ownerId: string): void => {
+  const record = readClosure(ownerId)
+  if (!record || !finished(record)) return
   remove(CLOSURE_PREFIX + ownerId)
-  remove(DEVICE_PREFIX + ownerId)
 }
