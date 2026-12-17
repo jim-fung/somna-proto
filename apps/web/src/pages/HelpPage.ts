@@ -48,7 +48,7 @@ export const HelpPage = Html.component({
           "Sign in to the same account on each device. Kept dreams and recordings sync when Somna is open and connected. Drafts stay on the recording device.",
           "Settings → Sync shows progress and conflicting edits. Audio downloads are manual by default. Choose Last 7 days or Everything for automatic downloads on this phone.",
           "An expired session keeps the journal available here. Signing out locks it until you sign in again.",
-          "Clearing site data can erase drafts and unsent changes. This preview has no backup."
+          "Clearing site data can erase drafts, unsent changes and private copies. Backups cover synced data only."
         ])(h),
         steps("Night capture", [
           "During your sleep hours Somna opens dim, with Capture first.",
@@ -60,6 +60,12 @@ export const HelpPage = Html.component({
           "Recording works offline. Starting live transcription sends short clips to the Somna server before you save. Live text may miss words.",
           "After Keep recording, you can separately allow transcription and vocal tone detection. Check the words and confirm a tone only if it fits.",
           "Review & Wipe saves the chosen entry. Discard removes the recording without creating a dream. Both remove audio from your account when synced. Offline devices remove their copies when they reconnect."
+        ])(h),
+        steps("Retention and recovery", [
+          "Open Settings → Retention & backups to preview changes. Synced audio stays until confirmation or discard unless you set a cloud limit. The recording device keeps the original.",
+          "Approved suggestions expire in the cloud after 30 days by default. Choose Everywhere to remove device copies too. Your own notes and tags stay.",
+          "Move a dream to Recently Deleted from its entry. In Settings, restore it within 30 days or delete it permanently. Sync before the deadline. Discarding audio is permanent.",
+          "The server backs up your synced journal. Audio is excluded unless you turn it on. You can verify a backup in Settings. A server operator handles full recovery."
         ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {

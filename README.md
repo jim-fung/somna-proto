@@ -41,7 +41,7 @@ Alternatively, keep Bun on loopback behind a local HTTPS reverse proxy. Set `SOM
 - **Look in Logbook.** New entries appear while both profiles are open. A recording’s notes and tags can arrive before playback. The other profile shows **Audio pending** until the server verifies the transfer. Reopening Somna, returning to the foreground or reconnecting checks for missed changes before submitting local edits.
 - **Choose downloads on each device.** In **Settings → Sync**, Manual downloads on request. Last 7 days uses capture time. Everything downloads all eligible recordings. Changing the setting keeps existing copies. **Remove this copy** prevents automatic re-download until you request it again. The original recording device keeps its audio.
 - **Resolve concurrent edits.** Independent changes to text and tags can merge. If both devices changed the same words, open **Settings → Sync** to compare versions, choose one or combine them. **Version history** on a saved dream reads server revisions while connected.
-- **Check before clearing storage.** An expired session leaves local data accessible. Choose **Sign in** in Logbook or Settings to resume sync with the same account. Clearing site data can destroy drafts and queued changes. This preview has no backup.
+- **Check before clearing storage.** An expired session leaves local data accessible. Choose **Sign in** in Logbook or Settings to resume sync with the same account. Clearing site data can destroy drafts, queued changes and private copies. Backups cover synced data only.
 
 ## Try the journal
 
@@ -56,14 +56,54 @@ An expired server session leaves your local journal available. Signing out expli
 
 1. Select **Capture → Record voice**. Tap **Start recording** and allow microphone access. Add pinned feelings while speaking. This path records locally, even offline. Keep the page in front. Somna requests a screen wake lock where available and stops if the page becomes hidden. Check the draft if a call, storage error or interruption cuts a recording short. Only completed checkpoints can be recovered.
 2. For a live preview, choose **Live transcription → Start live recording** instead. This grants permission for one take. The browser sends complete clips of roughly six seconds to the Somna server. **Turn off live text** stops sending and keeps the recording going. Loss of connectivity also stops sending. Missed speech and the final partial clip stay out of the preview. Check coverage in Review.
-3. Tap **Stop**, listen, then **Keep recording**, leave a draft or discard. **Logbook → Awaiting review** lists both drafts and kept recordings. Keep starts automatic sync, independently of any voice analysis. Kept audio has no automatic expiry in this build. Discarding removes a kept recording across your account without creating a dream. It cannot undo earlier processing.
+3. Tap **Stop**, listen, then **Keep recording**, leave a draft or discard. **Logbook → Awaiting review** lists both drafts and kept recordings. Keep starts automatic sync independently of voice analysis. Cloud audio stays until confirmation or discard by default. Discard removes the recording across your account when synced and skips Recently Deleted.
 4. On a kept recording, choose **Transcribe** or **Detect tone** separately. Each action sends the whole saved audio to the Bun server with permission. You can remember each permission separately and forget it from Review. Offline requests wait while this review screen stays open. Cancel or leave to stop waiting. An interrupted transmission needs a fresh action.
 5. Check the words. Auto mode detects English or Dutch and can switch languages at pauses. It can miss changes within a phrase. You can select one language and try again. Tone suggestions describe volume and pauses, can be withheld on unclear recordings, and need explicit confirmation after any edit.
 6. **Review later** saves the review and queues it for sync. **Review & Wipe** shows the words, tags and approved suggestions that will remain. **Back to editing** retains the audio. **Save and wipe audio** commits the entry and removes local audio rows together. The app then removes and checks the recording key. If that step fails, retry key removal.
 
 Keep Somna open and connected to send a confirmation or discard. On receipt, the server blocks playback, clears previous recording proposals and removes audio parts. Devices with offline copies can still play them until they reconnect and sync. If you keep and confirm while offline before any upload, only the approved entry and removal instruction need to sync. If an offline confirmation races a discard, the approved dream survives and the audio stays removed.
 
-Approved suggestions expire locally after 7, 30 (default) or 90 days. Choose **Keep as journal text** after editing a transcript to keep those words with your own notes. Temporary suggestions have a separate 30-day deadline starting when analysis is first authorized. Expired fields are cleared when the relevant records are next read. Notes and tags stay.
+Choose **Keep as journal text** after editing a transcript to keep those words with your own notes. Editing alone keeps the existing deadline. Temporary suggestions have a separate 30-day limit starting at first analysis authorization. Personal notes and independent tags stay.
+
+## Retention and deletion
+
+Open **Settings → Retention & backups**. The account policy is visible offline. Reconnect for a preview and confirmation. A changed policy or affected entry can invalidate a preview. The preview includes totals, the first 12 deadlines in local time and warnings about losing the last synced content. Lengthening a window cannot restore expired material.
+
+| Data | Default | Other choices and timing |
+| --- | --- | --- |
+| Unreviewed synced audio | Until confirmation or discard | 7, 30 or 90 elapsed days from the first complete, verified upload. Older verified uploads without a date use first observation on upgrade. The original stays on the recording device. Secondary devices remove downloads when they sync. |
+| Approved transcript and tone | 30 days, cloud only | Choose 7, 30 or 90 days and **Cloud only** or **Everywhere** at review. The clock starts at first approval. Changing a duration or scope in Settings updates that choice for existing, unexpired suggestions. Cloud-only expiry leaves private copies on devices that already hold them. |
+| Deleted dream | 30 days | Open a saved dream and choose **Move to Recently Deleted**. In **Settings → Recently Deleted**, choose **Restore** or confirm permanent deletion. Sync before the deadline. Restore and permanent deletion refer to the specific deletion event. |
+| Audio in server backups | Off | **Include audio** adds eligible verified recordings. Disabling it revokes access to the prior backup and preserves live audio. The per-device download setting is independent. |
+
+Moving a dream removes it from the Logbook and Patterns. The recovery window never pauses a suggestion deadline. Purging removes its words, tags and versions from the live journal and leaves an identifier marking it as deleted. An entry that loses its last suggestion keeps a dated marker outside the Patterns count. The server checks deadlines on reads and once a minute while running. Open devices check local deadlines and catch up on resume. Offline actions reach other devices through sync.
+
+## Backups and operator recovery
+
+The Bun API refreshes one encrypted checkpoint per account after journal changes, completed audio uploads, policy changes and expiry. **Back up now** requests a fresh checkpoint of already synced data. **Verify backup** authenticates the journal inventory and checks every included audio part. A pending or blocked backup is unavailable for recovery. A newly started server checks for missing or pending checkpoints. Backup creation shares the single writer with sync, so large accounts can take longer to sync.
+
+The default data directory is `.somna/`. Set `SOMNA_DATA_DIR` consistently for the API and recovery commands. The following must survive separately for recovery to work.
+
+- Keep the original account database `journal.db` with its committed pages, `auth-secret` or configured `BETTER_AUTH_SECRET`, the original `sync.key` or configured `SOMNA_SYNC_KEY`, `sync.check` and any `active-store.seal`.
+- Keep encrypted checkpoints in `SOMNA_BACKUP_DIR` (default `backups/` under the data directory). These contain account-scoped journal rows and only eligible audio parts. Exclude the live audio database, its logs and raw storage snapshots from ordinary backups.
+- Protect the current removal history and key records in `SOMNA_RECOVERY_DIR` (default `recovery/` under the data directory). Never roll these records back with an archive. Only the current generation can be recovered. Keep the two directories separate. Both default to this machine, so loss of this machine can destroy the journal and its recovery material together.
+
+For a full recovery, stop writers first. Run from the repository root with the original environment. The destination must be a new path in an existing private directory, outside the two backup locations.
+
+```sh
+bun run recover verify
+bun run recover stage /private/path/somna-restored
+```
+
+Staging creates a separate pair of databases for all accounts. It checks the latest removal records, applies due deletions and expiries, excludes unavailable audio, then seals the database files and write-ahead logs together. Leave these files untouched. A failed stage may leave an isolated quarantine directory. Never serve a partial restore. If verification fails or the live state changes, keep the current service isolated, resolve the missing evidence and stage again.
+
+To switch over, start the API with the original account directory and the newly staged store. Keep this store path on subsequent starts.
+
+```sh
+SOMNA_STORE_DIR=/private/path/somna-restored bun run start
+```
+
+First use checks the staged files and current recovery evidence again. Devices fetch a fresh baseline before writing. The previous store stays on disk for the operator to secure. A lost recording without an eligible backup may be republished by its original device if it still has the audio and the retention policy allows it. A wiped or expired recording remains ineligible.
 
 ## Where the data lives
 
@@ -76,7 +116,7 @@ Approved suggestions expire locally after 7, 30 (default) or 90 days. Choose **K
 - **Live history** stores timing, receipt status and recording identifiers locally, independently of audio. No sound or words are in those receipts. Old receipts are pruned on the next live attempt after 30 days. The Somna server holds a short-lived, ordered transcription grant. A missing end receipt is shown as unconfirmed. This is separate from verifying removal on a hosted service.
 - **Offline assets** belong to the service worker. The private API bypasses the static cache. Let the initial setup finish online before trying to reopen offline.
 
-The server filters expired suggestions from synced results and history. Old encrypted revision data and database logs may persist on disk. A successful wipe in the running app does not prove forensic erasure or removal from an unreachable device.
+The server removes expired suggestions from synced results, stored versions, proposals and receipts. Database logs and filesystem remnants may persist. A successful wipe in the app does not prove forensic erasure or removal from an unreachable device.
 
 ## Project layout
 
@@ -90,8 +130,9 @@ The server filters expired suggestions from synced results and history. Old encr
 | `packages/database/browser` | Turso WASM worker, write ownership, operation receipts and pending changes |
 | `apps/api` and `packages/auth` | Bun HTTP and WebSocket server, journal merge and history, recording transfers and email/password sessions |
 | `packages/database/server` | Kysely dialect, migrations and embedded account database |
+| `apps/api/src/recovery` and `scripts/recover.ts` | Encrypted checkpoints, removal history, integrity checks and isolated recovery |
 | `scripts` | Bun build, Turso worker assets and service worker generation |
 
 ## Scope of this build
 
-This preview uses a single Bun process and a continuous server change history. Recovery from a rolled-back server snapshot, configurable audio expiry, backups, account recovery and removal receipts from every device remain future work. Sign-up uses the local account database without email verification. There is no hosted EU/EEA deployment. Installation, cross-device playback, microphone behavior, interruption recovery and storage durability still need checks on physical Android phones and iPhones.
+This preview uses a single Bun process. Browser deadlines rely on the device clock until reconciliation. Independent off-host storage, protection against clock or storage rollback, production key custody and removal receipts from every device remain open. The recovery command restores journal data for existing accounts. Password resets, email verification and full account removal are separate work. There is no hosted EU/EEA deployment. Installation, cross-device playback, microphone behavior, interruption recovery and storage durability still need checks on physical Android phones and iPhones.
