@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+bun.lockb
+
+# build output
+dist/
+
+# environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local state: embedded Turso databases, WAL/SHM files and the generated dev auth secret
+.somna/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# editors and OS
+.DS_Store
+.vscode/
+.idea/
