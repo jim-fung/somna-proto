@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "mail": "bun scripts/mail.ts",
     "recover": "bun scripts/recover.ts",
     "voice:model": "bun scripts/voice-model.ts",
     "build": "bun scripts/build.ts",

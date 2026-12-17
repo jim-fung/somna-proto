@@ -55,6 +55,16 @@ export interface MigrationTable {
   applied_at: number
 }
 
+/** Address and code as keyed digests; see packages/auth/src/codes.ts. */
+export interface CodeTable {
+  email_key: string
+  purpose: string
+  code_hash: string
+  attempts: number
+  expires_at: number
+  created_at: number
+}
+
 export interface DatabaseSchema {
   somna_installation: {
     id: string
@@ -78,4 +88,5 @@ export interface DatabaseSchema {
   account: AccountTable
   verification: VerificationTable
   somna_migration: MigrationTable
+  somna_code: CodeTable
 }

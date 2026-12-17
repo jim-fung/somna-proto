@@ -8,13 +8,18 @@ export interface AuthSettings {
   /** Origin the browser loads the app from, for example http://localhost:4173. */
   readonly baseURL: string
   readonly secret: Redacted.Redacted<string>
+  /** Local state directory; the development mail outbox lives under it. */
+  readonly dataDirectory: string
 }
 
 /**
  * Better Auth options for email and password accounts on SQLite.
  *
- * No mail is sent from this configuration: sign-up signs the person in without
- * email verification and no reset or verification sender is configured.
+ * Sign-up creates the account and nothing else: no session until the address
+ * is verified with a code. Better Auth's own sender stays unset, so it sends
+ * nothing; the codes and their delivery are Somna's own (see service.ts).
+ * Sign-in accepts existing passwords from 8 characters; new passwords are
+ * held to 12 by the Somna endpoints.
  */
 export const authOptions = (settings: AuthSettings, kysely: Kysely<any>): BetterAuthOptions => ({
   baseURL: settings.baseURL,
@@ -25,8 +30,11 @@ export const authOptions = (settings: AuthSettings, kysely: Kysely<any>): Better
   database: { db: kysely, type: "sqlite", transaction: true },
   emailAndPassword: {
     enabled: true,
-    autoSignIn: true,
-    requireEmailVerification: false
+    autoSignIn: false,
+    requireEmailVerification: true,
+    revokeSessionsOnPasswordReset: true,
+    minPasswordLength: 8,
+    maxPasswordLength: 128
   },
   session: {
     expiresIn: 60 * 60 * 24 * 7,
@@ -42,5 +50,6 @@ export const authOptions = (settings: AuthSettings, kysely: Kysely<any>): Better
       "/sign-in/email": { window: 10, max: 10 }
     }
   },
+  logger: { disabled: true },
   telemetry: { enabled: false }
 })

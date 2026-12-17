@@ -14,7 +14,7 @@ export const MainLive = Layer.unwrap(
     // One Auth and one Database instance back both the account reads and the router.
     const accounts = Accounts.layer.pipe(
       Layer.provideMerge(
-        Auth.layer({ baseURL: config.baseURL, secret: config.authSecret }).pipe(
+        Auth.layer({ baseURL: config.baseURL, secret: config.authSecret, dataDirectory: config.dataDirectory }).pipe(
           Layer.provideMerge(Database.layer({ path: config.journalPath }))
         )
       )
