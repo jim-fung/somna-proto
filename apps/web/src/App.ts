@@ -20,7 +20,7 @@ import { ReviewPage } from "./review/ReviewPage.ts"
 import { DreamPage } from "./pages/DreamPage.ts"
 import { HelpPage } from "./pages/HelpPage.ts"
 import { LogbookPage } from "./pages/LogbookPage.ts"
-import { PatternsPage } from "./pages/PatternsPage.ts"
+import { PatternsPage, patternsLayers } from "./pages/PatternsPage.ts"
 import { SettingsPage } from "./pages/SettingsPage.ts"
 import { AppRoute } from "./routes.ts"
 import { PreferencesProvider, preferencesLayers } from "./settings/Preferences.ts"
@@ -92,7 +92,7 @@ const AccountGate = Html.component({
       })
     )
   }
-}).pipe(Component.provide([Query.layer(), journalLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
+}).pipe(Component.provide([Query.layer(), journalLayers, patternsLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
 
 /** A neutral surface with no journal content, shown while access is checked. */
 const Shield = <M>(h: Html.H<M>) =>

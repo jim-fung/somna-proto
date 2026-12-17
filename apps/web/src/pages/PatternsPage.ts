@@ -7,6 +7,8 @@ import { formatMonth, type Dream } from "../domain/Dream.ts"
 import { failureText, ListDreams } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
 import { analyse, hasContent, periodOf, periodText, type Analysis } from "../patterns/analysis.ts"
+import { Comparisons } from "../trainer/Comparisons.ts"
+import { Button } from "../../../../packages/ui/src/index.ts"
 import { PatternsMemory } from "../patterns/memory.ts"
 import { defaultSelection, PatternsMessage, Selection } from "../patterns/messages.ts"
 import { sampleDreams } from "../patterns/samples.ts"
@@ -17,8 +19,7 @@ import {
   mapCard,
   sourcesCard,
   tagsCard,
-  timelineCard,
-  trainerComparisons
+  timelineCard
 } from "../patterns/view.ts"
 
 const PatternsModel = Schema.Struct({ attempt: Schema.Number, selection: Selection })
@@ -64,7 +65,7 @@ class RememberSelection extends Command.Service<RememberSelection>()("somna/patt
 }
 
 // The memory is one Layer for the whole app, so it outlives a visit to a dream.
-const patternsLayers = Layer.mergeAll(RestoreSelection.layer, RememberSelection.layer).pipe(
+export const patternsLayers = Layer.mergeAll(RestoreSelection.layer, RememberSelection.layer).pipe(
   Layer.provide(PatternsMemory.layer)
 )
 
@@ -115,8 +116,9 @@ export const PatternsPage = Html.component({
         ? keep($, { exclude: toggle(exclude, tag), group: null })
         : keep($, { include: toggle(include, tag), group: null })
     },
+    ChoseView: ($, { list }) => keep($, { list }),
     ChoseMode: ($, { mode }) => keep($, { mode }),
-    ClickedFocus: ($, { tag }) => keep($, { focus: $.model.selection.focus === tag ? null : tag, group: null }),
+    ClickedFocus: ($, { tag }) => keep($, { focus: tag, split: $.model.selection.split === tag ? null : $.model.selection.split, group: null }),
     ChoseSplit: ($, { tag }) => keep($, { split: tag, group: null }),
     ChoseRange: ($, { days }) => keep($, { range: days, group: null }),
     ToggledCompare: ($) => keep($, { compare: !$.model.selection.compare }),
@@ -132,13 +134,22 @@ export const PatternsPage = Html.component({
       if (analysis === null) return nothingKept(h, sample)
       return h.div.class("pattern-stack").children(
         collectionSwitch(h, analysis.selection),
-        filtersCard(h, analysis),
-        mapCard(h, analysis),
-        tagsCard(h, analysis),
+        h.details.class("pattern-controls").children(
+          h.summary.children("Filters · " + analysis.matching.length + " of " + analysis.eligible.length + " · " +
+            (analysis.selection.range ? analysis.selection.range + " days" : "All time")),
+          filtersCard(h, analysis)
+        ),
+        h.div.class("tr-actions").attr("role","group").attr("aria-label","View tags").children(
+          [false, true].map(list => Button(h, { size: "sm", variant: list === analysis.selection.list ? "primary" : "tonal",
+            onPress: PatternsMessage.ChoseView({ list }) }).children(list ? "List" : "Map"))
+        ),
+        analysis.selection.list ? tagsCard(h, analysis) : mapCard(h, analysis),
         comparisonCard(h, analysis),
-        ...trainerComparisons(h, analysis),
+        analysis.selection.group !== null && sourcesCard(h, analysis),
+        !sample && Comparisons(h, { key: "observations", props: { ownerId: h.props.ownerId, all,
+          matching: analysis.matching, tag: analysis.selection.focus } }),
         timelineCard(h, analysis),
-        sourcesCard(h, analysis)
+        analysis.selection.group === null && sourcesCard(h, analysis)
       )
     }
     return h.div.class("page page-patterns").children(
@@ -191,4 +202,4 @@ export const PatternsPage = Html.component({
       )
     )
   }
-}).pipe(Component.provide(patternsLayers))
+})

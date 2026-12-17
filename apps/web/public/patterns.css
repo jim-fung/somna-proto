@@ -220,3 +220,12 @@
   .pattern-stat { padding: .6rem; }
   .pattern-stat-num { font-size: var(--text-md); }
 }
+
+.pattern-controls summary {
+  cursor: pointer; color: var(--ink-2); font-weight: 500; font-size: .9rem;
+  padding: .8rem 1rem; border-radius: var(--radius-md);
+  background: var(--surface-2); border: 1px solid var(--line);
+}
+.pattern-controls[open] summary { margin-bottom: .6rem; }
+.pattern-stack .tr-entry { gap: .3rem; padding-block: .4rem; }
+.pattern-stack .tr-entry summary { color: var(--ink); font-weight: 600; }

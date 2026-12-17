@@ -25,6 +25,7 @@ const Tags = Schema.Array(Schema.String)
 
 export const Selection = Schema.Struct({
   dataset: Dataset,
+  list: Schema.Boolean,
   include: Tags,
   mode: Mode,
   exclude: Tags,
@@ -42,6 +43,7 @@ export type Selection = typeof Selection.Type
 
 export const defaultSelection = (dataset: Dataset = "personal"): Selection => ({
   dataset,
+  list: false,
   include: [],
   mode: "all",
   exclude: [],
@@ -54,6 +56,7 @@ export const defaultSelection = (dataset: Dataset = "personal"): Selection => ({
 
 export const PatternsMessage = UiSchema.TaggedEnum({
   RequestedRestore: {},
+  ChoseView: { list: Schema.Boolean },
   Restored: { selection: Schema.NullOr(Selection) },
   ClickedRetry: {},
   ChoseDataset: { dataset: Dataset },

@@ -253,12 +253,12 @@ export const fromLocalInput = (value: string): number | null => {
 export const sleepStartNear = (hours: SleepHours, now: number): number | null => {
   const window = automaticWindow(hours, now)
   if (window !== null) return window.start
-  // Awake right now: the next evening is the most likely bedtime to record.
+  // Record a past interval. The prefilled end of this form is now.
   const date = new Date(now)
   const from = minutesOfDay(hours.start)
   if (from === minutesOfDay(hours.end)) return null
   const today = local(date.getFullYear(), date.getMonth(), date.getDate(), from).getTime()
-  return today >= now ? today : local(date.getFullYear(), date.getMonth(), date.getDate() + 1, from).getTime()
+  return today < now ? today : local(date.getFullYear(), date.getMonth(), date.getDate() - 1, from).getTime()
 }
 
 /** `HH:MM` in local time. */

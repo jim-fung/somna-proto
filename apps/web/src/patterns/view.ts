@@ -75,7 +75,7 @@ export const filtersCard = (h: H, analysis: Analysis) => {
     "Looking at",
     note(
       h,
-      `${countText(matching.length, unit)} of ${countText(eligible.length, unit)} in ${periodText(period)}${
+      `${matching.length} of ${countText(eligible.length, unit)} · ${periodText(period)}${
         selection.compare ? `, compared with the ${previous.days} days before` : ""
       }.`
     ),
@@ -140,7 +140,7 @@ export const mapCard = (h: H, analysis: Analysis) => {
       ? "One tag in this period. Keep a second tag on a dream and the two meet here."
       : graph.allLinks.length === 0
         ? "No two tags share a dream in this period. A line appears when one dream carries both."
-        : "Each dot is a tag; a line connects tags from the same dream. Choose a tag to compare its share."
+        : "Choose a tag to compare it. Lines connect tags that share a dream."
   return card(
     h,
     "pattern-map",
@@ -293,7 +293,7 @@ export const comparisonCard = (h: H, analysis: Analysis) => {
           .children(
             h.span.class("pattern-stat-name").children(groupTitle(selection, group)),
             h.span.class("pattern-stat-num").children(statLine(group.share)),
-            h.span.class("pattern-stat-sub").children(`Tagged ${focus} · ${countText(untagged)} not`),
+            h.span.class("pattern-stat-sub").children(`${untagged} without ${focus}`),
             selection.compare &&
               h.span.class("pattern-stat-sub").children(before === undefined ? "" : `Previous ${analysis.previous.days} days: ${statLine(before.share)}`)
           )
@@ -416,11 +416,3 @@ export const sourcesCard = (h: H, analysis: Analysis) => {
       )
   )
 }
-
-/**
- * Insertion point for the later Trainer comparisons. Practice and session
- * comparisons render between the tag comparison and the timeline; they read
- * the same analysis, so their sources and denominators agree with everything
- * above them.
- */
-export const trainerComparisons = (_h: H, _analysis: Analysis): ReadonlyArray<Part> => []
