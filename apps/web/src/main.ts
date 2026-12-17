@@ -12,17 +12,16 @@ const Main = Layer.suspend(() =>
     App,
     Router.props(AppRoute),
     document.getElementById("app")!,
-    // A crashed root shows a neutral surface, never a half-drawn journal.
     {
-      fallback: (_failure, h) =>
-        h.div.class("shield").children(
-          h.p.class("shield-note").children("Somna couldn't open. Reload the page to try again.")
-        )
+      fallback: (_failure, h) => h.main.class("shield").children(
+        h.p.class("shield-note").children("Somna couldn't open. Reload this page or check the installation."),
+        h.a.class("quiet-link").attr("href", "/help.html").children("Install help")
+      )
     }
   )
 ).pipe(Layer.provide(BrowserRouter.layer({ routes: AppRoute, restore: false })))
 
-Layer.launch(Main).pipe(Effect.runFork)
+Effect.runFork(Layer.launch(Main))
 
 // The service worker serves the installed shell offline. It is generated at build time.
 if ("serviceWorker" in navigator) {

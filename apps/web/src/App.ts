@@ -1,40 +1,230 @@
-import { Schema } from "effect"
-import { Head, Router, UiSchema } from "effect/ui"
-import { Html, HtmlHead } from "effect/ui/html"
+import { BookOpen, ChartNoAxesColumn, Pencil, Settings } from "lucide"
+import { Effect, Schedule, Schema, Stream } from "effect"
+import type { IconNode } from "lucide"
+import { Component, Head, Query, Router, Subscription, UiSchema } from "effect/ui"
+import { Html, HtmlHead, HtmlSubscription } from "effect/ui/html"
+import { Reflection, Theme, formatClockTime, inSleepHours, resolveTheme } from "../../../packages/ui/src/index.ts"
+import { Icon } from "../../../packages/ui/src/index.ts"
+import { Access, SessionState, accessLayers } from "./account/Access.ts"
+import { Account } from "./account/Auth.ts"
+import { journalLayers } from "./journal/Queries.ts"
+import { AuthPage } from "./pages/AuthPage.ts"
+import { CapturePage } from "./pages/CapturePage.ts"
+import { DreamPage } from "./pages/DreamPage.ts"
+import { HelpPage } from "./pages/HelpPage.ts"
+import { LogbookPage } from "./pages/LogbookPage.ts"
+import { PatternsPage } from "./pages/PatternsPage.ts"
+import { SettingsPage } from "./pages/SettingsPage.ts"
 import { AppRoute } from "./routes.ts"
+import { PreferencesProvider, preferencesLayers } from "./settings/Preferences.ts"
 
 const AppMessage = UiSchema.TaggedEnum({
-  ChangedRoute: { route: AppRoute }
+  ChangedRoute: { route: AppRoute },
+  ChangedAppearance: { dark: Schema.Boolean },
+  Ticked: { minutes: Schema.Number }
 })
 
+/** Applies the palette to `<html>` only once the stored preferences are in. */
+const ThemeHost = Html.component({
+  name: "ThemeHost",
+  props: Schema.Struct({ theme: Theme }),
+  model: Schema.Null,
+  message: Schema.Never
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  head: ({ props }) => [HtmlHead.htmlData("data-theme", props.theme)],
+  view: (h) => h.span.attr("hidden", "")
+})
+
+/**
+ * The private part of the tree: one account with the journal services and
+ * its own query cache. Re-keyed whenever the account changes or signs out,
+ * so nothing of one account can show under another.
+ */
+const AccountGate = Html.component({
+  name: "AccountGate",
+  props: Schema.Struct({
+    route: AppRoute,
+    ownerId: Schema.String,
+    account: Schema.NullOr(Account),
+    session: SessionState,
+    theme: Theme,
+    sleep: Schema.Boolean
+  }),
+  model: Schema.Null,
+  message: Schema.Never
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h) => {
+    const { ownerId, account, session, theme } = h.props
+    const path = AppRoute.printPath(h.props.route)
+    const journalProps = { ownerId, account, session, theme }
+    return h.div.class("account").children(
+      AppRoute.match(h.props.route, {
+        // Home is Capture during sleep hours and the Logbook the rest of the time.
+        Home: () =>
+          h.props.sleep
+            ? CapturePage(h, { key: "home", props: { ownerId, theme } })
+            : LogbookPage(h, { key: "home", props: journalProps }),
+        Capture: () => CapturePage(h, { key: path, props: { ownerId, theme } }),
+        Logbook: () => LogbookPage(h, { key: path, props: journalProps }),
+        Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
+        Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
+        Settings: () => SettingsPage(h, { key: path, props: journalProps }),
+        SignIn: () => LogbookPage(h, { key: path, props: journalProps }),
+        Help: () => null,
+        NotFound: () => null
+      })
+    )
+  }
+}).pipe(Component.provide([Query.layer(), journalLayers]))
+
+/** A neutral surface with no journal content, shown while access is checked. */
+const Shield = <M>(h: Html.H<M>) =>
+  h.div.class("shield").attr("role", "status").attr("aria-label", "Opening Somna").children(
+    Reflection(h, { class: "shield-mark" }),
+    h.span.class("shield-word").children("Somna"),
+    h.span.class("mn-spinner").attr("aria-hidden", "true")
+  )
+
+const TabBar = (h: Html.H<typeof AppMessage.Type>, route: AppRoute, sleep: boolean) => {
+  const link = (href: string, label: string, active: boolean, icon: IconNode, capture = false) =>
+    h.a
+      .class("tab", capture && "tab-capture")
+      .attrs({ href, "aria-current": active ? "page" : undefined })
+      .children(
+        capture ? h.span.class("tab-capture-btn").children(Icon(h, icon)) : Icon(h, icon),
+        h.span.class("tab-label").children(label)
+      )
+  const at = (tag: AppRoute["_tag"]) => route._tag === tag
+  return h.nav.class("tabbar").attr("aria-label", "Somna").children(
+    link(AppRoute.Logbook.href(), "Logbook", at("Logbook") || at("Dream") || at("SignIn") || (at("Home") && !sleep), BookOpen),
+    link(AppRoute.Capture.href(), "Capture", at("Capture") || (at("Home") && sleep), Pencil, true),
+    link(AppRoute.Patterns.href(), "Patterns", at("Patterns"), ChartNoAxesColumn),
+    link(AppRoute.Settings.href(), "Settings", at("Settings"), Settings)
+  )
+}
+
+const localMinutes = (epochMillis: number): number => {
+  const date = new Date(epochMillis)
+  return date.getHours() * 60 + date.getMinutes()
+}
+
+const NotFoundPage = <M>(h: Html.H<M>) =>
+  h.div.class("page page-help").children(
+    h.header.class("page-head").children(h.h1.class("page-title").children("Page not found")),
+    h.div.class("page-body").children(
+      h.p.class("settings-help").children("That address doesn't lead anywhere in Somna."),
+      h.a.class("mn-btn mn-btn-tonal mn-btn-md").attr("href", AppRoute.Logbook.href()).children("Logbook")
+    )
+  )
+
+/**
+ * The application root: the route, the clock and the system appearance,
+ * read beside the access and preference providers it hosts. Private pages
+ * resolve only once access has; a return from the background shields the
+ * private tree until its check settles.
+ */
 export const App = Html.component({
   name: "App",
   props: Schema.Struct({ route: AppRoute }),
-  model: Schema.Struct({ route: AppRoute }),
-  message: AppMessage
+  model: Schema.Struct({
+    route: AppRoute,
+    dark: Schema.Boolean,
+    // Null until the clock has been read: nothing is assumed about the hour.
+    minutes: Schema.NullOr(Schema.Number),
+    // Choosing the home screen again at wake-up could unmount a half-written dream.
+    openedAt: Schema.NullOr(Schema.Number)
+  }),
+  message: AppMessage,
+  reads: { access: Access, preferences: PreferencesProvider }
 }).make({
-  init: ($) => ({ route: $.props.route }),
-  update: ($, { route }) => ({ route }),
+  init: ($) => ({ route: $.props.route, dark: false, minutes: null, openedAt: null }),
+  update: {
+    ChangedRoute: ($, { route }) => ({ ...$.model, route, openedAt: $.model.minutes }),
+    ChangedAppearance: ($, { dark }) => ({ ...$.model, dark }),
+    Ticked: ($, { minutes }) => ({ ...$.model, minutes, openedAt: $.model.openedAt ?? minutes })
+  },
   subscriptions: ({ model }) => [
-    Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route }))
-  ],
-  head: () => [Head.titleTemplate((title) => (title === undefined ? "Somna" : `${title} · Somna`)), HtmlHead.lang("en")],
-  view: (h, { route }) =>
-    h.div.class("app").children(
-      h.div.class("app-card").children(
-        h.main.class("main").id("main").children(
-          AppRoute.match(route, {
-            Home: () => h.h1("Somna"),
-            Capture: () => h.h1("Capture"),
-            Logbook: () => h.h1("Logbook"),
-            Dream: ({ params }) => h.h1(`Dream ${params.id}`),
-            Patterns: () => h.h1("Patterns"),
-            Settings: () => h.h1("Settings"),
-            SignIn: () => h.h1("Sign in"),
-            Help: () => h.h1("Help"),
-            NotFound: () => h.h1("Page not found")
-          })
-        )
+    Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route })),
+    HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => AppMessage.ChangedAppearance({ dark })),
+    Subscription.make(
+      "clock",
+      Stream.fromEffectSchedule(
+        Effect.sync(() => AppMessage.Ticked({ minutes: localMinutes(Date.now()) })),
+        Schedule.spaced("30 seconds")
       )
     )
-})
+  ],
+  head: () => [Head.title("Somna"), HtmlHead.lang("en")],
+  view: (h, model) => {
+    const prefs = h.reads.preferences
+    const access = h.reads.access
+    const sleep = model.openedAt !== null && inSleepHours(prefs.prefs.sleep, model.openedAt)
+    const capture = model.route._tag === "Capture" || (model.route._tag === "Home" && sleep)
+    const theme = resolveTheme({
+      override: prefs.prefs.theme,
+      systemDark: model.dark,
+      minutesOfDay: (capture ? model.openedAt : model.minutes) ?? -1,
+      sleep: prefs.prefs.sleep
+    })
+    const clock = model.minutes === null ? "" : formatClockTime(model.minutes)
+    const status = access.status
+    const open = status._tag === "Open" ? status : null
+    const shielded = open !== null && open.rechecking
+    const route = model.route
+    const isPublic = route._tag === "Help" || route._tag === "NotFound"
+
+    // At launch only the neutral surface shows, until the access check settles.
+    if (!prefs.loaded || model.minutes === null || (status._tag === "Checking" && !isPublic)) return Shield(h)
+
+    const publicPage = AppRoute.match(route, {
+      Help: (help) => HelpPage(h, { key: AppRoute.printPath(help), props: { theme } }),
+      NotFound: () => NotFoundPage(h),
+      Home: () => null,
+      Capture: () => null,
+      Logbook: () => null,
+      Dream: () => null,
+      Patterns: () => null,
+      Settings: () => null,
+      SignIn: () => null
+    })
+
+    return h.div.class("app").children(
+      prefs.loaded && ThemeHost(h, { key: "theme", props: { theme } }),
+      h.div.class("app-card").children(
+        isPublic
+          ? h.main.class("main").id("main").children(publicPage)
+          : h.div.class("app-live").class(shielded && "is-shielded").children(
+              open !== null && h.header.class("topbar").children(
+                h.a.class("brand").attr("href", AppRoute.Logbook.href()).children(
+                  Reflection(h, { class: "brand-mark" }),
+                  h.span.class("wordmark").children("Somna")
+                ),
+                h.span.class("clock").attr("aria-label", "Time now").children(clock)
+              ),
+              h.main.class("main").id("main").children(
+                open === null
+                  ? AuthPage(h, { key: "auth", props: { theme } })
+                  : AccountGate(h, {
+                      key: `account:${access.generation}:${open.ownerId}`,
+                      props: {
+                        route,
+                        ownerId: open.ownerId,
+                        account: open.account,
+                        session: open.session,
+                        theme,
+                        sleep
+                      }
+                    })
+              ),
+              open !== null && TabBar(h, route, sleep)
+            ),
+        // Over the private tree, not in place of it: a half-written dream survives the check.
+        shielded && Shield(h)
+      )
+    )
+  }
+}).pipe(Component.provide([accessLayers, Access, preferencesLayers, PreferencesProvider]))
