@@ -17,6 +17,9 @@ import { journal } from "../../../../packages/database/browser/index.ts"
 import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
 
 const DEVICE_PREFIX = "somna.device.v1:"
+const CLEAR_PREFIX = "somna.clear-pending.v1:"
+export const clearEvent = "somna:clear-updated"
+export const isClearKey = (key: string | null) => key === null || key.startsWith(CLEAR_PREFIX)
 const CLOSURE_PREFIX = "somna.closure.v1:"
 export const closureEvent = "somna:closure-updated"
 export const isClosureKey = (key: string | null) => key === null || key.startsWith(CLOSURE_PREFIX)
@@ -171,9 +174,7 @@ const deviceLabel = (): string => {
 let running: Promise<void> | null = null
 let watching = false
 
-const whenReachable = () => {
-  if (navigator.onLine && !document.hidden) void checkDevices()
-}
+const whenReachable = () => { if (!document.hidden) void checkDevices() }
 
 /** Asks whenever the page comes back, the network returns, and at a slow interval while a credential exists. */
 const watch = (): void => {
@@ -183,7 +184,7 @@ const watch = (): void => {
   window.addEventListener("pageshow", whenReachable)
   document.addEventListener("visibilitychange", whenReachable)
   setInterval(() => {
-    if (stored(DEVICE_PREFIX).length > 0) whenReachable()
+    if (pendingClear() || stored(DEVICE_PREFIX).length > 0) whenReachable()
   }, POLL_MS)
 }
 
@@ -193,9 +194,33 @@ async function eraseLocal(ownerId: string): Promise<void> {
   // Permissions and evidence that belong to this account alone.
   const own = ":" + ownerId
   for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith("somna.") || key === DEVICE_PREFIX + ownerId || key === CLOSURE_PREFIX + ownerId) continue
+    if (!key.startsWith("somna.") || key === DEVICE_PREFIX + ownerId || key === CLOSURE_PREFIX + ownerId ||
+        key === CLEAR_PREFIX + ownerId) continue
     if (key.endsWith(own) || key.includes(own + ":")) remove(key)
   }
+}
+
+// A local clear is independent of the session and works offline. A crash or
+// failed key removal must leave enough information to finish on the next open.
+const clearing = new Set<string>()
+export const pendingClear = () => clearing.size > 0 || stored(CLEAR_PREFIX).length > 0
+const clearPending = (ownerId: string) => clearing.has(ownerId) || localStorage.getItem(CLEAR_PREFIX + ownerId) !== null
+const finishClear = async (ownerId: string) => {
+  const run = async () => {
+    if (!clearPending(ownerId)) return
+    if (parseBinding(localStorage.getItem(bindingKey)) === ownerId) {
+      lockBound()
+      announceLock()
+    }
+    await eraseLocal(ownerId)
+    remove(CLEAR_PREFIX + ownerId)
+    clearing.delete(ownerId)
+    if (clearPending(ownerId)) throw new Error("Removal is pending")
+    window.dispatchEvent(new Event(clearEvent))
+  }
+  // Recheck the marker inside the lock. A stale tab must never clear a fresh
+  // journal downloaded after another tab has finished this removal.
+  return navigator.locks ? navigator.locks.request(CLEAR_PREFIX + ownerId, run) : run()
 }
 
 /**
@@ -236,6 +261,9 @@ async function apply(ownerId: string, record: DeviceRecord, reply: typeof Status
 }
 
 async function poll(): Promise<void> {
+  for (const ownerId of new Set([...stored(CLEAR_PREFIX), ...clearing])) {
+    await finishClear(ownerId).catch(() => undefined)
+  }
   // Offline nothing changes: ordinary loss of the network keeps offline access.
   if (!navigator.onLine) return
   for (const ownerId of stored(DEVICE_PREFIX)) {
@@ -298,6 +326,7 @@ export const clearRevoked = (ownerId: string): void => {
  */
 export async function registerDevice(ownerId: string): Promise<void> {
   watch()
+  if (clearPending(ownerId)) await finishClear(ownerId)
   const previous = readDevice(ownerId)?.token
   const reply = Schema.decodeUnknownSync(RegisterReply)(
     await post("register", { label: deviceLabel(), ...(previous === undefined ? {} : { previous }) }, true, ownerId)
@@ -325,11 +354,13 @@ const endSession = async (): Promise<void> => {
  */
 export async function clearDevice(ownerId: string): Promise<void> {
   const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
+  write(CLEAR_PREFIX + ownerId, "pending")
+  if (!clearPending(ownerId)) clearing.add(ownerId)
   if (bound) {
     lockBound()
     announceLock()
   }
-  await Promise.all([eraseLocal(ownerId), bound ? endSession() : undefined])
+  await Promise.all([finishClear(ownerId), bound ? endSession() : undefined])
 }
 
 // ---- Closure status --------------------------------------------------------------------------

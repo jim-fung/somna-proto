@@ -2,10 +2,14 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button } from "../../../../packages/ui/src/Moonlight.ts"
-import { closureEvent, closures, dismissClosure, finished, isClosureKey, rememberClosure, refreshClosure } from "./Devices.ts"
+import {
+  clearEvent, closureEvent, closures, dismissClosure, finished, isClearKey, isClosureKey, pendingClear,
+  rememberClosure, refreshClosure
+} from "./Devices.ts"
 
 /** What the notice shows. `receipt` is null while there is no closure to report. */
 const NoticeModel = Schema.Struct({
+  clearing: Schema.Boolean,
   receipt: Schema.NullOr(Schema.String),
   remaining: Schema.Number,
   complete: Schema.Boolean,
@@ -14,6 +18,7 @@ const NoticeModel = Schema.Struct({
 type NoticeModel = typeof NoticeModel.Type
 
 const NoticeMessage = UiSchema.TaggedEnum({
+  LocalState: { clearing: Schema.Boolean },
   Read: { receipt: Schema.NullOr(Schema.String), remaining: Schema.Number, complete: Schema.Boolean },
   ClickedRefresh: {},
   ClickedDismiss: {}
@@ -65,19 +70,26 @@ export const CleanupNotice = Html.component({
   message: NoticeMessage,
   restore: false
 }).make({
-  init: () => ({ receipt: null, remaining: 0, complete: false, checking: true }),
+  init: () => ({ receipt: null, remaining: 0, complete: false, checking: true, clearing: pendingClear() }),
   update: {
+    LocalState: ($, { clearing }) => $.evolve({ clearing }),
     Read: ($, { receipt, remaining, complete }) => $.evolve({ receipt, remaining, complete, checking: false }),
     ClickedRefresh: ($) => $.evolve({ checking: true }).run(ReadClosure.make()),
     ClickedDismiss: ($) => $.model.receipt && $.model.complete ? $.run(ForgetClosure.make({ receipt: $.model.receipt })) : $.model
   },
   subscriptions: () => [
     Subscription.make("read", Stream.make(NoticeMessage.ClickedRefresh())),
+    Subscription.make("clear", Stream.fromEventListener(window, clearEvent).pipe(
+      Stream.map(() => NoticeMessage.LocalState({ clearing: pendingClear() })))),
+    Subscription.make("clear-elsewhere", Stream.fromEventListener<StorageEvent>(window, "storage").pipe(
+      Stream.filter(e => isClearKey(e.key)), Stream.map(() => NoticeMessage.LocalState({ clearing: pendingClear() })))),
     Subscription.make("ack", Stream.fromEventListener(window, closureEvent).pipe(Stream.map(() => NoticeMessage.ClickedRefresh()))),
     Subscription.make("other-tab", Stream.fromEventListener<StorageEvent>(window, "storage").pipe(
       Stream.filter(e => isClosureKey(e.key)), Stream.map(() => NoticeMessage.ClickedRefresh())))
   ],
   view: (h, model) => {
+    if (model.clearing) return h.p.class("settings-help").attr("role", "status").children(
+      "Removing local data. If interrupted, Somna will retry automatically. That journal stays locked until removal finishes.")
     if (model.receipt === null) return h.span.attr("hidden", "")
     return h.section.class("settings-group", "cleanup-notice").attr("role", "status").children(
       h.h2.class("settings-title").children("Account deletion"),
