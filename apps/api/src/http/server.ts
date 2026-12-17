@@ -4,6 +4,7 @@ import { Accounts } from "../accounts.ts"
 import { ApiConfig } from "../config.ts"
 import { syncApi, type SocketSession } from "../sync/api.ts"
 import { openJournal } from "../sync/journal.ts"
+import { storeLocation } from "../recovery/epoch.ts"
 import { syncKeys } from "../sync/keys.ts"
 import { isolationHeaders } from "./headers.ts"
 import { HttpRouter } from "./router.ts"
@@ -43,12 +44,16 @@ export const HttpServerLive = Layer.effectDiscard(
       try: () => syncKeys(dataDirectory),
       catch: () => new HttpListenError({ port, cause: "Check the Somna synchronization key." })
     })
+    const location = yield* Effect.try({
+      try: () => storeLocation(dataDirectory, keys.recovery),
+      catch: () => new HttpListenError({ port, cause: "Check the recovery evidence and active store path." })
+    })
     const journal = yield* Effect.acquireRelease(
-      Effect.tryPromise(() => openJournal(join(dataDirectory, "dreams.db"), keys.journal)),
+      Effect.tryPromise(() => openJournal(join(location.path, "dreams.db"), keys.journal)),
       (db) => Effect.promise(() => db.close())
     )
     const sync = yield* Effect.acquireRelease(
-      Effect.sync(() => syncApi(config, accounts, journal, keys.audio)),
+      Effect.sync(() => syncApi(config, accounts, journal, keys, location.path, location.epoch)),
       (service) => Effect.promise(() => service.close())
     )
 

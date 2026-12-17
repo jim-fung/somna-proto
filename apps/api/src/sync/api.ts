@@ -5,17 +5,13 @@ import { type AccountsService } from "../accounts.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
 import { openAudio, TransferError } from "./audio.ts"
-import { Digest, MAX_VOICE_BYTES, PART_BYTES, SyncOperation,
-  type ChangePage, type SyncRecord } from "../../../../packages/domain/src/sync.ts"
+import { Digest, MAX_VOICE_BYTES, PART_BYTES, SyncOperation } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
+import { Policy, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
+import type { Journal } from "./journal.ts"
+import { backups } from "../recovery/backup.ts"
 
-export type JournalPort = {
-  changes(owner: string, after: number): Promise<ChangePage>
-  apply(owner: string, op: SyncOperation): Promise<SyncRecord>
-  get(owner: string, id: string): Promise<SyncRecord | null>
-  history(owner: string, id: string): Promise<readonly SyncRecord[]>
-  publish(owner: string, id: string): Promise<SyncRecord>
-}
+export type JournalPort = Journal
 export type SocketSession = { owner: string; headers: Headers }
 const isTransfer = Schema.is(Schema.String.check(Schema.isUUID(4)))
 const isId = (id: string) => /^[\w-]{1,64}$/.test(id)
@@ -52,9 +48,17 @@ function operation(data: Uint8Array): SyncOperation {
   return op
 }
 
+async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Request, schema: S): Promise<S["Type"]> {
+  const data = await body(request, 4096)
+  try { return Schema.decodeUnknownSync(schema)(JSON.parse(new TextDecoder().decode(data))) }
+  catch { throw new TransferError(422) }
+}
+
 /** All metadata, including history, uses the account read from Better Auth.
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
-export function syncApi(config: ApiConfigService, accounts: AccountsService, journal: JournalPort, audioKey: Uint8Array) {
+export function syncApi(config: ApiConfigService, accounts: AccountsService, journal: JournalPort,
+  keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string) {
+  const archive = backups(config.dataDirectory, keys.recovery)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
   const websocket: WebSocketHandler<SocketSession> = {
     open: (socket) => { sockets.add(socket) },
@@ -87,21 +91,50 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
     return result
   }
   let store: Awaited<ReturnType<typeof openAudio>> | undefined
-  const audio = async () => store ??= await openAudio(join(config.dataDirectory, "audio.db"), audioKey)
+  const audio = async () => store ??= await openAudio(join(storePath, "audio.db"), keys.audio)
+  const pending = new Set<string>()
+  async function checkpoint(owner: string) {
+    pending.add(owner)
+    const result = await archive.create(owner, journal, await audio())
+    pending.delete(owner)
+    return result
+  }
+  // A failed backup must not undo an accepted deletion or prevent an
+  // unrelated local save. Its previous generation is already inaccessible.
+  async function preserve(owner: string) {
+    try { await checkpoint(owner) }
+    catch { pending.add(owner) }
+  }
+  async function expire(owner?: string) {
+    const changed = await journal.sweep(owner)
+    for (const account of new Set(changed.map(row => row.owner))) {
+      archive.block(account, "expiry")
+      for (const row of changed) {
+        if (row.owner !== account) continue
+        const head = await journal.get(row.owner, row.id)
+        if (head?.life?.audioExpired || head?.wiped || head?.life?.purged) await (await audio()).drop(row.owner, row.id)
+      }
+      await preserve(account)
+      notify(account)
+    }
+  }
   async function reconcile() {
+    await expire()
     await (await audio()).sweep(async (owner, id, complete) => {
       const row = await journal.get(owner, id)
-      if (!row?.recording || row.wiped) return false
+      if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged) return false
       if (complete && !row.ready) {
         await journal.publish(owner, id)
+        pending.add(owner)
         notify(owner)
       }
       return true
     })
+    for (const owner of [...pending]) await preserve(owner)
   }
   const sweep = () => { void serialize(reconcile).catch(() => undefined) }
   sweep()
-  const clock = setInterval(sweep, 15 * 60_000)
+  const clock = setInterval(sweep, 60_000)
 
   async function handle(request: Request, server: Server<SocketSession>): Promise<Response | undefined> {
     try {
@@ -119,13 +152,61 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
         return server.upgrade(request, { data: { owner, headers } }) ? undefined : denied(400)
       }
       if (request.headers.get("X-Somna-Owner") !== owner) return denied(403)
+      const stale = (request.headers.get("X-Somna-Epoch") ?? "initial") !== epoch
+      if (stale && method !== "GET") return denied(409)
       if (route === "changes" && method === "GET") {
         const after = integer(url.searchParams.get("after"))
-        return jsonResponse(await serialize(() => journal.changes(owner, after)), 200)
+        return await serialize(async () => {
+          await expire(owner)
+          return jsonResponse({ ...await journal.changes(owner, stale ? 0 : after), epoch }, 200)
+        })
+      }
+      if (route === "privacy" && method === "GET") {
+        return jsonResponse(await serialize(() => journal.settings(owner)), 200)
+      }
+      if (route === "preview" && method === "POST") {
+        const policy = await payload(request, Policy)
+        return await serialize(async () => {
+          await expire(owner)
+          return jsonResponse(await journal.preview(owner, policy), 200)
+        })
+      }
+      if (route === "configure" && method === "POST") {
+        const preview = await payload(request, PolicyPreview)
+        return await serialize(async () => {
+          await expire(owner)
+          const current = await journal.preview(owner, preview.policy)
+          if (current.token !== preview.token || current.revision !== preview.revision ||
+            current.audioDue !== preview.audioDue || current.aiDue !== preview.aiDue) return denied(409)
+          archive.block(owner, "retention")
+          pending.add(owner)
+          const state = await journal.configure(owner, current)
+          await (await audio()).sweep(async (userId, id) => {
+            if (userId !== owner) return true
+            const row = await journal.get(owner, id)
+            return !!row?.recording && !row.life?.audioExpired && !row.wiped
+          })
+          await preserve(owner)
+          notify(owner)
+          return jsonResponse(state, 200)
+        })
+      }
+      if (route === "backup" && (method === "GET" || method === "POST")) {
+        const mode = method === "GET" ? "status" : (await payload(request,
+          Schema.Struct({ mode: Schema.Literals(["create", "verify"]) }))).mode
+        return await serialize(async () => {
+          await expire(owner)
+          const result = mode === "create" ? await checkpoint(owner)
+            : mode === "verify" ? await archive.verify(owner) : archive.status(owner)
+          return jsonResponse(result, 200)
+        })
       }
       if (route === "operations" && method === "POST") {
         const op = operation(await body(request, 512 * 1024))
         return await serialize(async () => {
+          await expire(owner)
+          archive.block(owner, op.action?.kind ?? (op.value.wiped ? "wipe" : "entry"))
+          pending.add(owner)
           const receipt = await journal.apply(owner, op)
           // A lost-response retry can name an older version. The immutable
           // receipt settles that intent, but only the latest state may be installed.
@@ -133,19 +214,23 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
           notify(owner)
           // Commit the fence first. A crash or failed unlink leaves playback
           // forbidden. The periodic sweep and identical retry finish cleanup.
-          if (result.wiped) await (await audio()).drop(owner, op.id)
+          if (result.wiped || result.life?.audioExpired || result.life?.purged) await (await audio()).drop(owner, op.id)
+          await preserve(owner)
           return jsonResponse(result, 200)
         })
       }
       const id = url.searchParams.get("id") ?? ""
       if (!isId(id)) return denied(400)
       if (route === "history" && method === "GET") {
-        return jsonResponse(await serialize(() => journal.history(owner, id)), 200)
+        return jsonResponse(await serialize(async () => {
+          await expire(owner)
+          return journal.history(owner, id)
+        }), 200)
       }
       const data = route === "part" && method === "PUT" ? await body(request, PART_BYTES) : null
       return await serialize(async () => {
         const row = await journal.get(owner, id)
-        if (!row?.recording || row.wiped) return denied(410)
+        if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged) return denied(410)
         const db = await audio()
         if (route === "audio" && (method === "GET" || method === "POST")) {
           const digest = method === "POST" ? request.headers.get("X-Somna-Digest") : undefined
@@ -158,7 +243,10 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
         if (route === "complete" && method === "POST") {
           await db.complete(owner, id, transfer)
           const ready = row.ready ? row : await journal.publish(owner, id)
-          if (!row.ready) notify(owner)
+          if (!row.ready) {
+            await preserve(owner)
+            notify(owner)
+          }
           return jsonResponse(ready, 200)
         }
         if (route !== "part") return denied(404)
