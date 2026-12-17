@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Pencil } from "lucide"
+import { ArrowLeft, Check, Pencil, Trash2 } from "lucide"
 import { Effect, Layer, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Head, Router, UiSchema } from "effect/ui"
@@ -23,6 +23,9 @@ import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { Versions } from "../sync/Views.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
+import { actOnTrash, trashAction } from "../privacy/Shared.ts"
+
+const Navigation = Router.navigable(AppRoute)
 
 const Mode = UiSchema.TaggedEnum({ Reading: {}, Editing: {} })
 
@@ -53,7 +56,12 @@ export const DreamPageMessage = UiSchema.TaggedEnum({
   AttemptedLeave: { attempt: Router.Attempt },
   ConfirmedDiscard: {},
   CancelledDiscard: {},
-  ClickedRetryLoad: {}
+  ClickedRetryLoad: {},
+  ClickedTrash: {},
+  ConfirmedTrash: {},
+  CancelledTrash: {},
+  Trashed: {},
+  TrashFailed: {}
 })
 
 class SaveEdit extends Command.Service<SaveEdit>()("somna/dream/Save", {
@@ -111,6 +119,23 @@ class CheckEdit extends Command.Service<CheckEdit>()("somna/dream/Check", {
   }))
 }
 
+/** Moves a saved dream to Recently Deleted. The journal refetches once it has gone. */
+class TrashDream extends Command.Service<TrashDream>()("somna/dream/Trash", {
+  args: { ownerId: Schema.String, id: Schema.String },
+  success: DreamPageMessage,
+  invalidates: () => [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    return ({ ownerId, id }) =>
+      actOnTrash(ownerId, id, trashAction()).pipe(
+        Effect.match({
+          onSuccess: () => DreamPageMessage.Trashed(),
+          onFailure: () => DreamPageMessage.TrashFailed()
+        })
+      )
+  }))
+}
+
 const DreamPageModel = Schema.Struct({
   mode: Mode,
   title: Schema.String,
@@ -121,7 +146,10 @@ const DreamPageModel = Schema.Struct({
   discardOpen: Schema.Boolean,
   leaving: Schema.NullOr(Router.Attempt),
   attempt: Schema.Number,
-  justSaved: Schema.Boolean
+  justSaved: Schema.Boolean,
+  trashOpen: Schema.Boolean,
+  trashing: Schema.Boolean,
+  trashFailed: Schema.Boolean
 })
 type DreamPageModel = typeof DreamPageModel.Type
 
@@ -149,7 +177,10 @@ const blank: DreamPageModel = {
   discardOpen: false,
   leaving: null,
   attempt: 0,
-  justSaved: false
+  justSaved: false,
+  trashOpen: false,
+  trashing: false,
+  trashFailed: false
 }
 
 /** Back to reading the committed dream, with nothing of the draft left. */
@@ -238,7 +269,18 @@ export const DreamPage = Html.component({
     ConfirmedDiscard: ($) => $.model.leaving === null ? readingModel($.model) :
       $.set(readingModel($.model)).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop)),
     CancelledDiscard: ($) => $.evolve({ discardOpen: false, leaving: null }),
-    ClickedRetryLoad: ($) => $.evolve({ attempt: (attempt) => attempt + 1 })
+    ClickedRetryLoad: ($) => $.evolve({ attempt: (attempt) => attempt + 1 }),
+    ClickedTrash: ($) => ($.model.mode._tag === "Reading" && !$.model.trashing ? $.evolve({ trashOpen: true }) : $.model),
+    ConfirmedTrash: ($) =>
+      $.model.trashing
+        ? $.model
+        : $.evolve({ trashOpen: false, trashing: true, trashFailed: false }).run(
+            TrashDream.make({ ownerId: $.props.ownerId, id: $.props.id })
+          ),
+    // Gone from the journal: back to the Logbook.
+    Trashed: ($) => $.set({ ...readingModel($.model), trashFailed: false }).run(Navigation.Logbook.push().pipe(Command.asNoop)),
+    TrashFailed: ($) => $.evolve({ trashing: false, trashFailed: true }),
+    CancelledTrash: ($) => $.evolve({ trashOpen: false })
   },
   subscriptions: ({ model, queries }) => [
     model.mode._tag === "Editing" && !inFlight(model.save) && dirty(model, current(queries.dream)) &&
@@ -276,7 +318,7 @@ export const DreamPage = Html.component({
       )
     )
 }).pipe(
-  Component.provide(Layer.mergeAll(SaveEdit.layer, CheckEdit.layer).pipe(Layer.provide(Journal.layer)))
+  Component.provide(Layer.mergeAll(SaveEdit.layer, CheckEdit.layer, TrashDream.layer).pipe(Layer.provide(Journal.layer)))
 )
 
 const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string) => {
@@ -309,9 +351,32 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
     model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),
     h.div.class("reading-actions").children(
       Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() })
-        .children(Icon(h, Pencil), dream.voice ? "Edit notes and tags" : "Edit")
+        .children(Icon(h, Pencil), dream.voice ? "Edit notes and tags" : "Edit"),
+      Button(h, {
+        variant: "quiet",
+        disabled: model.trashing,
+        onPress: DreamPageMessage.ClickedTrash()
+      }).children(Icon(h, Trash2), model.trashing ? "Moving…" : "Move to Recently Deleted")
     ),
-    Versions(h, { key: dream.id, props: { ownerId, id: dream.id } })
+    model.trashFailed && Notice(h, {
+      tone: "error",
+      alert: true,
+      children: ["Couldn't move this dream. Check the Logbook and try again."]
+    }),
+    Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
+    Sheet(h, {
+      open: model.trashOpen,
+      title: "Move to Recently Deleted?",
+      description: "It leaves your Logbook now and stays in Recently Deleted for 30 days, where you can restore it or delete it permanently.",
+      onRequestClose: () => DreamPageMessage.CancelledTrash(),
+      children: [
+        dream.voice && !dream.voice.localOnly && h.p.class("settings-help").children("The deadline for any approved suggestions stays the same."),
+        h.div.class("composer-actions").children(
+          Button(h, { variant: "tonal", class: "mn-wide", onPress: DreamPageMessage.CancelledTrash() }).children("Keep this dream"),
+          Button(h, { variant: "danger", class: "mn-wide", onPress: DreamPageMessage.ConfirmedTrash() }).children("Move to Recently Deleted")
+        )
+      ]
+    })
   )
 }
 

@@ -11,6 +11,8 @@ import { Access, AccessMessage, SessionState } from "../account/Access.ts"
 import { Account } from "../account/Auth.ts"
 import { OfflineStatus } from "../install/OfflineStatus.ts"
 import { SyncPanel } from "../sync/Views.ts"
+import { Retention } from "../privacy/Retention.ts"
+import { Trash } from "../privacy/Trash.ts"
 import { PreferencesMessage, PreferencesProvider, type ThemeOverride } from "../settings/Preferences.ts"
 
 const SettingsMessage = UiSchema.TaggedEnum({
@@ -150,6 +152,8 @@ export const SettingsPage = Html.component({
         ),
         SyncPanel(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
         OfflineStatus(h, {}),
+        Retention(h, { key: "retention", props: { ownerId: h.props.ownerId } }),
+        Trash(h, { key: "trash", props: { ownerId: h.props.ownerId } }),
         h.section.class("settings-group").children(
           h.h2.class("settings-title").children("Account"),
           h.props.account === null

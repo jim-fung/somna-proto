@@ -1,0 +1,98 @@
+/*
+ * Somna · privacy: retention, backups and Recently Deleted. Classes are
+ * prefixed pv-. Colours come from the palette tokens in styles.css; buttons,
+ * choices and sheets are the Moonlight classes. Wired from index.html.
+ */
+
+.pv-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.pv-heading {
+  margin-top: var(--space-2);
+  font-family: var(--font-read); font-weight: 600;
+  font-size: 1.1rem; color: var(--ink);
+}
+.pv-body .mn-choice:has(> :nth-child(3):last-child) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pv-body .mn-choice:has(> :nth-child(3):last-child) .mn-choice-item {
+  justify-content: center;
+  padding-inline: .25rem;
+  gap: .3rem;
+}
+
+.pv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* --- What a policy changes, before it is applied --------------------------- */
+
+.pv-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.pv-preview-title {
+  font-size: var(--text-md); font-weight: 600; color: var(--ink);
+}
+.pv-rule {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.pv-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm); line-height: 1.5; color: var(--ink-2);
+}
+.pv-row-value {
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Recently Deleted ------------------------------------------------------ */
+
+.pv-list {
+  list-style: none;
+  margin: 0; padding: 0;
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+}
+.pv-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.pv-meta {
+  font-size: var(--text-xs); line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.pv-text {
+  font-family: var(--font-read); font-size: var(--text-base); line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.pv-tags {
+  display: flex; flex-wrap: wrap; gap: .4rem;
+}
+
+@media (prefers-contrast: more) {
+  .pv-preview, .pv-rule, .pv-item { border-width: 2px; }
+}
