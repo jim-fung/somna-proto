@@ -1,0 +1,88 @@
+import { Schema } from "effect"
+import { voice } from "../../../../packages/database/browser/voice.ts"
+import {
+  ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, SyncRecord, type SyncOperation
+} from "../../../../packages/domain/src/sync.ts"
+import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
+
+export class SyncFailure extends Error {
+  constructor(readonly status: number) { super("Sync request failed") }
+}
+
+export function checkBinding(ownerId: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (localStorage.getItem(lockKey) !== null || parseBinding(localStorage.getItem(bindingKey)) !== ownerId) {
+    throw new SyncFailure(401)
+  }
+}
+
+async function digest(data: Uint8Array<ArrayBuffer>) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", data))
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+const Received = Schema.Struct({ received: Schema.Int })
+const key = (id: string) => "id=" + encodeURIComponent(id)
+
+/** One bound owner, with no background credential or upload outside this scope. */
+export function transport(ownerId: string, signal: AbortSignal) {
+  const guard = () => checkBinding(ownerId, signal)
+  async function send(path: string, init?: RequestInit) {
+    guard()
+    const headers = new Headers(init?.headers)
+    headers.set("X-Somna-Owner", ownerId)
+    const result = await fetch("/api/sync/" + path, {
+      ...init, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      redirect: "error", mode: "same-origin", credentials: "same-origin", cache: "no-store"
+    })
+    guard()
+    if (!result.ok) throw new SyncFailure(result.status)
+    return result
+  }
+  async function read<S extends Schema.ConstraintDecoder<unknown>>(schema: S, path: string, init?: RequestInit): Promise<S["Type"]> {
+    const json: unknown = await (await send(path, init)).json()
+    guard()
+    return Schema.decodeUnknownSync(schema)(json)
+  }
+  async function upload(id: string) {
+    const item = await voice.get(ownerId, id)
+    if (!item || item.state !== "kept" || !item.bytes || item.bytes > MAX_VOICE_BYTES) throw new SyncFailure(409)
+    const blob = await voice.audio(ownerId, id)
+    if (blob.size !== item.bytes) throw new SyncFailure(409)
+    const sha256 = await digest(new Uint8Array(await blob.arrayBuffer()))
+    const manifest = await read(Manifest, "audio?" + key(id), { method: "POST", headers: { "X-Somna-Digest": sha256 } })
+    if (manifest.bytes !== blob.size || manifest.sha256 !== sha256) throw new SyncFailure(409)
+    const parts = key(id) + "&transfer=" + manifest.transfer
+    for (const seq of manifest.missing) {
+      guard()
+      if (seq * PART_BYTES >= blob.size) throw new SyncFailure(409)
+      const part = blob.slice(seq * PART_BYTES, (seq + 1) * PART_BYTES)
+      const ack = await read(Received, "part?" + parts + "&seq=" + seq, { method: "PUT", body: part })
+      if (ack.received !== seq) throw new SyncFailure(409)
+    }
+    const result = await read(SyncRecord, "complete?" + parts, { method: "POST" })
+    if (!result.ready || result.id !== id || result.wiped) throw new SyncFailure(409)
+  }
+  async function download(id: string, bytes: number) {
+    const manifest = await read(Manifest, "audio?" + key(id))
+    if (manifest.missing.length || manifest.bytes !== bytes || bytes <= 0 || bytes > MAX_VOICE_BYTES) throw new SyncFailure(409)
+    const data = new Uint8Array(bytes)
+    const url = "part?" + key(id) + "&transfer=" + manifest.transfer
+    for (let seq = 0; seq * PART_BYTES < bytes; seq++) {
+      const part = await (await send(url + "&seq=" + seq)).arrayBuffer()
+      if (part.byteLength !== Math.min(PART_BYTES, bytes - seq * PART_BYTES)) throw new SyncFailure(409)
+      data.set(new Uint8Array(part), seq * PART_BYTES)
+    }
+    if (await digest(data) !== manifest.sha256) throw new SyncFailure(409)
+    guard()
+    return data
+  }
+  return {
+    upload, download, guard,
+    changes: (cursor: number) => read(ChangePage, "changes?after=" + cursor),
+    history: (id: string) => read(Schema.Array(SyncRecord), "history?" + key(id)),
+    apply: (op: SyncOperation) => read(SyncRecord, "operations", {
+      method: "POST", body: JSON.stringify(op), headers: { "Content-Type": "application/json" }
+    })
+  }
+}
