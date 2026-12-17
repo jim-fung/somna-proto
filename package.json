@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "voice:model": "bun scripts/voice-model.ts",
     "build": "bun scripts/build.ts",
     "dev": "bun run build && bun apps/api/src/main.ts",
     "start": "bun apps/api/src/main.ts",
