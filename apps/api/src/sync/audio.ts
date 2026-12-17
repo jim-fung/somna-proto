@@ -128,5 +128,11 @@ export async function openAudio(path: string, master: Uint8Array) {
       if ((!complete && started + ttl <= Date.now()) || !(await visit(owner, id, !!complete))) await drop(owner, id)
     }
   }
-  return { manifest, put, complete, download, drop, sweep, close: () => db.close() }
+  async function forgetOwner(owner: string) {
+    await db.transactionAsync(async (tx: Transaction) => {
+      await tx.run("DELETE FROM pieces WHERE transfer IN (SELECT transfer FROM transfers WHERE owner=?)", [owner])
+      await tx.run("DELETE FROM transfers WHERE owner=?", [owner])
+    }).immediate()
+  }
+  return { manifest, put, complete, download, drop, sweep, forgetOwner, close: () => db.close() }
 }

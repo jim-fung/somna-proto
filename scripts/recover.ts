@@ -18,7 +18,7 @@ async function run() {
   const keys = syncKeys(root)
   const archive = backups(root, keys.recovery)
   const inventory = evidence(root, keys.recovery)
-  const accounts = archive.accounts()
+  const accounts = archive.accounts().filter(account => !archive.read(account).closed)
   const totals = { accounts: accounts.length, dreams: 0, recordings: 0 }
   if (mode === "verify") {
     for (const account of accounts) {

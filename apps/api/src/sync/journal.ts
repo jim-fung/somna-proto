@@ -48,6 +48,7 @@ import {
 export interface Journal {
   readonly snapshots: SnapshotStore
   owners(): Promise<readonly string[]>
+  forgetOwner(owner: string): Promise<void>
   /** Current records changed after `after`, oldest change first, with the account's policy. */
   changes(owner: string, after: number): Promise<ChangePage>
   /** Applies one operation. A repeated operation id returns its first answer. */
@@ -626,6 +627,13 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   const owners = async () => (await db.all("select owner from journal_head union select owner from journal_policy"))
     .map(row => checkOwner(row.owner))
 
+  const forgetOwner = (owner: string) => transaction(async txn => {
+    const account = checkOwner(owner)
+    for (const table of ["journal_receipt", "journal_version", "journal_head", "journal_change", "journal_policy"]) {
+      await txn.run("delete from " + table + " where owner = ?", account)
+    }
+  })
+
   const sweep = async (owner?: string): Promise<ReadonlyArray<JournalChange>> => {
     const accounts = owner === undefined ? await owners() : [checkOwner(owner)]
     const changed: Array<JournalChange> = []
@@ -660,6 +668,6 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   }
 
   return {
-    snapshots: snapshotStore(db), owners, changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
+    snapshots: snapshotStore(db), owners, forgetOwner, changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
   }
 }

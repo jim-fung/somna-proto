@@ -8,7 +8,7 @@ export function evidence(directory: string, key: Uint8Array) {
   const ledger = recoveryLedger(directory, key)
   return JSON.stringify(ledger.accounts().map(account => {
     const boundary = ledger.read(account)
-    if (!boundary.current) throw boundaryFailure()
+    if (!boundary.current && !boundary.closed) throw boundaryFailure()
     return [account, boundary.digest]
   }))
 }

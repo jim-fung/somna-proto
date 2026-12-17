@@ -13,8 +13,8 @@ export type Generation = {
   dreams: number
   recordings: number
 }
-export type Boundary = { seq: number; digest: string; current: Generation | null }
-export type Reason = "entry" | "trash" | "restore" | "purge" | "wipe" | "retention" | "expiry" | "checkpoint"
+export type Boundary = { seq: number; digest: string; current: Generation | null; closed?: boolean }
+export type Reason = "entry" | "trash" | "restore" | "purge" | "wipe" | "retention" | "expiry" | "checkpoint" | "closing" | "closed"
 
 const ensure = (path: string) => mkdirSync(path, { mode: 0o700, recursive: true })
 export const boundaryFailure = () => new Error("Recovery evidence missing or inconsistent. Keep the restore isolated.")
@@ -70,11 +70,11 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
 
   function publish(account: string, reason: Reason, current: Generation | null, expected: Boundary) {
     const old = read(account)
-    if (old.digest !== expected.digest) throw boundaryFailure()
+    if (old.closed || old.digest !== expected.digest) throw boundaryFailure()
     ensure(authority)
     const seq = old.seq + 1
     const line = JSON.stringify({ account, seq, last: old.digest, reason, id: current?.id ?? null, at: Date.now() })
-    const next = { seq, digest: digest(line), current }
+    const next = { seq, digest: digest(line), current, closed: reason === "closed" }
     const temp = head(account) + "." + randomUUID()
     durableWrite(temp, seal(key, account, Buffer.from(JSON.stringify(next))))
     const fd = openSync(log(account), "a", 0o600)
@@ -95,10 +95,21 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
     publish(account, reason, null, read(account))
   }
 
+  // Keep the terminal high-water mark outside restorable data. Its presence
+  // both denies stale restores and lets other accounts recover normally.
+  function retire(owner: string) {
+    const account = tag(owner)
+    if (!read(account).closed) block(owner, "closed")
+    ensure(archives)
+    if (!/^[\da-f]{64}$/.test(account)) throw boundaryFailure()
+    rmSync(folder(account), { recursive: true, force: true })
+  }
+
   function start(owner: string) {
     const account = tag(owner)
     if (!read(account).seq) block(owner, "checkpoint")
     const expected = read(account)
+    if (expected.closed) throw boundaryFailure()
     const id = randomUUID()
     const secret = randomBytes(32)
     const path = location(account, id)
@@ -137,5 +148,5 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
     return [...tags].sort()
   }
 
-  return { tag, read, block, start, generation, accounts }
+  return { tag, read, block, retire, start, generation, accounts }
 }
