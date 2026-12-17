@@ -11,7 +11,7 @@ import { AudioStatus } from "../sync/Views.ts"
 import { Message as M, finalContent, type ReviewModel } from "./Review.ts"
 
 type H = Html.H<M>
-const fullDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" })
+const fullDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "long" })
 const expires = (value: number) => fullDate.format(value)
 
 const back = (h: H) => h.a.class("back-link").attr("href", AppRoute.ReviewQueue.href())
@@ -75,9 +75,12 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
             approval && h.div.class("vr-derived").children(
               approval.transcript && h.p.class("vr-words").children(approval.transcript),
               approval.tone && h.p.children("Vocal tone · ", approval.tone),
-              h.p.class("vr-note").children("These suggestions expire on this device around ",
-                expires(model.previewAt + approval.days * DAY), " local time."),
-              !text && !tags.length && h.p.class("vr-note").children("No words or tags will remain when the suggestions expire.")
+              h.p.class("vr-note").children(model.scope === "cloud"
+                ? "The server copy expires around " : "Suggestions expire on the server and your devices around ",
+                expires(model.previewAt + approval.days * DAY), "."),
+              !text && !tags.length && h.p.class("vr-note").children(model.scope === "cloud"
+                ? "A new device will have only the date after expiry. Existing devices can keep their copies."
+                : "Only the date will remain after expiry. Add your own note or tag to keep more.")
             ),
             item.tone && !item.toneApproved && h.p.class("vr-note").children("Unconfirmed voice tone will be left out.")
           ),
@@ -234,7 +237,12 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             ChoiceGroup(h, { key: "days", label: "Keep approved suggestions for", value: String(model.days),
               items: [7, 30, 90].map((days) => ({ value: String(days), label: days + " days" })),
               onPicked: (days) => M.UpdatedDays({ days: days === "7" ? 7 : days === "90" ? 90 : 30 }) }),
-            h.p.class("vr-note").children("Applies to this device after confirmation. Your notes and tags stay.")
+            ChoiceGroup(h, { key: "expiry", label: "Where suggestions expire", value: model.scope,
+              items: [{ value: "cloud", label: "Cloud only" }, { value: "all", label: "Everywhere" }],
+              onPicked: (value) => M.UpdatedScope({ scope: value === "all" ? "all" : "cloud" }) }),
+            h.p.class("vr-note").children(model.scope === "cloud"
+              ? "Existing device copies stay private after cloud expiry. Your notes and tags stay."
+              : "Each device removes suggestions at expiry or next use. Your notes and tags stay.")
           ),
           item.analysisUntil !== undefined && (item.transcript || item.tone) &&
             h.p.class("vr-note").children("Unapproved suggestions expire by ", expires(item.analysisUntil), " local time."),

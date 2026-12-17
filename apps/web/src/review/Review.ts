@@ -6,6 +6,8 @@ import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
 import { liveSummary } from "../capture/LiveHistory.ts"
 import { localChange } from "../sync/Runtime.ts"
+import { replica } from "../../../../packages/database/browser/replica.ts"
+import { Scope } from "../../../../packages/domain/src/retention.ts"
 
 const Action = Schema.Literals(["keep", "later", "confirm", "discard"])
 const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
@@ -36,6 +38,7 @@ export const ReviewModel = Schema.Struct({
   editingTone: Schema.Boolean,
   permanent: Schema.Boolean,
   days: Days,
+  scope: Scope,
   previewAt: Schema.Number,
   uncertain: Schema.Boolean,
   cleanup: Schema.NullOr(Schema.Literals(["confirm", "discard"]))
@@ -43,7 +46,8 @@ export const ReviewModel = Schema.Struct({
 export type ReviewModel = typeof ReviewModel.Type
 
 export const Message = UiSchema.TaggedEnum({
-  Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean, liveSummary: Schema.String },
+  Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean, liveSummary: Schema.String,
+    days: Days, scope: Scope },
   Failed: { reason: Schema.String, uncertain: Schema.Boolean },
   CleanupPending: { action: Schema.Literals(["confirm", "discard"]) },
   Reload: {},
@@ -61,6 +65,7 @@ export const Message = UiSchema.TaggedEnum({
   ApprovedTone: {},
   TogglePermanent: {},
   UpdatedDays: { days: Days },
+  UpdatedScope: { scope: Scope },
   UpdatedLanguage: { language: VoiceLanguage },
   Ask: { purpose: Purpose },
   Allow: { purpose: Purpose, persist: Schema.Boolean },
@@ -84,7 +89,7 @@ export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, online: false, language: "auto",
   permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
-  liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, previewAt: 0, uncertain: false, cleanup: null
+  liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", previewAt: 0, uncertain: false, cleanup: null
 }
 
 export const finalContent = (model: ReviewModel, item: VoiceItem) => {
@@ -93,7 +98,7 @@ export const finalContent = (model: ReviewModel, item: VoiceItem) => {
   const transcript = personal ? "" : item.transcript.trim()
   const tone = item.toneApproved ? item.tone.trim() : ""
   const tags = normalizeTags(item.tags)
-  const approval: VoiceApproval | undefined = transcript || tone ? { transcript, tone, days: model.days } : undefined
+  const approval: VoiceApproval | undefined = transcript || tone ? { transcript, tone, days: model.days, scope: model.scope } : undefined
   const valid = !!(text || tags.length || approval) && text.length <= DREAM_LIMITS.textMaxLength &&
     tags.length <= DREAM_LIMITS.maxTags && tags.every((t) => t.length <= DREAM_LIMITS.tagMaxLength)
   return { text, tags, approval, valid }
@@ -120,8 +125,9 @@ export class Load extends Command.Service<Load>()("somna/review/Load", {
   args: { ownerId: Schema.String, id: Schema.String }, success: Message
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
-    Effect.tryPromise(() => voice.get(ownerId, id)).pipe(Effect.match({
-      onSuccess: (item) => Message.Loaded({
+    Effect.tryPromise(() => Promise.all([voice.get(ownerId, id), replica.settings(ownerId)])).pipe(Effect.match({
+      onSuccess: ([item, { policy }]) => Message.Loaded({
+        days: policy.aiDays, scope: policy.aiScope,
         item, permissions: permissions(ownerId), online: navigator.onLine,
         liveSummary: item ? liveSummary(ownerId, item.id, item.durationMs) : ""
       }),

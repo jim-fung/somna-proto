@@ -28,7 +28,8 @@ export const ReviewPage = Html.component({
 }).make({
   init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
-    Loaded: ($, { item, permissions, online, liveSummary }) => ({ ...initial, item, permissions, online, liveSummary, loading: false }),
+    Loaded: ($, { item, permissions, online, liveSummary, days, scope }) =>
+      ({ ...initial, item, permissions, online, liveSummary, days, scope, loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
     Remote: ($, { item }) => {
@@ -76,6 +77,7 @@ export const ReviewPage = Html.component({
     ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
     TogglePermanent: ($) => $.evolve({ permanent: $.model.edited && !$.model.permanent }),
     UpdatedDays: ($, { days }) => $.evolve({ days }),
+    UpdatedScope: ($, { scope }) => $.evolve({ scope }),
     UpdatedLanguage: ($, { language }) => $.evolve({ language }),
     Ask: ($, { purpose }) => {
       const item = $.model.item

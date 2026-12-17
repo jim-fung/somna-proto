@@ -102,6 +102,11 @@ class Coordinator {
     this.wake()
   }
 
+  invalidate(id: string) {
+    this.refresh([id])
+    this.touch(id)
+  }
+
   private connect() {
     if (this.socket || this.scope.signal.aborted || document.hidden) return
     const url = new URL("/api/sync/events", location.origin)
@@ -150,9 +155,10 @@ class Coordinator {
           continue
         }
         if (page.cursor < cursor || page.more && page.cursor === cursor) throw new SyncFailure(409)
-        if (page.records.length || page.cursor !== cursor || replacement) {
+        const policyChanged = page.settings && page.settings.revision !== (await replica.settings(this.owner)).revision
+        if (page.records.length || page.cursor !== cursor || replacement || policyChanged) {
           await replica.receive(this.owner, page)
-          this.refresh(page.records.map((record) => record.id))
+          this.refresh([...page.records.map((record) => record.id), ...(policyChanged ? ["policy"] : [])])
         }
         if (replacement && page.epoch) wire.acknowledgeBaseline(page.epoch)
         cursor = page.cursor
@@ -171,7 +177,7 @@ class Coordinator {
       this.connect()
       const latest = await this.snapshot()
       // Wipes go first. If one item fails, unrelated changes still make progress.
-      const writes = [...latest.pending].sort((a, b) => Number(b.value.wiped) - Number(a.value.wiped))
+      const writes = [...latest.pending].sort((a, b) => Number(!!b.action || b.value.wiped) - Number(!!a.action || a.value.wiped))
       for (const op of writes) {
         try {
           const result = await wire.apply(op)
@@ -261,6 +267,7 @@ export function activate(owner: string) {
 const forOwner = (owner: string) => current?.owner === owner ? current : undefined
 export function retry(owner: string) { forOwner(owner)?.wake() }
 export function localChange(owner: string, id: string) { forOwner(owner)?.touch(id) }
+export function changedLocally(owner: string, id: string) { forOwner(owner)?.invalidate(id) }
 export function setPolicy(owner: string, policy: DownloadPolicy) { forOwner(owner)?.policy(policy) }
 export function download(owner: string, id: string) { forOwner(owner)?.request(id) }
 export function evict(owner: string, id: string) {
