@@ -41,7 +41,7 @@ Alternatively, keep Bun on loopback behind a local HTTPS reverse proxy. Set `SOM
 - **Look in Logbook.** New entries appear while both profiles are open. A recording’s notes and tags can arrive before playback. The other profile shows **Audio pending** until the server verifies the transfer. Reopening Somna, returning to the foreground or reconnecting checks for missed changes before submitting local edits.
 - **Choose downloads on each device.** In **Settings → Sync**, Manual downloads on request. Last 7 days uses capture time. Everything downloads all eligible recordings. Changing the setting keeps existing copies. **Remove this copy** prevents automatic re-download until you request it again. The original recording device keeps its audio.
 - **Resolve concurrent edits.** Independent changes to text and tags can merge. If both devices changed the same words, open **Settings → Sync** to compare versions, choose one or combine them. **Version history** on a saved dream reads server revisions while connected.
-- **Check before clearing storage.** An expired session leaves local data accessible and pauses sync until you sign in again. Clearing site data can destroy drafts and queued changes. This preview has no backup.
+- **Check before clearing storage.** An expired session leaves local data accessible. Choose **Sign in** in Logbook or Settings to resume sync with the same account. Clearing site data can destroy drafts and queued changes. This preview has no backup.
 
 ## Try the journal
 

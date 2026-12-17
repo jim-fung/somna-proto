@@ -37,7 +37,8 @@ export const SyncBadge = Html.component({
     return h.p.class("status-row", "sy-badge", phase.tone !== "ok" && "is-offline").attr("role", "status").children(
       h.span.class("dot"),
       h.span.class("sy-badge-text").children(phase.text),
-      status !== null && (status.phase === "failed" || status.phase === "auth") &&
+      status?.phase === "auth" && h.a.class("sy-badge-link").attr("href", AppRoute.SignIn.href()).children("Sign in"),
+      status?.phase === "failed" &&
         Button(h, { variant: "quiet", size: "sm", onPress: SyncBadgeMessage.ClickedRetry() }).children("Retry"),
       conflicts > 0 &&
         h.a.class("sy-badge-link").attr("href", AppRoute.Settings.href()).children(

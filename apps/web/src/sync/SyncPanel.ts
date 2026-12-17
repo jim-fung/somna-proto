@@ -10,6 +10,7 @@ import {
   type SyncValue
 } from "../../../../packages/domain/src/sync.ts"
 import { DREAM_LIMITS, normalizeTags } from "../../../../packages/domain/src/dream.ts"
+import { AppRoute } from "../routes.ts"
 import {
   countConflicts,
   DownloadMedia,
@@ -172,7 +173,8 @@ export const SyncPanel = Html.component({
       h.h2.class("settings-title").children("Sync"),
       h.p.class("status-row", phase.tone !== "ok" && "is-offline").children(h.span.class("dot"), phase.text),
       status !== null && h.p.class("settings-help").children(describeDetail(status)),
-      status !== null && status.phase !== "current" && h.div.class("settings-row").children(
+      status?.phase === "auth" && h.a.class("mn-btn mn-btn-tonal mn-btn-md").attr("href", AppRoute.SignIn.href()).children("Sign in"),
+      status !== null && status.phase !== "current" && status.phase !== "auth" && h.div.class("settings-row").children(
         Button(h, {
           variant: "tonal",
           size: "sm",

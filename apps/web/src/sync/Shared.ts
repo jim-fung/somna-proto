@@ -97,7 +97,9 @@ export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonl
           : "Offline · Changes will sync when connected."
       }
     case "auth":
-      return { tone: "bad", text: "Sign in again to sync this phone." }
+      return { tone: "bad", text: state.pending
+        ? `Session ended · ${countChanges(state.pending)} waiting to sync`
+        : "Session ended · Sync paused" }
     case "failed":
       return {
         tone: "bad",

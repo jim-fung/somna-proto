@@ -81,7 +81,7 @@ const AccountGate = Html.component({
         Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
         Settings: () => SettingsPage(h, { key: path, props: journalProps }),
-        SignIn: () => LogbookPage(h, { key: path, props: journalProps }),
+        SignIn: () => null,
         Help: () => null,
         NotFound: () => null
       })
@@ -217,8 +217,8 @@ export const App = Html.component({
                 h.span.class("clock").attr("aria-label", "Time now").children(clock)
               ),
               h.main.class("main").id("main").children(
-                open === null
-                  ? AuthPage(h, { key: "auth", props: { theme } })
+                open === null || route._tag === "SignIn"
+                  ? AuthPage(h, { key: "auth", props: { theme, resume: open !== null, redirect: route._tag === "SignIn" } })
                   : AccountGate(h, {
                       key: `account:${access.generation}:${open.ownerId}`,
                       props: {

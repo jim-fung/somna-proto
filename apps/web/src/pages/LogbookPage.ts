@@ -69,7 +69,8 @@ export const LogbookPage = Html.component({
         )
       ),
       h.div.class("page-body").children(
-        status.offline && h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
+        status.offline && AsyncResult.isFailure(h.queries.ready) &&
+          h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
         SyncBadge(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
         Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
         AsyncResult.match(h.queries.dreams, {

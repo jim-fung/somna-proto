@@ -1,5 +1,5 @@
 import { Effect, Layer, Option, Redacted, Schema } from "effect"
-import { Command, Component, Head, UiSchema, Validation } from "effect/ui"
+import { Command, Component, Head, Router, UiSchema, Validation } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Landscape, Notice, Reflection, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import { Access, AccessMessage } from "../account/Access.ts"
@@ -95,7 +95,7 @@ type AuthPageModel = typeof AuthPageModel.Type
  */
 export const AuthPage = Html.component({
   name: "AuthPage",
-  props: Schema.Struct({ theme: Theme }),
+  props: Schema.Struct({ theme: Theme, resume: Schema.Boolean, redirect: Schema.Boolean }),
   model: AuthPageModel,
   message: AuthPageMessage,
   restore: false
@@ -117,8 +117,12 @@ export const AuthPage = Html.component({
       })
     },
     // Only a verified sign-in opens a journal: the access provider binds and scopes it.
-    SucceededSignIn: ($, { account }) =>
-      $.set(blank($.model.mode)).send(Access, AccessMessage.SignedIn({ account })),
+    SucceededSignIn: ($, { account }) => {
+      const signedIn = $.set(blank($.model.mode)).send(Access, AccessMessage.SignedIn({ account }))
+      return $.props.redirect
+        ? signedIn.run(Router.navigable(AppRoute).Logbook.replace().pipe(Command.asNoop))
+        : signedIn
+    },
     // The address stays; a refused password is cleared before the next try.
     RejectedSignIn: ($, { reason }) =>
       $.evolve({
@@ -138,15 +142,15 @@ export const AuthPage = Html.component({
       model.error === null && fields[name]._tag === "Invalid" ? (fields[name].errors[0] ?? null) : null
     return h.div.class("page page-auth").children(
       h.div.class("auth-card").children(
-        h.div.class("auth-hero").children(
+        !h.props.resume && h.div.class("auth-hero").children(
           Landscape(h, h.props.theme),
           Reflection(h, { class: "auth-mark" }),
           h.span.class("wordmark").children("Somna")
         ),
         h.div.class("auth-body").children(
-          h.h1.class("auth-title").children(signingIn ? "Welcome to Somna" : "Create your account"),
+          h.h1.class("auth-title").children(h.props.resume ? "Resume sync" : signingIn ? "Welcome to Somna" : "Create your account"),
           h.p.class("auth-sub").children(
-            signingIn
+            h.props.resume ? "Sign in with the same account to sync changes saved on this device." : signingIn
               ? "Sign in to open your journal on this phone."
               : "Create an account to start a journal on this phone."
           ),
@@ -191,7 +195,7 @@ export const AuthPage = Html.component({
                 focusableWhenDisabled: true
               }).children(model.submitting ? "One moment…" : signingIn ? "Sign in" : "Create account")
             ),
-          h.p.class("auth-switch").children(
+          h.props.resume ? h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Logbook.href()).children("Back to Logbook") : h.p.class("auth-switch").children(
             signingIn ? "New to Somna?" : "Already have an account?",
             Button(h, { variant: "quiet", size: "sm", disabled: model.submitting, onPress: AuthPageMessage.ClickedSwitchMode() }).children(
               signingIn ? "Create an account" : "Sign in"
