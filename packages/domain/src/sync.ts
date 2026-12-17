@@ -47,7 +47,8 @@ export const SyncStatus = Schema.Struct({
 export type SyncStatus = typeof SyncStatus.Type
 
 export const PART_BYTES = 256 * 1024
-export const MAX_VOICE_BYTES = 24 * 1024 * 1024
+// Transfer the entire locally supported recording, even when it exceeds the AI input limit.
+export const MAX_VOICE_BYTES = 96 * 1024 * 1024
 export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 export const Manifest = Schema.Struct({
   bytes: Count, sha256: Digest, transfer: Schema.String.check(Schema.isUUID(4)),
