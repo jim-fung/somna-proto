@@ -1,5 +1,7 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun"
 import { Effect, Exit, Schema } from "effect"
+import type { Kysely } from "kysely"
+import type { DatabaseSchema } from "../../../../packages/database/server/index.ts"
 import { join } from "node:path"
 import { type AccountsService } from "../accounts.ts"
 import type { ApiConfigService } from "../config.ts"
@@ -56,7 +58,7 @@ async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Req
 
 /** All metadata, including history, uses the account read from Better Auth.
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
-export function syncApi(config: ApiConfigService, accounts: AccountsService, journal: JournalPort,
+export function syncApi(config: ApiConfigService, accounts: AccountsService, db: Kysely<DatabaseSchema>, journal: JournalPort,
   keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean) {
   const archive = backups(config.dataDirectory, keys.recovery)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
@@ -93,6 +95,33 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
   let store: Awaited<ReturnType<typeof openAudio>> | undefined
   const audio = async () => store ??= await openAudio(join(storePath, "audio.db"), keys.audio)
   const pending = new Set<string>()
+  async function finishClosure(owner: string) {
+    pending.delete(owner)
+    archive.retire(owner)
+    await (await audio()).forgetOwner(owner)
+    await journal.forgetOwner(owner)
+    await db.updateTable("somna_closure").set({ complete: 1 }).where("owner", "=", owner).execute()
+  }
+  // Share the writer with sync, media publication, expiry and recovery.
+  // Revoke the archive before committing identity deletion. A committed
+  // closure remains queued across restarts until both stores are cleared.
+  function closeAccount(owner: string, commit: (beforeCommit: () => void) => Promise<void>) {
+    return serialize(async () => {
+      await commit(() => {
+        archive.block(owner, "closing")
+        pending.add(owner)
+      })
+      notify(owner)
+      try { await finishClosure(owner) }
+      catch { return false }
+      return true
+    })
+  }
+  async function revalidate() {
+    for (const socket of sockets) {
+      if (socket.readyState === 1 && await identity(socket.data.headers) !== socket.data.owner) socket.close(1008)
+    }
+  }
   async function checkpoint(owner: string) {
     pending.add(owner)
     const result = await archive.create(owner, journal, await audio())
@@ -120,6 +149,8 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
   }
   let checkExisting = true
   async function reconcile() {
+    const waiting = await db.selectFrom("somna_closure").select("owner").where("complete", "=", 0).execute()
+    for (const { owner } of waiting) await finishClosure(owner)
     await expire()
     await (await audio()).sweep(async (owner, id, complete) => {
       const row = await journal.get(owner, id)
@@ -162,28 +193,35 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
         return server.upgrade(request, { data: { owner, headers } }) ? undefined : denied(400)
       }
       if (request.headers.get("X-Somna-Owner") !== owner) return denied(403)
+      // Body upload and waiting for the writer may span a session revocation.
+      const authorized = <A>(work: () => Promise<A>) => serialize(async () => {
+        if (await identity(request.headers) !== owner) throw new TransferError(401)
+        const answer = await work()
+        if (await identity(request.headers) !== owner) throw new TransferError(401)
+        return answer
+      })
       const stale = (request.headers.get("X-Somna-Epoch") ?? "initial") !== epoch
       if (stale && method !== "GET") return denied(409)
       if (route === "changes" && method === "GET") {
         const after = integer(url.searchParams.get("after"))
-        return await serialize(async () => {
+        return await authorized(async () => {
           await expire(owner)
           return jsonResponse({ ...await journal.changes(owner, stale ? 0 : after), epoch }, 200)
         })
       }
       if (route === "privacy" && method === "GET") {
-        return jsonResponse(await serialize(() => journal.settings(owner)), 200)
+        return jsonResponse(await authorized(() => journal.settings(owner)), 200)
       }
       if (route === "preview" && method === "POST") {
         const policy = await payload(request, Policy)
-        return await serialize(async () => {
+        return await authorized(async () => {
           await expire(owner)
           return jsonResponse(await journal.preview(owner, policy), 200)
         })
       }
       if (route === "configure" && method === "POST") {
         const preview = await payload(request, PolicyPreview)
-        return await serialize(async () => {
+        return await authorized(async () => {
           await expire(owner)
           const current = await journal.preview(owner, preview.policy)
           if (current.token !== preview.token || current.revision !== preview.revision ||
@@ -204,7 +242,7 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       if (route === "backup" && (method === "GET" || method === "POST")) {
         const mode = method === "GET" ? "status" : (await payload(request,
           Schema.Struct({ mode: Schema.Literals(["create", "verify"]) }))).mode
-        return await serialize(async () => {
+        return await authorized(async () => {
           await expire(owner)
           const result = mode === "create" ? await checkpoint(owner)
             : mode === "verify" ? await archive.verify(owner) : archive.status(owner)
@@ -213,7 +251,7 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       }
       if (route === "operations" && method === "POST") {
         const op = operation(await body(request, 512 * 1024))
-        return await serialize(async () => {
+        return await authorized(async () => {
           await expire(owner)
           archive.block(owner, op.action?.kind ?? (op.value.wiped ? "wipe" : "entry"))
           pending.add(owner)
@@ -232,13 +270,13 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       const id = url.searchParams.get("id") ?? ""
       if (!isId(id)) return denied(400)
       if (route === "history" && method === "GET") {
-        return jsonResponse(await serialize(async () => {
+        return jsonResponse(await authorized(async () => {
           await expire(owner)
           return journal.history(owner, id)
         }), 200)
       }
       const data = route === "part" && method === "PUT" ? await body(request, PART_BYTES) : null
-      return await serialize(async () => {
+      return await authorized(async () => {
         const row = await journal.get(owner, id)
         if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged) return denied(410)
         const db = await audio()
@@ -276,7 +314,7 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
     }
   }
   return {
-    handle, websocket,
+    handle, websocket, closeAccount, revalidate,
     async close() {
       clearInterval(clock)
       for (const socket of sockets) socket.close(1001)
