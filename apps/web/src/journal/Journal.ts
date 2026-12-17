@@ -1,4 +1,5 @@
 import { Context, Effect, Layer, Schema } from "effect"
+import { localChange } from "../sync/Runtime.ts"
 import {
   isJournalErrorCode,
   journal
@@ -82,7 +83,9 @@ export class Journal extends Context.Service<Journal, {
     Journal.of({
       probe: () => attempt(journal.probe),
       list: (ownerId) => attempt(() => journal.list(ownerId)),
-      save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })),
+      save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })).pipe(
+        Effect.tap(() => Effect.sync(() => localChange(ownerId, input.id)))
+      ),
       lookup: (ownerId, operationId) => attempt(() => journal.lookup(ownerId, operationId))
     })
   )

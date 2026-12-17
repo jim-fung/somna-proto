@@ -5,6 +5,7 @@ import { VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/do
 import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
 import { liveSummary } from "../capture/LiveHistory.ts"
+import { localChange } from "../sync/Runtime.ts"
 
 const Action = Schema.Literals(["keep", "later", "confirm", "discard"])
 const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
@@ -142,17 +143,23 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
         switch (action) {
           case "discard":
             await voice.discard(ownerId, id, revision)
+            if (item.state === "kept") localChange(ownerId, id)
             return Message.Saved({ action, item: null, dreamId: null })
           case "confirm": {
             const operationId = "review-" + id + "-" + revision
             const dream = await voice.confirm(ownerId, id, revision, operationId, text, normalizeTags(tags), approval ?? undefined)
+            localChange(ownerId, id)
             return Message.Saved({ action, item: null, dreamId: dream.id })
           }
           case "later":
             await voice.update(ownerId, id, { notes, tags, transcript, tone, toneApproved }, revision)
+            localChange(ownerId, id)
             return Message.Saved({ action, item: null, dreamId: null })
-          case "keep":
-            return Message.Saved({ action, item: await voice.keep(ownerId, id, revision), dreamId: null })
+          case "keep": {
+            const kept = await voice.keep(ownerId, id, revision)
+            localChange(ownerId, id)
+            return Message.Saved({ action, item: kept, dreamId: null })
+          }
         }
       },
       catch: (error) => error

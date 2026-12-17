@@ -8,6 +8,7 @@ import { Icon } from "../../../packages/ui/src/index.ts"
 import { Access, SessionState, accessLayers } from "./account/Access.ts"
 import { Account } from "./account/Auth.ts"
 import { journalLayers } from "./journal/Queries.ts"
+import { RefreshJournal, SyncMessage, syncSession } from "./sync/Session.ts"
 import { AuthPage } from "./pages/AuthPage.ts"
 import { CapturePage } from "./pages/CapturePage.ts"
 import { RecordPage } from "./capture/RecordPage.ts"
@@ -56,10 +57,11 @@ const AccountGate = Html.component({
     sleep: Schema.Boolean
   }),
   model: Schema.Null,
-  message: Schema.Never
+  message: SyncMessage
 }).make({
   init: () => null,
-  update: ($) => $.model,
+  update: ($) => $.run(RefreshJournal.make()),
+  subscriptions: ({ props }) => [syncSession(props.ownerId, props.session._tag)],
   view: (h) => {
     const { ownerId, account, session, theme } = h.props
     const path = AppRoute.printPath(h.props.route)
@@ -85,7 +87,7 @@ const AccountGate = Html.component({
       })
     )
   }
-}).pipe(Component.provide([Query.layer(), journalLayers]))
+}).pipe(Component.provide([Query.layer(), journalLayers, RefreshJournal.layer]))
 
 /** A neutral surface with no journal content, shown while access is checked. */
 const Shield = <M>(h: Html.H<M>) =>
