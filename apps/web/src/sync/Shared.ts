@@ -112,7 +112,7 @@ export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonl
           ? `Sending ${countChanges(state.pending)}…`
           : state.lastChecked === 0
           ? "Checking sync…"
-          : state.media.some((m) => !m.ready)
+          : state.media.some((m) => !m.ready && !m.expired)
           ? "Journal synced · Audio pending"
           : `Synced at ${formatWhen(state.lastChecked)}`
       }
@@ -155,11 +155,20 @@ export interface MediaView {
 
 /** What is true about one recording's audio on this phone, and what may be done about it. */
 export const describeMedia = (media: MediaState, transferring: string): MediaView => {
+  if (media.expired) return {
+    tone: "off", text: media.original && media.local
+      ? "Cloud copy expired · Original kept on this device"
+      : "Cloud audio expired · Check the recording device",
+    canDownload: false, canRemove: false
+  }
   if (transferring === media.id) {
     return { tone: "wait", text: media.original ? "Uploading audio…" : "Downloading audio…", canDownload: false, canRemove: false }
   }
   if (!media.ready) return { tone: "wait", text: media.local ? "Saved here · Audio upload pending" : "Audio pending on another device", canDownload: false, canRemove: false }
-  if (media.local) return { tone: "ok", text: media.original ? "Original on this device · Synced" : "Downloaded · Available offline", canDownload: false, canRemove: !media.original }
+  const until = media.expiresAt ? " · Cloud until " + new Date(media.expiresAt).toLocaleString(undefined, {
+    dateStyle: "medium", timeStyle: "long"
+  }) : ""
+  if (media.local) return { tone: "ok", text: (media.original ? "Original on this device · Synced" : "Downloaded · Available offline") + until, canDownload: false, canRemove: !media.original }
   if (media.excluded) {
     return {
       tone: "off",
@@ -168,7 +177,7 @@ export const describeMedia = (media: MediaState, transferring: string): MediaVie
       canRemove: false
     }
   }
-  return { tone: "off", text: "Synced · Download to listen offline", canDownload: true, canRemove: false }
+  return { tone: "off", text: "Synced · Download to listen offline" + until, canDownload: true, canRemove: false }
 }
 
 /** The value a record holds now, apart from its alternatives. */

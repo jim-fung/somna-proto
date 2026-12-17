@@ -28,10 +28,13 @@ const key = (id: string) => "id=" + encodeURIComponent(id)
 /** One bound owner, with no background credential or upload outside this scope. */
 export function transport(ownerId: string, signal: AbortSignal) {
   const guard = () => checkBinding(ownerId, signal)
+  const epochKey = "somna.sync.epoch:" + ownerId
+  let epoch = localStorage.getItem(epochKey) ?? "initial"
   async function send(path: string, init?: RequestInit) {
     guard()
     const headers = new Headers(init?.headers)
     headers.set("X-Somna-Owner", ownerId)
+    headers.set("X-Somna-Epoch", epoch)
     const result = await fetch("/api/sync/" + path, {
       ...init, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       redirect: "error", mode: "same-origin", credentials: "same-origin", cache: "no-store"
@@ -83,6 +86,12 @@ export function transport(ownerId: string, signal: AbortSignal) {
   })
   return {
     upload, download, guard,
+    epoch: () => epoch,
+    acknowledgeBaseline: (next: string) => {
+      guard()
+      localStorage.setItem(epochKey, next)
+      epoch = next
+    },
     settings: () => read(PolicyState, "privacy"),
     preview: (policy: Policy) => read(PolicyPreview, "preview", post(policy)),
     configure: (preview: PolicyPreview) => read(PolicyState, "configure", post(preview)),

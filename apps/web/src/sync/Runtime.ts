@@ -122,7 +122,7 @@ class Coordinator {
   }
 
   private wanted(item: MediaState) {
-    if (!item.ready || item.local || item.original) return false
+    if (item.expired || !item.ready || item.local || item.original) return false
     if (this.requested.has(item.id)) return true
     if (item.excluded) return false
     return this.status.policy === "all" ||
@@ -144,11 +144,17 @@ class Coordinator {
       let cursor = after
       for (;;) {
         const page = await wire.changes(cursor)
+        const replacement = page.epoch !== undefined && page.epoch !== wire.epoch()
+        if (replacement && cursor > 0) {
+          cursor = 0
+          continue
+        }
         if (page.cursor < cursor || page.more && page.cursor === cursor) throw new SyncFailure(409)
-        if (page.records.length || page.cursor !== cursor) {
+        if (page.records.length || page.cursor !== cursor || replacement) {
           await replica.receive(this.owner, page)
           this.refresh(page.records.map((record) => record.id))
         }
+        if (replacement && page.epoch) wire.acknowledgeBaseline(page.epoch)
         cursor = page.cursor
         if (!page.more) return
       }
@@ -177,7 +183,7 @@ class Coordinator {
       const state = writes.length ? await this.snapshot() : latest
       let transferred = false
       for (const item of state.media) {
-        const upload = item.original && item.local && !item.ready
+        const upload = !item.expired && item.original && item.local && !item.ready
         if (!upload && !this.wanted(item)) continue
         if (state.pending.some((op) => op.id === item.id)) continue
         this.show({ phase: "checking", transferring: item.id })
