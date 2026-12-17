@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
-import { defaultPolicy, type Policy } from "../../../../packages/domain/src/retention.ts"
+import { DAY_MS, defaultPolicy, type Policy } from "../../../../packages/domain/src/retention.ts"
 import { SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict } from "./journalCrypto.ts"
 import {
@@ -154,6 +154,16 @@ export const journalMerge = (
   now: number,
   policy: Policy = defaultPolicy
 ): JournalOutcome => {
+  // Retries, conflict resolutions and edits cannot move the processing
+  // deadline later, even when the edited recording carries no suggestions.
+  const recording = op.value.recording
+  if (recording) {
+    const until = Math.min(head?.value.recording?.analysisUntil ?? Infinity, recording.analysisUntil ?? Infinity)
+    if (Number.isFinite(until)) {
+      const analysisUntil = Math.min(until, now + 30 * DAY_MS)
+      op = { ...op, value: { ...op.value, recording: { ...recording, analysisUntil } } }
+    }
+  }
   if (op.action === undefined) return mergePlain(head, base, op, now, policy)
   const { kind, eventId } = op.action
   const at = Math.min(now, op.action.at)
@@ -184,7 +194,7 @@ export const journalMerge = (
     if (trashed.purgeAt <= now) return asItStands
     const active = { ...head, life: { ...head.life, trash: null } }
     const restored = op.value.dream ? mergePlain(active, base, edit, now, policy) : asItStands
-    return { ...restored, life: active.life, unchanged: false }
+    return { ...restored, life: { ...restored.life, trash: null }, unchanged: false }
   }
   if (kind === "purge") {
     if (trashed === null || trashed.eventId !== eventId) return asItStands
@@ -223,6 +233,12 @@ const mergePlain = (
 
   // A deleted entry is gone for good: nothing that was still in flight recreates it.
   if (head.life.purged || head.life.trash) return staying(head, now, policy)
+  if (head.value.recording && op.value.dream?.voice && !offer.dream?.voice) {
+    // A late offline confirmation can reach us after the chosen deadline.
+    // Keep only the expiry fence and scope, never the suggestions themselves.
+    head = { ...head, life: journalAnchor(op.value, head.life, now) }
+  }
+  if (head.life.aiExpired && offer.dream?.voice) offer = { ...offer, dream: journalWithoutVoice(offer.dream) }
   if (current.recording && offer.recording) {
     const a = current.recording, b = offer.recording
     if (a.mime !== b.mime || a.bytes !== b.bytes || a.createdAt !== b.createdAt || a.durationMs !== b.durationMs) {

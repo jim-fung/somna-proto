@@ -30,7 +30,6 @@ import {
   journalCurrent,
   journalNoLife,
   journalPurgedLife,
-  journalTemporaryLeft,
   journalWithoutEnded,
   type JournalLife
 } from "./journalLife.ts"
@@ -210,15 +209,21 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
    * has run: audio past its end is not ready, text past its end is not shown.
    */
   const shown = (stored: Stored, now: number, policy: Policy): Shown => {
+    const analysisUntil = stored.value.recording?.analysisUntil
     const visible = (value: SyncValue) => {
-      const current = journalCurrent(journalSettled(value, stored.life, policy), now, policy)
+      const bounded = value.recording && analysisUntil !== undefined
+        ? { ...value, recording: { ...value.recording, analysisUntil: Math.min(analysisUntil, value.recording.analysisUntil ?? Infinity) } }
+        : value
+      const current = journalCurrent(journalSettled(bounded, stored.life, policy), now, policy)
       return stored.life.aiExpired ? journalWithoutEnded(current, true, now, policy) : current
     }
     const value = visible(stored.value)
     const life: JournalLife = {
       ...stored.life,
       audioExpired: stored.life.audioExpired || journalAudioEnded(stored.life, policy, now),
-      aiExpired: stored.life.aiExpired || (stored.value.dream?.voice !== undefined && value.dream?.voice === undefined)
+      ...(analysisUntil !== undefined && analysisUntil <= now ? { analysisExpired: true } : {}),
+      aiExpired: stored.life.aiExpired || (stored.life.approvedUntil !== undefined && stored.life.approvedUntil <= now) ||
+        (stored.value.dream?.voice !== undefined && value.dream?.voice === undefined)
     }
     return {
       value,
@@ -336,17 +341,23 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     below: number,
     aiEnded: boolean,
     now: number,
-    policy: Policy
+    policy: Policy,
+    analysisEnded = false
   ): Promise<void> => {
+    const clean = (value: SyncValue) => {
+      const current = journalWithoutEnded(value, aiEnded, now, policy)
+      if (!analysisEnded || !current.recording) return current
+      return { ...current, recording: { ...current.recording, transcript: "", tone: "", toneApproved: false } }
+    }
     for (const row of await olderVersions(txn, owner, id, below)) {
-      const cleaned = journalWithoutEnded(row.value, aiEnded, now, policy)
-      const proposals = row.conflicts.map((proposal) => journalWithoutEnded(proposal, aiEnded, now, policy))
+      const cleaned = clean(row.value)
+      const proposals = row.conflicts.map(clean)
       if (same(cleaned, row.value) && same(proposals, row.conflicts)) continue
       await rewriteVersion(txn, owner, id, row.version, cleaned, proposals, { ...row.life, aiExpired: row.life.aiExpired || aiEnded })
     }
     for (const { operation, stored } of await olderReceipts(txn, owner, id)) {
-      const cleaned = journalWithoutEnded(stored, aiEnded, now, policy)
-      const conflicts = stored.conflicts.map((proposal) => journalWithoutEnded(proposal, aiEnded, now, policy))
+      const cleaned = clean(stored)
+      const conflicts = stored.conflicts.map(clean)
       if (same(cleaned.dream, stored.dream) && same(cleaned.recording, stored.recording) && same(conflicts, stored.conflicts)) continue
       const life: Lifecycle | undefined = aiEnded ? { ...stored.life, aiExpired: true } : stored.life
       await writeReceipt(txn, owner, operation, {
@@ -595,10 +606,10 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       const deadlineChanged = previous && previous.audioDays !== policy.audioDays && !!head.value.recording && !life.audioExpired
       // Only a difference from what is stored writes a version; a settled entry stays as it is.
       if (!deadlineChanged && same(view.life, life) && same(view.value, head.value) && same(view.conflicts, head.conflicts)) continue
-      const temporary = head.value.recording !== null && journalTemporaryLeft(head.value.recording, now)
+      const temporary = view.life.analysisExpired && !life.analysisExpired
       const version = head.version + 1
       await writeVersion(txn, owner, id, version, view.ready, view.value, view.conflicts, view.life)
-      if (view.life.aiExpired || temporary) await forgetEndedText(txn, owner, id, version, view.life.aiExpired, now, policy)
+      if (view.life.aiExpired || temporary) await forgetEndedText(txn, owner, id, version, view.life.aiExpired, now, policy, temporary)
       changed.push({ owner, id })
     }
   }

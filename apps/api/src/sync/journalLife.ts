@@ -26,6 +26,7 @@ export interface JournalLife {
   /** The entry's own choice of where the approved text expires, when it made one. */
   readonly scope: "cloud" | "all" | null
   readonly aiExpired: boolean
+  readonly analysisExpired?: boolean
 }
 
 export const journalNoLife = (): JournalLife => ({
@@ -80,8 +81,9 @@ export const journalCurrent = (value: SyncValue, now: number, policy: Policy = d
 export const journalAnchor = (value: SyncValue, life: JournalLife, now: number): JournalLife => {
   const voice = value.dream?.voice
   if (voice === undefined || life.approvedAt !== null) return life
-  const approvedAt = Math.min(now, voice.approvedAt ?? voice.expiresAt - 30 * DAY_MS)
-  return { ...life, approvedAt, approvedUntil: Math.min(voice.expiresAt, approvedAt + 90 * DAY_MS), scope: voice.scope ?? null }
+  const approvedAt = Math.max(0, Math.min(now, voice.approvedAt ?? voice.expiresAt - 30 * DAY_MS))
+  const approvedUntil = Math.min(voice.expiresAt, approvedAt + 90 * DAY_MS)
+  return { ...life, approvedAt, approvedUntil, aiExpired: life.aiExpired || approvedUntil <= now, scope: voice.scope ?? null }
 }
 
 /** The approved text with the dates its anchor and the policy give it. */
@@ -125,11 +127,6 @@ export const journalLifecycle = (life: JournalLife, policy: Policy): Lifecycle |
 
 /** The least life a purged entry keeps: only the fact that it is gone. */
 export const journalPurgedLife = (): JournalLife => ({ ...journalNoLife(), purged: true })
-
-/** True when a recording still holds temporary results whose time is up. */
-export const journalTemporaryLeft = (recording: RecordingValue, now: number): boolean =>
-  recording.analysisUntil !== undefined && recording.analysisUntil <= now &&
-  (recording.transcript !== "" || recording.tone !== "" || recording.toneApproved)
 
 /**
  * A stored value with everything that has ended taken out: the entry's approved
