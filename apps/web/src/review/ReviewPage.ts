@@ -35,7 +35,9 @@ export const ReviewPage = Html.component({
     CleanupPending: ($, { action }) => $.evolve({
       cleanup: action, dirty: false, saving: null, uncertain: false, dialog: null
     }),
-    Network: ($, { online }) => $.evolve({ online }),
+    Network: ($, { online }) => !online && $.model.online && $.model.request
+      ? $.evolve({ online, request: null, info: "Connection lost. Audio may have reached the server. Tap again to retry." })
+      : $.evolve({ online }),
     UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
     UpdatedTags: ($, { tags }) => edit($.model, { tags }),
     UpdatedTranscript: ($, { text }) => ({

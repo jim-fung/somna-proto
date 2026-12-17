@@ -20,6 +20,7 @@ import { normalizeTags } from "../domain/Dream.ts"
 import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
+import { livePreview } from "./Live.ts"
 
 const Navigation = Router.navigable(AppRoute)
 
@@ -36,7 +37,10 @@ const StopReason = Schema.Union([InterruptionReason, Schema.Literal("user")])
 type StopReason = typeof StopReason.Type
 
 export const RecordPageMessage = UiSchema.TaggedEnum({
-  RequestedStart: {},
+  RequestedStart: { live: Schema.Boolean },
+  LiveConsent: { open: Schema.Boolean },
+  LivePreview: { id: Schema.String, words: Schema.NullOr(Schema.String) },
+  StopPreview: {},
   CancelledRequest: {},
   Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number },
   StartFailed: { reason: CaptureFailureReason },
@@ -62,13 +66,13 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
 })
 
 class StartCapture extends Command.Service<StartCapture>()("somna/record/Start", {
-  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String) },
+  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String), live: Schema.Boolean },
   success: RecordPageMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const capture = yield* VoiceCaptureService
-    return ({ ownerId, tags }) =>
-      capture.start(ownerId, tags).pipe(
+    return ({ ownerId, tags, live }) =>
+      capture.start(ownerId, tags, live).pipe(
         Effect.match({
           onSuccess: (started) =>
             RecordPageMessage.Started({ id: started.id, mime: started.mime, startedAt: started.startedAt }),
@@ -126,6 +130,10 @@ const eventToMessage = (event: CaptureEvent): typeof RecordPageMessage.Type => {
 
 const home = {
   phase: Phase.Idle(),
+  consent: false,
+  live: false,
+  preview: "",
+  notice: "",
   tags: [] as Array<string>,
   elapsedMs: 0,
   confirmedChunks: 0,
@@ -139,6 +147,10 @@ const home = {
 
 const RecordPageModel = Schema.Struct({
   phase: Phase,
+  consent: Schema.Boolean,
+  live: Schema.Boolean,
+  preview: Schema.String,
+  notice: Schema.String,
   tags: Schema.Array(Schema.String),
   elapsedMs: Schema.Number,
   confirmedChunks: Schema.Number,
@@ -207,18 +219,27 @@ export const RecordPage = Html.component({
 }).make({
   init: () => home,
   update: {
-    RequestedStart: ($) =>
-      $.model.phase._tag !== "Idle"
+    LiveConsent: ($, { open }) => $.model.phase._tag === "Idle" ? $.evolve({ consent: open }) : $.model,
+    LivePreview: ($, { id, words }) => {
+      const { phase, live } = $.model
+      if (!live || phase._tag !== "Recording" || id !== phase.id) return $.model
+      return words === null
+        ? $.evolve({ live: false, notice: "Live text stopped. Recording continues locally. Missed audio won't be sent automatically." })
+        : $.evolve({ preview: words })
+    },
+    StopPreview: ($) => $.evolve({ live: false, notice: "Live text is off. Recording continues on this device." }),
+    RequestedStart: ($, { live }) =>
+      $.model.phase._tag !== "Idle" || (live && !$.model.consent)
         ? $.model
-        : $.set({ ...home, phase: Phase.Requesting(), tags: $.model.tags }).run(
-            StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags) })
+        : $.set({ ...home, live, phase: Phase.Requesting(), tags: $.model.tags }).run(
+            StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live })
           ),
     CancelledRequest: ($) =>
       $.model.phase._tag === "Requesting"
-        ? $.set({ ...$.model, phase: Phase.Idle() }).run(CancelRequest.make())
+        ? $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
         : $.model,
     Started: ($, { id, mime, startedAt }) =>
-      $.set({
+      $.model.phase._tag !== "Requesting" ? $.model : $.set({
         ...$.model,
         phase: Phase.Recording({ id, mime, startedAt }),
         elapsedMs: 0,
@@ -228,7 +249,8 @@ export const RecordPage = Html.component({
         lastError: null,
         draft: null
       }),
-    StartFailed: ($, { reason }) => $.set({ ...home, tags: $.model.tags, lastError: reason }),
+    StartFailed: ($, { reason }) => $.model.phase._tag !== "Requesting"
+      ? $.model : $.set({ ...home, tags: $.model.tags, lastError: reason }),
     RequestedStop: ($) => {
       const phase = $.model.phase
       return phase._tag !== "Recording"
@@ -269,7 +291,7 @@ export const RecordPage = Html.component({
     // Hidden: stop at once and leave the draft interrupted. Return never restarts the microphone.
     WentHidden: ($) => {
       const phase = $.model.phase
-      if (phase._tag === "Requesting") return $.set({ ...$.model, phase: Phase.Idle() }).run(CancelRequest.make())
+      if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
       return phase._tag !== "Recording"
         ? $.model
         : $.evolve({ phase: Phase.Stopping({ id: phase.id }) }).run(StopCapture.make({ reason: "hidden" }))
@@ -278,13 +300,17 @@ export const RecordPage = Html.component({
       $.model.phase._tag === "Idle" ? $.model : $.evolve({ leaveOpen: true, leaving: attempt }),
     ConfirmedLeave: ($) => {
       if ($.model.leaving === null || $.model.phase._tag !== "Recording") return $.model
-      return $.evolve({ leaveOpen: false }).run(StopCapture.make({ reason: "left" }))
+      return $.evolve({ phase: Phase.Stopping({ id: $.model.phase.id }), leaveOpen: false }).run(StopCapture.make({ reason: "left" }))
     },
     CancelledLeave: ($) => $.evolve({ leaveOpen: false, leaving: null }),
     ClickedDismissNotice: ($) => ({ ...$.model, draft: null, lastError: null })
   },
-  subscriptions: ({ model }) => [
+  subscriptions: ({ model, props }) => [
     captureEvents(eventToMessage),
+    model.live && model.phase._tag === "Recording" &&
+      livePreview(props.ownerId, model.phase.id, model.phase.mime, (words) =>
+        RecordPageMessage.LivePreview({ id: model.phase._tag === "Recording" ? model.phase.id : "", words })),
+    model.phase._tag === "Stopping" && Router.blocked("record-stop"),
     model.phase._tag === "Recording" && captureClock((elapsedMs) => RecordPageMessage.Ticked({ elapsedMs })),
     HtmlSubscription.onVisibility((visible) => (visible ? undefined : RecordPageMessage.WentHidden())),
     // While audio is being captured, leaving always asks first.
@@ -333,8 +359,10 @@ export const RecordPage = Html.component({
             : "Saving the last seconds"
         ),
         h.p.class("vc-sub").children(
-          phase._tag === "Recording" || phase._tag === "Stopping"
-            ? "Audio stays on this phone until you choose to send it."
+          phase._tag === "Stopping" ? "Saving your draft on this device."
+            : phase._tag === "Recording"
+            ? model.live ? "Live transcription · Sending short clips to the local server."
+              : model.notice || "Audio stays on this device until you choose to send it."
             : phase._tag === "Requesting"
             ? "Allow the microphone to record. Nothing is captured yet."
             : "Speak, then stop. A few words are enough."
@@ -351,7 +379,7 @@ export const RecordPage = Html.component({
           phase._tag === "Idle"
             ? h.button.attrs({ type: "button", class: "vc-orb", "aria-label": "Start recording" }).on(
                 "click",
-                RecordPageMessage.RequestedStart()
+                RecordPageMessage.RequestedStart({ live: false })
               ).children(Icon(h, Mic))
             : phase._tag === "Requesting"
             ? h.div.class("vc-orb is-waiting").attr("role", "status").children(Spinner(h))
@@ -386,13 +414,31 @@ export const RecordPage = Html.component({
             ? "The microphone is off until you allow it."
             : "The microphone is off."
         ),
+        phase._tag === "Idle" &&
+          Button(h, { variant: "ghost", onPress: RecordPageMessage.LiveConsent({ open: true }) }).children("Live transcription"),
+        phase._tag === "Recording" && model.live &&
+          h.div.class("vc-live").children(
+            h.p.attr("aria-live", "polite").children(model.preview.slice(-165) || "Waiting for the first words…"),
+            Button(h, { variant: "quiet", size: "sm", onPress: RecordPageMessage.StopPreview() }).children("Turn off live text")
+          ),
         phase._tag === "Requesting" &&
           Button(h, { variant: "ghost", onPress: RecordPageMessage.CancelledRequest() }).children("Cancel")
       ),
       h.section.class("vc-tags").children(h.h2.class("vc-tags-title").children("Tags"), tags),
       notice,
       phase._tag === "Idle" && model.draft === null && h.section.class("vc-quiet").children(back),
-      Sheet(h, {
+      model.consent ? Sheet(h, {
+        open: true,
+        title: "Transcribe as you speak?",
+        description: "For this recording only, Somna will send short audio clips to Whisper on the local server while you speak, before you save. Tone detection stays off.",
+        onRequestClose: () => RecordPageMessage.LiveConsent({ open: false }),
+        children: [
+          h.p.class("vr-note").children("Text appears about every six seconds and may miss words. The preview stays with the draft. If live text stops, recording continues locally."),
+          h.p.class("vr-note").children("Discarding can't recall clips already sent. MP4 decoding may use a temporary file. No outside service receives your audio."),
+          Button(h, { variant: "primary", onPress: RecordPageMessage.RequestedStart({ live: true }) }).children("Start live recording"),
+          Button(h, { variant: "quiet", onPress: RecordPageMessage.LiveConsent({ open: false }) }).children("Cancel")
+        ]
+      }) : Sheet(h, {
         open: model.leaveOpen,
         title: "Leave while recording?",
         description: "Your recording stops here and is kept as a draft on this device. Review it to keep or discard it.",

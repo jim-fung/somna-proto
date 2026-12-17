@@ -37,7 +37,7 @@ export function remember(ownerId: string, purpose: Purpose, enabled: boolean) {
   }
 }
 
-function requireOwner(ownerId: string) {
+export function requireOwner(ownerId: string) {
   if (localStorage.getItem(lockKey) !== null || parseBinding(localStorage.getItem(bindingKey)) !== ownerId) {
     throw new AnalysisIssue("Sign in again before sending this recording.")
   }
@@ -51,7 +51,7 @@ function problem(status: number): AnalysisIssue {
   return new AnalysisIssue("The server couldn't complete this request. Your recording is still here.")
 }
 
-async function send(path: string, signal: AbortSignal, options?: RequestInit): Promise<unknown> {
+export async function send(path: string, signal: AbortSignal, options?: RequestInit): Promise<unknown> {
   const request = await fetch(path, {
     ...options, signal, mode: "same-origin", redirect: "error", cache: "no-store", credentials: "same-origin"
   })

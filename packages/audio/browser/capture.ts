@@ -149,6 +149,7 @@ export class VoiceCapture {
   private attempt = 0
   private stream: MediaStream | null = null
   private live = false
+  private preview = ""
   private recorder: MediaRecorder | null = null
   private track: MediaStreamTrack | null = null
   private wakeLock: WakeLockSentinel | null = null
@@ -197,6 +198,10 @@ export class VoiceCapture {
     return this.live && this.id === id && this.phase === "recording" ? this.stream : null
   }
 
+  setPreview(id: string, preview: string) {
+    if (this.liveSource(id)) this.preview = preview
+  }
+
   private elapsedNow(): number {
     return Math.max(0, Math.round(performance.now() - this.startedAt))
   }
@@ -242,6 +247,7 @@ export class VoiceCapture {
     this.ownerId = ownerId
     const id = this.id = crypto.randomUUID()
     this.live = live
+    this.preview = ""
     this.mime = recorder.mimeType === "" ? (preferred ?? "") : recorder.mimeType
     this.tags = [...tags]
     this.tagsDirty = false
@@ -447,13 +453,13 @@ export class VoiceCapture {
   private async finalize(): Promise<void> {
     if (this.phase !== "stopping") return
     const durationMs = this.stoppedAfterMs
-    // A deliberate Stop marks the draft finished. Anything else leaves it as it started: interrupted.
-    if (this.interrupt === null && !this.storageFailed) {
+    // Only completed live frames are available. Never submit the tail automatically.
+    if (!this.storageFailed && (this.interrupt === null || this.preview)) {
       try {
         const item = await this.writer.update(
           this.ownerId,
           this.id,
-          { interrupted: false, durationMs },
+          { interrupted: this.interrupt !== null, durationMs, ...(this.preview ? { transcript: this.preview } : {}) },
           this.revision
         )
         this.revision = item.revision
@@ -509,6 +515,8 @@ export class VoiceCapture {
 
   /** Every track, timer and listener goes, whatever ended the capture. */
   private teardown(): void {
+    this.preview = ""
+    this.live = false
     if (this.stopTimer !== null) clearTimeout(this.stopTimer)
     if (this.limitTimer !== null) clearTimeout(this.limitTimer)
     this.stopTimer = null

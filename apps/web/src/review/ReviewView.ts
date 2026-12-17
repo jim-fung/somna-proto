@@ -196,7 +196,11 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         !rescue && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
         h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
-          : kept ? "Saved on this device · Audio stays until you confirm or discard." : "Local draft · Nothing has been sent.")
+          : kept ? "Saved on this device · Audio stays until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
+        !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(
+          "Live text was enabled. Short clips may have reached the local server. ",
+          item.transcript ? "Check the partial transcript after keeping this recording. It may miss the last few seconds." : "No preview was captured."
+        )
       ),
       model.error && Notice(h, { tone: "error", alert: true, children: [model.error] }),
       model.info && h.p.class("vr-note").attr("role", "status").children(model.info),
@@ -208,7 +212,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         !kept && !rescue && h.div.class("vr-section").children(
           item.tags.length > 0 && h.div.class("entry-tags").children(item.tags.map((tag) => h.span.class("mn-tag").children(tag))),
           Button(h, { variant: "primary", size: "lg", onPress: M.ClickedAction({ action: "keep" }) }).children("Keep recording"),
-          h.p.class("vr-note").children("Keep the audio to review now or later. Transcription and tone detection are optional."),
+          h.p.class("vr-note").children("Keep the audio to review now or later. No further processing happens automatically."),
           h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.ReviewQueue.href()).children("Leave as draft")
         ),
         kept && !rescue && tools(h, model, item),

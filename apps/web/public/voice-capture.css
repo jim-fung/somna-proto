@@ -117,6 +117,15 @@
 
 /* --- Live tags: Stop stays above, in the same place, while these change ----- */
 
+.vc-live {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  width: min(100%, 28rem);
+  font: 1.15rem/1.45 var(--font-read);
+  overflow-wrap: anywhere;
+}
+
 .vc-tags {
   display: flex;
   flex-direction: column;
