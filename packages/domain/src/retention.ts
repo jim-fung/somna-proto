@@ -16,9 +16,17 @@ export const defaultPolicy: Policy = { audioDays: 0, aiDays: 30, aiScope: "cloud
 export const PolicyState = Schema.Struct({ revision: Count, policy: Policy })
 export type PolicyState = typeof PolicyState.Type
 export const defaultSettings: PolicyState = { revision: 0, policy: defaultPolicy }
+// Device-local dates let people identify affected entries without sending
+// their journal words, tags or recordings through the settings endpoint.
+export const ExpiryImpact = Schema.Struct({
+  kind: Schema.Literals(["audio", "cloud", "all"]),
+  createdAt: Count, expiresAt: Count, due: Schema.Boolean, lastField: Schema.Boolean
+})
+export type ExpiryImpact = typeof ExpiryImpact.Type
 export const PolicyPreview = Schema.Struct({
   revision: Count, policy: Policy, token: Schema.String.check(Schema.isBetweenLength(1, 512)),
-  audioCount: Count, aiCount: Count, audioDue: Count, aiDue: Count, nextAudioAt: Count, nextAiAt: Count
+  audioCount: Count, aiCount: Count, audioDue: Count, aiDue: Count, nextAudioAt: Count, nextAiAt: Count,
+  impacts: Schema.Array(ExpiryImpact), impactCount: Count, lastFieldsDue: Count
 })
 export type PolicyPreview = typeof PolicyPreview.Type
 

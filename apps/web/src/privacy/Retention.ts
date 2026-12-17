@@ -153,7 +153,7 @@ const row = (h: H, label: string, rule: string, counts: string, nextAt: number) 
     h.div.class("pv-row").children(h.span.children(label), h.span.class("pv-row-value").children(rule)),
     h.div.class("pv-row").children(
       h.span.children(counts),
-      h.span.class("pv-row-value").children(nextAt > 0 ? `Soonest ${localStamp(nextAt)}` : "Nothing due")
+      nextAt > 0 && h.span.class("pv-row-value").children(`Next expiry ${localStamp(nextAt)}`)
     )
   )
 
@@ -169,7 +169,7 @@ const previewView = (h: H, preview: Preview) =>
     ),
     row(
       h,
-      "Approved AI text",
+      "AI defaults",
       `${aiRule(preview.policy.aiDays)}, ${scopeName(preview.policy.aiScope).toLowerCase()}`,
       `${countOf(preview.aiCount, "entry", "entries")} in scope · ${countOf(preview.aiDue, "entry", "entries")} past the new limit`,
       preview.nextAiAt
@@ -177,6 +177,23 @@ const previewView = (h: H, preview: Preview) =>
     h.div.class("pv-row").children(
       h.span.children("Audio in backups"),
       h.span.class("pv-row-value").children(preview.policy.backupAudio ? "Included" : "Not included")
+    ),
+    preview.impactCount > 0 && h.h4.class("pv-preview-title").children(
+      preview.impactCount > preview.impacts.length ? `First ${preview.impacts.length} of ${preview.impactCount} deadlines` : "Affected entries"
+    ),
+    preview.impacts.map(item => h.div.class("pv-rule").children(
+      h.p.class("settings-help").children(localStamp(item.createdAt), " · ",
+        item.kind === "audio" ? "Cloud audio" : item.kind === "cloud" ? "AI · Cloud only" : "AI · Everywhere"),
+      h.p.class("pv-meta").children(item.due ? "Removed on apply" : "Expires " + localStamp(item.expiresAt)),
+      item.lastField && h.p.class("settings-help").children(item.kind === "cloud"
+        ? "Only devices that already have a copy will keep these words."
+        : "No personal words or tags will remain. Only the date will be listed.")
+    )),
+    preview.audioDue > 0 && h.p.class("settings-help").children(
+      "Check the original device first. If it’s lost, you could lose the last playable copy."
+    ),
+    preview.lastFieldsDue > 0 && h.p.class("settings-help").children(
+      countOf(preview.lastFieldsDue, "dream will lose its last synced content.", "dreams will lose their last synced content.")
     ),
     (preview.audioDue > 0 || preview.aiDue > 0) &&
       Notice(h, {
@@ -333,7 +350,7 @@ export const Retention = Html.component({
         }),
         h.h3.class("pv-heading").children("Approved AI text"),
         h.p.class("settings-help").children(
-          "Time starts at first approval of a transcript or vocal tone. Editing keeps the same deadline. Choose Keep as journal text during review to save edited words permanently."
+          "Time starts at first approval. Changing the duration or scope here also updates that choice for existing suggestions. Editing keeps the deadline. Choose Keep as journal text in Review to keep edited words."
         ),
         ChoiceGroup(h, {
           key: "ai-days",

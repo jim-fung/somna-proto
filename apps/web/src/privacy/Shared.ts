@@ -66,7 +66,7 @@ export const audioRule = (days: number): string =>
 
 export const aiRule = (days: number): string => `${days} days after first approval`
 
-export const scopeName = (scope: "cloud" | "all"): string => scope === "cloud" ? "Cloud only" : "Every device"
+export const scopeName = (scope: "cloud" | "all"): string => scope === "cloud" ? "Cloud only" : "Everywhere"
 
 export const countOf = (count: number, one: string, many: string): string => count === 1 ? `1 ${one}` : `${count} ${many}`
 

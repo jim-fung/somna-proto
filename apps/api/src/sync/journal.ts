@@ -11,6 +11,7 @@ import {
   PolicyPreview,
   defaultPolicy,
   defaultSettings,
+  type ExpiryImpact,
   type Lifecycle,
   type PolicyState
 } from "../../../../packages/domain/src/retention.ts"
@@ -539,6 +540,7 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     let aiDue = 0
     let nextAudioAt = 0
     let nextAiAt = 0
+    const impacts: ExpiryImpact[] = []
     const soonest = (soFar: number, at: number): number => (soFar === 0 ? at : Math.min(soFar, at))
     for (const head of heads) {
       if (head.life.purged) continue
@@ -546,14 +548,18 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
         audioCount += 1
         if (policy.audioDays > 0) {
           const at = head.life.publishedAt + policy.audioDays * DAY_MS
+          impacts.push({ kind: "audio", createdAt: head.value.recording.createdAt, expiresAt: at, due: at <= now, lastField: false })
           if (at <= now) audioDue += 1
           else nextAudioAt = soonest(nextAudioAt, at)
         }
       }
-      if (head.life.approvedAt !== null && !head.life.aiExpired) {
+      if (head.life.approvedAt !== null && !head.life.aiExpired && head.value.dream?.voice) {
         aiCount += 1
         const at = state.policy.aiDays === policy.aiDays && head.life.approvedUntil !== undefined
           ? head.life.approvedUntil : head.life.approvedAt + policy.aiDays * DAY_MS
+        const kind = state.policy.aiScope === policy.aiScope ? head.life.scope ?? policy.aiScope : policy.aiScope
+        const dream = head.value.dream
+        impacts.push({ kind, createdAt: dream.createdAt, expiresAt: at, due: at <= now, lastField: !dream.text.trim() && !dream.tags.length })
         if (at <= now) aiDue += 1
         else nextAiAt = soonest(nextAiAt, at)
       }
@@ -562,6 +568,9 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       revision: state.revision,
       policy,
       token: tokenFor(account, state.revision, policy, anchoredOf(heads)),
+      impacts: impacts.sort((a, b) => a.expiresAt - b.expiresAt).slice(0, 12),
+      impactCount: impacts.length,
+      lastFieldsDue: impacts.filter(item => item.lastField && item.due).length,
       audioCount,
       aiCount,
       audioDue,
