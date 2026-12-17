@@ -10,6 +10,7 @@ export const AuthReason = Schema.Literals([
   "unverified",
   "code",
   "rateLimited",
+  "cooldown",
   "delivery",
   "invalid",
   "unknown"
@@ -128,6 +129,7 @@ const reasonOf = (value: unknown, status: number): AuthReason => {
   const message = text(value, "message")
   if (code === "EMAIL_NOT_VERIFIED") return "unverified"
   if (code === "INVALID_CODE") return "code"
+  if (code === "RESEND_COOLDOWN") return "cooldown"
   if (code === "RATE_LIMITED" || status === 429) return "rateLimited"
   if (code === "DELIVERY_FAILED") return "delivery"
   if (code === "INVALID_INPUT") return "invalid"
@@ -140,12 +142,10 @@ const reasonOf = (value: unknown, status: number): AuthReason => {
 }
 
 const refused = (response: Response): Effect.Effect<never, AuthRejected | AuthUnreachable> =>
-  response.status === 503
-    ? Effect.fail(unreachable())
-    : Effect.flatMap(
-        bodyJson(response).pipe(Effect.catch(() => Effect.succeed(undefined))),
-        (value) => Effect.fail(new AuthRejected({ reason: reasonOf(value, response.status) }))
-      )
+  Effect.flatMap(bodyJson(response).pipe(Effect.catch(() => Effect.succeed(undefined))), value => {
+    const reason = reasonOf(value, response.status)
+    return Effect.fail(response.status === 503 && reason !== "delivery" ? unreachable() : new AuthRejected({ reason }))
+  })
 
 /** Any 2xx is a yes. Every other answer names a reason or means the service is away. */
 const accepted = (response: Response): Effect.Effect<void, AuthRejected | AuthUnreachable> =>

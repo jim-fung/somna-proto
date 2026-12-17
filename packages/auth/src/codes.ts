@@ -98,6 +98,11 @@ export const consumeCode = async (db: Db, email: string, purpose: CodePurpose, c
   return false
 }
 
+/** A delivery failure must never invalidate a code with a different purpose or a later issue. */
+export const failDelivery = (db: Db, address: string, purpose: CodePurpose, expiresAt: number) =>
+  db.deleteFrom("somna_code").where("email_key", "=", emailKey(address)).where("purpose", "=", purpose)
+    .where("expires_at", "=", expiresAt).execute()
+
 /** Forgets every code for an address. Called from the flow that deletes the account. */
 export const forgetCodes = async (tx: Db, email: string): Promise<void> => {
   if (key === null) return

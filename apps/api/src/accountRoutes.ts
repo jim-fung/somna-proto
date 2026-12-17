@@ -22,7 +22,10 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
   key: Uint8Array, sync: ReturnType<typeof syncApi>) {
   const registry = installations(db, key)
   const attempts = new Map<string, number[]>()
-  const cleanMail = () => { void outbox(config.dataDirectory).catch(() => undefined) }
+  const cleanMail = () => {
+    void outbox(config.dataDirectory).catch(() => undefined)
+    void db.deleteFrom("somna_code").where("expires_at", "<=", Date.now()).execute().catch(() => undefined)
+  }
   cleanMail()
   const timer = setInterval(cleanMail, 60_000)
 

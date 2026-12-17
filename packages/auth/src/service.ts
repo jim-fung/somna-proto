@@ -4,8 +4,9 @@ import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
 import { Database } from "../../database/server/index.ts"
 import { revokeInstallations } from "./installations.ts"
 import { AUTH_BASE_PATH, authOptions, type AuthSettings } from "./config.ts"
-import { CODE_TTL_MS, consumeCode, configureCodes, forgetCodes, issueCode, normalizeEmail, type CodePurpose } from "./codes.ts"
-import { deliveryFor, type DeliverCode } from "./mail.ts"
+import { CODE_TTL_MS, consumeCode, configureCodes, failDelivery, forgetCodes, issueCode, normalizeEmail, type CodePurpose } from "./codes.ts"
+import { outbox } from "./outbox.ts"
+import { deliveryFor, deliveryMode, type DeliverCode } from "./mail.ts"
 
 /** The live schema does not match what this auth configuration writes to. */
 export class AuthSchemaDrift extends Schema.TaggedError<AuthSchemaDrift>()("AuthSchemaDrift", {
@@ -44,6 +45,7 @@ type FailureCode =
   | "INVALID_CREDENTIALS"
   | "DELIVERY_FAILED"
   | "RATE_LIMITED"
+  | "RESEND_COOLDOWN"
   | "INVALID_ORIGIN"
   | "NOT_SIGNED_IN"
   | "OWNER_MISMATCH"
@@ -203,13 +205,13 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
           if (!throttle.allow(`send:${purpose}:${address}`, now, SENDS_PER_WINDOW)) return refuse("RATE_LIMITED", 429)
           const user = await kysely.selectFrom("user").select("emailVerified").where("email", "=", address).executeTakeFirst()
           const issued = await kysely.transaction().execute(tx => issueCode(tx, address, purpose, now))
-          if (issued === "cooldown") return refuse("RATE_LIMITED", 429)
+          if (issued === "cooldown") return refuse("RESEND_COOLDOWN", 429)
           if (user === undefined || (purpose === "verify" && user.emailVerified === 1)) return
           try {
             await deliver({ to: address, purpose, code: issued.code, expiresAt: issued.expiresAt })
           } catch {
             // Leave nothing behind that a retry would have to wait for.
-            await forgetCodes(kysely, address)
+            await failDelivery(kysely, address, purpose, issued.expiresAt)
             refuse("DELIVERY_FAILED", 503)
           }
         }
@@ -226,6 +228,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
           })
 
           if (route === "/somna/send-code") {
+            if (deliveryMode() === "unavailable") return refuse("DELIVERY_FAILED", 503)
             const { email, purpose } = bodyOf(body, Schema.decodeUnknownOption(SendCodeBody))
             await sendCode(email, purpose, now)
             return ok()
@@ -245,6 +248,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
               return true
             })
             if (!verified) return refuse("INVALID_CODE", 401)
+            await outbox(settings.dataDirectory, address, "verify", now + CODE_TTL_MS).catch(() => undefined)
             return ok()
           }
 
@@ -264,6 +268,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
               return true
             })
             if (!reset) return refuse("INVALID_CODE", 401)
+            await outbox(settings.dataDirectory, address, undefined, now + CODE_TTL_MS).catch(() => undefined)
             return ok()
           }
 
@@ -290,6 +295,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
               await tx.deleteFrom("session").where("userId", "=", owner).where("id", "!=", current.session.id).execute()
               await revokeInstallations(tx, owner, current.session.id)
             })
+            await outbox(settings.dataDirectory, current.user.email, undefined, now + CODE_TTL_MS).catch(() => undefined)
             return ok()
           }
 
@@ -305,6 +311,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
             sameOrigin(request, open === "POST")
             if (request.method !== open) return refuse("NOT_FOUND", 404)
             if (path === `${AUTH_BASE_PATH}/sign-up/email`) {
+              if (deliveryMode() === "unavailable") return refuse("DELIVERY_FAILED", 503)
               // New accounts: bounds here, hashing and storage in Better Auth.
               const body = await readBody(request)
               bodyOf(body, Schema.decodeUnknownOption(SignUpBody))

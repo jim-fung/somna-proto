@@ -35,12 +35,19 @@ const webhookDelivery = (url: string, token: string): DeliverCode => async (mail
  * can read; the development mail command picks them up. A private HTTPS webhook
  * takes over only when both SOMNA_MAIL_URL and SOMNA_MAIL_TOKEN are set.
  */
-export const deliveryFor = (dataDirectory: string): DeliverCode => {
+export const deliveryMode = () => {
   const url = process.env.SOMNA_MAIL_URL
   const token = process.env.SOMNA_MAIL_TOKEN
-  if (url === undefined && token === undefined) return outboxDelivery(dataDirectory)
-  if (!url || !token || !URL.canParse(url) || new URL(url).protocol !== "https:") {
-    return async () => { throw new Error("Mail delivery is unavailable") }
+  if (url === undefined && token === undefined) return "local"
+  if (!url || !token || !URL.canParse(url)) return "unavailable"
+  const endpoint = new URL(url)
+  return endpoint.protocol === "https:" && !endpoint.username && !endpoint.password ? "email" : "unavailable"
+}
+
+export const deliveryFor = (dataDirectory: string): DeliverCode => {
+  switch (deliveryMode()) {
+    case "local": return outboxDelivery(dataDirectory)
+    case "email": return webhookDelivery(process.env.SOMNA_MAIL_URL!, process.env.SOMNA_MAIL_TOKEN!)
+    default: return async () => { throw new Error("Mail delivery is unavailable") }
   }
-  return webhookDelivery(url, token)
 }

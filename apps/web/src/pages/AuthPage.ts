@@ -1,5 +1,6 @@
 import { Effect, Layer, Redacted, Schema } from "effect"
-import { Command, Component, Head, Router, UiSchema } from "effect/ui"
+import { Command, Component, Head, Query, Router, UiSchema } from "effect/ui"
+import { AsyncResult } from "effect/reactivity"
 import type { View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Landscape, Notice, Reflection, Sheet, TextField, Theme } from "../../../../packages/ui/src/index.ts"
@@ -115,6 +116,8 @@ const describeError = (reason: Failure): string => {
       return "An account with this email already exists. Sign in instead."
     case "code":
       return "That code isn't right or has expired. Use the newest email, or resend the code."
+    case "cooldown":
+      return "Use your latest code or wait 30 seconds after requesting it before trying again."
     case "rateLimited":
       return "Too many tries. Wait a few minutes, then try again."
     case "delivery":
@@ -200,12 +203,25 @@ class EndSession extends Command.Service<EndSession>()("somna/account/EndSession
   }))
 }
 
+const Delivery = Schema.Struct({ mail: Schema.Literals(["local", "email", "unavailable"]) })
+class CodeDelivery extends Query.Service<CodeDelivery>()("somna/account/CodeDelivery", {
+  args: {}, success: Delivery, error: Schema.Literal("unknown"), staleTime: "30 seconds"
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(() => Effect.tryPromise({
+    try: async signal => {
+      const response = await fetch("/api/status", { signal, credentials: "omit", cache: "no-store", mode: "same-origin" })
+      return Schema.decodeUnknownSync(Delivery)(await response.json())
+    }, catch: () => "unknown" as const
+  })))
+}
+
 const AuthPageDef = Html.component({
   name: "AuthPage",
   props: Schema.Struct({ theme: Theme, resume: Schema.Boolean, redirect: Schema.Boolean }),
   model: AuthPageModel,
   message: AuthPageMessage,
   reads: { access: Access },
+  queries: { delivery: { query: CodeDelivery, args: () => ({}) } },
   restore: false
 })
 
@@ -422,7 +438,7 @@ export const AuthPage = AuthPageDef.make({
           return form(
             emailField("email"),
             passwordField("password", "Choose a password", model.password, (password) => AuthPageMessage.UpdatedPassword({ password }), "new-password", NEW_PASSWORD_MIN),
-            h.p.class("auth-fine").children("12 to 128 characters. We email a six-digit code to verify the address. Nothing opens until you verify and sign in."),
+            h.p.class("auth-fine").children("12 to 128 characters. Verify your address with a six-digit code before signing in."),
             submit("Create account")
           )
         case "Verify":
@@ -444,28 +460,25 @@ export const AuthPage = AuthPageDef.make({
       }
     })()
 
-    const sentTo = `We emailed a six-digit code to ${address}. It expires in 10 minutes.`
+    const delivery = AsyncResult.isSuccess(h.queries.delivery) ? h.queries.delivery.value.mail : "unknown"
+    const sentTo = `Use the latest six-digit code for ${address} within 10 minutes.`
     const intro = (() => {
       switch (step) {
         case "SignUp":
           return "Create an account to start a journal on this phone."
         case "Verify":
-          return model.info === "unverified"
-            ? "This email isn't verified yet. Enter the six-digit code from the email, or resend it."
-            : model.info === "codeSent"
-            ? `Code sent to ${address}. Use the latest code within 10 minutes.`
-            : sentTo
+          return model.info === "unverified" ? "This address still needs verification. Enter the code or request a new one." : sentTo
         case "ResetAddress":
           return "Enter your email for a six-digit code. Resetting signs you out on all devices. Offline devices lock when they next connect."
         case "ResetCode":
-          return model.info === "codeSent" ? `If ${address} has an account, use the latest code within 10 minutes. Resetting ends all sessions.` : sentTo
+          return `If ${address} has an account, use the latest code within 10 minutes. Resetting ends all sessions.`
         default:
           return h.props.resume ? "Sign in with the same account to sync changes saved on this device." : "Sign in to open your journal on this phone."
       }
     })()
 
     const title = step === "SignUp" ? "Create your account"
-      : step === "Verify" ? "Check your email"
+      : step === "Verify" ? delivery === "email" ? "Check your email" : "Verify your address"
       : step === "ResetAddress" ? "Reset your password"
       : step === "ResetCode" ? "Set a new password"
       : h.props.resume ? "Resume sync" : "Welcome to Somna"
@@ -481,8 +494,15 @@ export const AuthPage = AuthPageDef.make({
           CleanupNotice(h, {}),
           h.h1.class("auth-title").children(title),
           h.p.class("auth-sub").children(intro),
+          step !== "SignIn" && delivery === "local" && h.p.class("auth-fine").children(
+            "This preview keeps codes in a private local inbox. No email is sent. The server operator can retrieve your code with ",
+            h.code.children("bun run mail"), "."),
+          step !== "SignIn" && delivery === "unavailable" && Notice(h, { tone: "error", children: [
+            "The server’s email delivery settings are incomplete. Codes are unavailable until the operator fixes them."
+          ] }),
           model.info === "passwordReset" && Notice(h, { tone: "success", children: ["Password changed. Sign in with your new password."] }),
-          model.error !== null && Notice(h, { tone: "error", alert: true, children: [describeError(model.error)] }),
+          model.error !== null && !(delivery === "unavailable" && model.error === "delivery") &&
+            Notice(h, { tone: "error", alert: true, children: [describeError(model.error)] }),
           body,
           links.length > 0 && h.div.class("ac-links").children(links),
           h.div.class("auth-switch").children(
@@ -515,5 +535,5 @@ export const AuthPage = AuthPageDef.make({
     )
   }
 }).pipe(
-  Component.provide(Layer.mergeAll(SubmitAuth.layer, ResendCode.layer, EndSession.layer).pipe(Layer.provide(Auth.layer)))
+  Component.provide(Layer.mergeAll(CodeDelivery.layer, SubmitAuth.layer, ResendCode.layer, EndSession.layer).pipe(Layer.provide(Auth.layer)))
 )

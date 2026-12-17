@@ -1,12 +1,14 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { sql } from "kysely"
 import { Auth, AuthUnavailable } from "../../../packages/auth/src/index.ts"
+import { deliveryMode } from "../../../packages/auth/src/mail.ts"
 import { Database } from "../../../packages/database/server/index.ts"
 
 export class StatusReport extends Schema.Class<StatusReport>("somna.api.Status")({
   status: Schema.Literal("ok"),
   database: Schema.Literal("up"),
-  accounts: Schema.Literal("ready")
+  accounts: Schema.Literal("ready"),
+  mail: Schema.Literals(["local", "email", "unavailable"])
 }) {}
 
 export class AccountView extends Schema.Class<AccountView>("somna.api.Account")({
@@ -47,7 +49,7 @@ export class Accounts extends Context.Service<Accounts, AccountsService>()("@som
           try: () => sql`select 1`.execute(kysely),
           catch: (cause) => new ServiceUnavailable({ service: "database", cause })
         })
-        return new StatusReport({ status: "ok", database: "up", accounts: "ready" })
+        return new StatusReport({ status: "ok", database: "up", accounts: "ready", mail: deliveryMode() })
       })
 
       const current = Effect.fn("Accounts.current")(function* (headers: Headers) {

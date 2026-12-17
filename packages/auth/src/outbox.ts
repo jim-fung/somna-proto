@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { CodeMail } from "./mail.ts"
 
 /** Operator-only development inbox. Never exposed as an HTTP route. */
-export async function outbox(root: string, removeFor?: string) {
+export async function outbox(root: string, removeFor?: string, purpose?: CodeMail["purpose"], before = Infinity) {
   const directory = join(root, "mail")
   const files = await readdir(directory, { withFileTypes: true }).catch(error => {
     if (error.code === "ENOENT") return []
@@ -15,7 +15,8 @@ export async function outbox(root: string, removeFor?: string) {
     const path = join(directory, file.name)
     try {
       const mail = JSON.parse(await readFile(path, "utf8")) as CodeMail
-      if (mail.expiresAt <= Date.now() || mail.to === removeFor) await unlink(path)
+      const retire = mail.to === removeFor && (!purpose || mail.purpose === purpose) && mail.expiresAt <= before
+      if (mail.expiresAt <= Date.now() || retire) await unlink(path)
       else if (!removeFor) messages.push(mail)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
