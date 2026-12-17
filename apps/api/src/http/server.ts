@@ -25,12 +25,12 @@ const respond = async (router: HttpRouter["Service"], request: Request): Promise
 }
 
 /**
- * The Bun HTTP server on loopback. Each request runs through the router; the
+ * The Bun HTTP server defaults to loopback. Each request runs through the router. The
  * server stops when the layer ends.
  */
 export const HttpServerLive = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { port, host } = yield* ApiConfig
+    const { port, host, origin, tls } = yield* ApiConfig
     const router = yield* HttpRouter
 
     const server = yield* Effect.acquireRelease(
@@ -38,6 +38,7 @@ export const HttpServerLive = Layer.effectDiscard(
         try: () =>
           Bun.serve({
             hostname: host,
+            ...(tls ? { tls } : {}),
             port,
             // Voice analysis can hold a request for minutes; an idle connection is otherwise closed sooner.
             idleTimeout: 255,
@@ -54,6 +55,6 @@ export const HttpServerLive = Layer.effectDiscard(
       return yield* new HttpListenError({ port, cause: new Error(`could not bind ${host}:${port}`) })
     }
 
-    yield* Effect.logInfo(`Somna API listening on http://localhost:${server.port}`)
+    yield* Effect.logInfo(`Somna API available at ${origin}`)
   })
 ).pipe(Layer.provide(HttpRouter.layer))

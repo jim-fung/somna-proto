@@ -14,8 +14,9 @@ export class InvalidConfig extends Schema.TaggedError<InvalidConfig>()("InvalidC
 
 export interface ApiConfigService {
   readonly port: number
-  /** Loopback only. The app is reached as http://localhost:<port>. */
-  readonly host: "127.0.0.1"
+  /** Plain HTTP is deliberately confined to loopback. */
+  readonly host: string
+  readonly tls?: { readonly cert: Buffer; readonly key: Buffer }
   readonly baseURL: string
   /** Local state: the embedded databases and the generated development secret. */
   readonly dataDirectory: string
@@ -34,6 +35,10 @@ export interface ApiConfigService {
 /**
  * Process settings from the environment:
  *   PORT                 listening port, default 4173
+ *   SOMNA_ORIGIN         explicit HTTPS origin for directly trusted TLS or a local reverse proxy
+ *   SOMNA_HOST           bind address, loopback unless explicitly set with a certificate and key
+ *   SOMNA_TLS_CERT       PEM file for direct HTTPS
+ *   SOMNA_TLS_KEY        matching key file
  *   SOMNA_DATA_DIR       where local state lives, default <repo>/.somna
  *   BETTER_AUTH_SECRET   session secret; generated and kept in the data directory when unset
  *   SOMNA_WHISPER_MODEL  whisper model file, default <repo>/.somna/models/ggml-small.bin;
@@ -50,6 +55,21 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
       const dataDirectory = resolve(
         yield* Config.String("SOMNA_DATA_DIR").pipe(Config.withDefault(join(repository, ".somna")))
       )
+      const host = yield* Config.String("SOMNA_HOST").pipe(Config.withDefault("127.0.0.1"))
+      const origin = yield* Config.String("SOMNA_ORIGIN").pipe(Config.withDefault(`http://localhost:${port}`))
+      const cert = yield* Config.String("SOMNA_TLS_CERT").pipe(Config.withDefault(""))
+      const key = yield* Config.String("SOMNA_TLS_KEY").pipe(Config.withDefault(""))
+      if (!URL.canParse(origin) || new URL(origin).origin !== origin ||
+        (!origin.startsWith("https://") && origin !== `http://localhost:${port}`)) {
+        return yield* new InvalidConfig({ key: "SOMNA_ORIGIN", reason: "expected a single HTTPS origin" })
+      }
+      if (!!cert !== !!key || (host !== "127.0.0.1" && !cert) || (cert && !origin.startsWith("https://"))) {
+        return yield* new InvalidConfig({ key: "SOMNA_HOST", reason: "non-loopback requires HTTPS, certificate and key" })
+      }
+      const tls = cert ? yield* Effect.try({
+        try: () => ({ cert: readFileSync(cert), key: readFileSync(key) }),
+        catch: () => new InvalidConfig({ key: "SOMNA_TLS_CERT", reason: "could not read certificate or key" })
+      }) : undefined
       const fromEnvironment = yield* Config.option(Config.Redacted("BETTER_AUTH_SECRET"))
       const authSecret = Option.isSome(fromEnvironment)
         ? fromEnvironment.value
@@ -62,13 +82,13 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
 
       return ApiConfig.of({
         port,
-        host: "127.0.0.1",
-        baseURL: `http://localhost:${port}`,
+        host, baseURL: origin,
+        ...(tls ? { tls } : {}),
         dataDirectory,
         journalPath: join(dataDirectory, "journal.db"),
         staticDirectory: join(repository, "dist"),
         authSecret,
-        origin: `http://localhost:${port}`,
+        origin,
         ffmpeg: Bun.which("ffmpeg") ?? "/opt/homebrew/bin/ffmpeg",
         whisper: Bun.which("whisper-cli") ?? "/opt/homebrew/bin/whisper-cli",
         whisperModel
