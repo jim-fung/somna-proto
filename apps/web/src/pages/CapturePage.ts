@@ -20,6 +20,7 @@ import {
 import { Journal, JournalCode, certainlyNotCommitted, describeCode } from "../journal/Journal.ts"
 import { ProbeJournal } from "../journal/Queries.ts"
 import { TagPicker } from "../journal/TagPicker.ts"
+import { Questions } from "../trainer/Questions.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 
@@ -260,6 +261,7 @@ export const CapturePage = Html.component({
         h.div.class("saved-text").children(words.map((line) => h.p.children(line))),
         dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
         h.span.class("saved-meta").children(formatStamp(dream.createdAt)),
+        Questions(h, { key: "questions:" + dream.id, props: { ownerId: h.props.ownerId, dream } }),
         h.div.class("saved-actions").children(
           Button(h, { variant: "tonal", onPress: CapturePageMessage.ClickedNewDream() }).children(Icon(h, Plus), "New dream"),
           Button(h, { variant: "quiet", onPress: CapturePageMessage.ClickedReturnToSleep() }).children(Icon(h, Moon), "Return to sleep")

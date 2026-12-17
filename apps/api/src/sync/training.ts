@@ -46,7 +46,9 @@ export function trainingStore(key: Uint8Array) {
     let next: TrainingRecord = { item, version }
     if (head) {
       const current = head.item
-      if (item.kind === "answer" && (quiet(item) && !quiet(current))) next = head
+      if (item.kind === "answer" && item.outcome === "offered" && !current.deleted) next = head
+      else if (item.kind === "answer" && current.outcome === "offered" && !head.conflict) next = { item, version }
+      else if (item.kind === "answer" && quiet(item) && !quiet(current) && !current.deleted) next = head
       else if (edit.base === head.version && edit.resolve) next = { item, version }
       else if (same(item, current) || head.conflict && same(item, head.conflict)) next = head
       else if (edit.base !== head.version || head.conflict) {

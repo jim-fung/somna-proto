@@ -59,7 +59,7 @@ export const History = Html.component({
   },
   view: (h, m) => {
     const { dreams, records } = h.props
-    const entries = liveItems(records, dreams).filter(i => i.kind === "practice" || i.kind === "answer")
+    const entries = liveItems(records, dreams).filter(i => i.kind === "practice" || i.kind === "answer" && i.outcome !== "offered")
       .sort((a,b) => b.at - a.at)
     const unresolved = records.filter(r => r.conflict)
     const filtered = m.filter ? entries.filter(i => i.technique === m.filter) : entries
@@ -90,7 +90,7 @@ export const History = Html.component({
       !filtered.length && h.p.class("tr-note").children("Exercises and Logbook answers will appear here. Reading a lesson adds nothing to your history."),
       filtered.map(i => h.article.key(i.id).class("tr-card").children(
         h.p.class("tr-eyebrow").children(i.kind === "answer" ? "Logbook" : "Practice", " · ", stamp(i.at)),
-        h.h3.children(i.technique ? library[i.technique].title : "Practice"),
+        h.h3.children(i.id.startsWith("answer:lucid:") ? "Lucidity" : i.technique ? library[i.technique].title : "Practice"),
         link(i),
         m.edit?.id === i.id ? h.div.class("tr-stack").children(
           h.label.class("mn-field").children(h.span.class("mn-label").children("When you practised"),

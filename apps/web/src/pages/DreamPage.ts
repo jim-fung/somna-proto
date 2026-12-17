@@ -22,6 +22,7 @@ import { GetDream, failureText } from "../journal/Status.ts"
 import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { Versions } from "../sync/Views.ts"
+import { Questions } from "../trainer/Questions.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { actOnTrash, trashAction } from "../privacy/Shared.ts"
 
@@ -363,6 +364,7 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       alert: true,
       children: ["Couldn't move this dream. Check the Logbook and try again."]
     }),
+    Questions(h, { key: "questions:" + dream.id, props: { ownerId, dream } }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {
       open: model.trashOpen,
