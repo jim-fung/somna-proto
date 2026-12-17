@@ -1,0 +1,44 @@
+import { Schema } from "effect"
+import type { Dream } from "./dream.ts"
+
+export const VoiceLanguage = Schema.Literals(["auto", "en", "nl"])
+export type VoiceLanguage = typeof VoiceLanguage.Type
+
+/** Audio stays local until a kept recording is explicitly submitted for a specific purpose. */
+export const VoiceItem = Schema.Struct({
+  id: Schema.String,
+  createdAt: Schema.Number,
+  mime: Schema.String,
+  durationMs: Schema.Number,
+  chunks: Schema.Number,
+  bytes: Schema.Number,
+  revision: Schema.Number,
+  state: Schema.Literals(["draft", "kept"]),
+  interrupted: Schema.Boolean,
+  tags: Schema.Array(Schema.String),
+  notes: Schema.String,
+  transcript: Schema.String,
+  tone: Schema.String,
+  toneApproved: Schema.Boolean
+})
+export type VoiceItem = typeof VoiceItem.Type
+
+export type VoicePatch = Partial<Pick<VoiceItem,
+  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved"
+>>
+export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags">
+
+/** One local writer. Sequence numbers start at zero. New recordings start as interrupted drafts. */
+export interface VoiceService {
+  begin(ownerId: string, start: VoiceStart): Promise<VoiceItem>
+  append(ownerId: string, id: string, sequence: number, data: Uint8Array, durationMs: number): Promise<VoiceItem>
+  update(ownerId: string, id: string, patch: VoicePatch, expectedRevision: number): Promise<VoiceItem>
+  keep(ownerId: string, id: string, expectedRevision: number): Promise<VoiceItem>
+  list(ownerId: string): Promise<ReadonlyArray<VoiceItem>>
+  get(ownerId: string, id: string): Promise<VoiceItem | null>
+  audio(ownerId: string, id: string): Promise<Blob>
+  /** Commit approved words/tags and remove the audio in one transaction. Replays return the original result. */
+  confirm(ownerId: string, id: string, expectedRevision: number, operationId: string, text: string, tags: ReadonlyArray<string>): Promise<Dream>
+  /** Explicit, irreversible discard. Never use as a fallback for a failed confirmation. */
+  discard(ownerId: string, id: string, expectedRevision: number): Promise<void>
+}
