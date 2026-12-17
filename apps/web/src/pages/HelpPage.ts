@@ -43,8 +43,15 @@ export const HelpPage = Html.component({
           ),
           Button(h, { variant: "tonal", onPress: HelpMessage.RequestedInstall() }).children(Icon(h, Smartphone), "Add to your home screen")
         ),
+        steps("Account access", [
+          "Create an account while online. Use the latest six-digit code within 10 minutes. Wait 30 seconds before resending. In the local preview the operator retrieves codes from a private inbox.",
+          "Forgot password? requests a separate code. A reset ends all sessions. Changing your password in Settings keeps the current session and locks the others when they reconnect.",
+          "Settings → Devices lets you name a phone or lock a lost one. An offline phone may still open its copy until it reconnects. A lock keeps the data for a later sign-in.",
+          "Clear this phone removes this account’s local journal and keys. Check sync first. Unsent changes and local drafts will be lost.",
+          "Delete account requires your password and a second confirmation. This is permanent. Keep the receipt while other devices reconnect and confirm removal. An unreachable device may keep its copy.",
+        ])(h),
         steps("What stays where", [
-          "Use a sample account, a unique password and fictional dreams. Audio is encrypted here. Local text and tags are readable in this browser profile.",
+          "Use fictional entries and a unique password. Each account’s local journal content and audio use separate encryption keys. Someone using an unlocked profile may read them. The server can read synced content.",
           "Sign in to the same account on each device. Kept dreams and recordings sync when Somna is open and connected. Drafts stay on the recording device.",
           "Settings → Sync shows progress and conflicting edits. Audio downloads are manual by default. Choose Last 7 days or Everything for automatic downloads on this phone.",
           "An expired session keeps the journal available here. Signing out locks it until you sign in again.",
@@ -54,11 +61,13 @@ export const HelpPage = Html.component({
           "During your sleep hours Somna opens dim, with Capture first.",
           "Type a word or tap a tag, then Keep. A tag on its own is enough.",
           "Choose Record voice and tap Start recording. Leave Somna open while you speak. You can tap tags as you go.",
+          "If you choose Hold to record in Settings, releasing keeps and syncs the take. Slide up for hands-free recording, then tap Stop to review a local draft.",
           "Tap Stop to listen. Check Awaiting review in the Logbook for local drafts and kept recordings."
         ])(h),
         steps("Voice and privacy", [
           "Recording works offline. Starting live transcription sends short clips to the Somna server before you save. Live text may miss words.",
           "After Keep recording, you can separately allow transcription and vocal tone detection. Check the words and confirm a tone only if it fits.",
+          "Offline, choose Queue and leave for an eligible saved recording. Cancel in the Logbook. Somna checks the account and recording after reconnecting. A request interrupted after sending needs a new attempt.",
           "Review & Wipe saves the chosen entry. Discard removes the recording without creating a dream. Both remove audio from your account when synced. Offline devices remove their copies when they reconnect."
         ])(h),
         steps("Retention and recovery", [
@@ -66,6 +75,12 @@ export const HelpPage = Html.component({
           "Approved suggestions expire in the cloud after 30 days by default. Choose Everywhere to remove device copies too. Your own notes and tags stay.",
           "Move a dream to Recently Deleted from its entry. In Settings, restore it within 30 days or delete it permanently. Sync before the deadline. Discarding audio is permanent.",
           "The server backs up your synced journal. Audio is excluded unless you turn it on. You can verify a backup in Settings. A server operator handles full recovery."
+        ])(h),
+        steps("Finding patterns and practising", [
+          "Find a dream searches this phone by words, tags and local date. Manage names and pins in Settings. Preview a merge to see which dreams it affects.",
+          "Open Patterns for a map or list. Personal dreams and the 25 fictional examples stay separate. Check the underlying dreams and group sizes before interpreting a connection.",
+          "Choose techniques in Trainer. You can practise independently, change how often prompts appear, or skip a question. History and Sleep let you correct practice and session links.",
+          "Keep Somna visible for daytime reminders and timers. Set, change and cancel wake-up alarms in your phone’s Clock. A suggested time does not count as practice.",
         ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {

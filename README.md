@@ -20,6 +20,31 @@ Open [Somna on localhost](http://localhost:4173) in a browser with persistent st
 - `bun run build` bundles the application and database workers, copies the public assets and generates the offline cache manifest and service worker.
 - `bun run start` serves an existing build on loopback by default. Restart after a server change. Rebuild for client changes and close all open Somna windows before reopening to let a waiting service worker activate.
 
+## Account access and removal
+
+Create the account with a disposable address and a unique password of 12–128 characters. The first sign-in needs a verified address. A new signup has no session until verification and sign-in finish.
+
+**Local codes.** In another terminal, use the same data directory as the running server and request only the sample address you are using.
+
+```sh
+bun run mail dreamer@example.test
+```
+
+This operator-only command reads the private development inbox. Enter the newest six-digit code for the intended purpose. The code expires after ten minutes, is single-use and stops working after five wrong attempts. Wait 30 seconds between deliveries. A resend replaces the previous code. Avoid sharing the output or recording it in logs. No browser endpoint exposes the inbox.
+
+**Email delivery.** Leaving both `SOMNA_MAIL_URL` and `SOMNA_MAIL_TOKEN` unset selects the local inbox under the data directory. Both variables are required for an HTTPS relay. Somna sends a bearer-authenticated JSON POST with `to`, `purpose` (verify or reset), `code` and `expiresAt` in epoch milliseconds. Redirects are rejected. Partial configuration blocks delivery. The status route reports only the mode. No hosted relay has been selected or exercised. Before using personal information, verify the EU/EEA boundary for the entire route including logs, queues and operator access.
+
+| Action | What changes |
+| --- | --- |
+| Forgot password? | A reset code and new password end all sessions. The person signs in again. |
+| Settings → Password | The current password is required. The current session continues and other sessions are revoked. |
+| Settings → Devices | Rename an installation or request a lock on one or all other installations. Offline copies remain accessible until they receive the decision. |
+| Sign out and lock | Closes the local journal across tabs. When online it ends the current server session. Unlocking requires explicit sign-in. Ordinary session expiry alone retains local access. |
+| Clear this phone | Removes the current account’s local journal and recording keys, including unsent changes. Interrupted cleanup retries when Somna opens, including offline. Synced data stays on the server. |
+| Delete account | Requires a current password and a second deliberate confirmation. Permanently revokes sessions and retires the synced journal, recordings, practice and backup access. There is no 30-day account trash. |
+
+After deletion the signed-out screen shows an opaque receipt. Server completion and device acknowledgements are tracked separately. A device holding the status credential can learn only its own decision and acknowledge the matching revision. A deletion receipt cannot read a journal. Close and reopen Somna online to retry after an interrupted response. An unreachable installation or a lost status credential can leave the receipt pending indefinitely. Registering the address again creates a fresh identity.
+
 ## Use two devices
 
 For a local walkthrough, open [Somna](http://localhost:4173) in two independent browser profiles. Create a sample account in one and sign in to that account in the other. Two tabs in one profile share local storage.
@@ -52,12 +77,22 @@ Alternatively, keep Bun on loopback behind a local HTTPS reverse proxy. Set `SOM
 
 An expired server session leaves your local journal available. Signing out explicitly locks the journal across tabs in this browser profile. You need the Somna server and your password to sign back in. Unsaved text can be lost when a browser closes or discards the tab.
 
+## Patterns and practice
+
+**Logbook → Find a dream** filters current entries using words, displayed tags and a date on this device. The query stays out of URLs and the server. In Settings, pin tags, rename one or preview a merge. The catalogue keeps existing associations and avoids double-counting a dream after a merge.
+
+**Patterns** starts on a map. The list, combinations, trends, comparisons and contributing entries use the selected collection. The 25 fictional examples are separate from personal data. Group sizes are displayed so a small sample can be recognised. Associations do not demonstrate causation.
+
+**Trainer** includes Dream Signs, Reality Testing, Prospective Memory, MILD, Wake Back to Bed, WILD and Dream Stabilisation. Choose a routine and the frequency of optional questions. A skipped question is distinct from a negative answer. Use History to revisit practices and Sleep to adjust a suggested session. A practice only contributes to later dreams in its session. Practice can also be recorded without a dream.
+
+**Timing** keeps plans on the current installation. Fixed and bedtime-relative times, repeats, skips, timers and foreground reminders are planning tools. Keep Somna visible for cues. Set and cancel actual alarms in the phone’s Clock. A plan alone earns no practice. Background push delivery is unverified and disabled.
+
 ## Record, review and wipe
 
-1. Select **Capture → Record voice**. Tap **Start recording** and allow microphone access. Add pinned feelings while speaking. This path records locally, even offline. Keep the page in front. Somna requests a screen wake lock where available and stops if the page becomes hidden. Check the draft if a call, storage error or interruption cuts a recording short. Only completed checkpoints can be recovered.
+1. Select **Capture → Record voice**. Tap **Start recording** and allow microphone access. Add pinned feelings while speaking. This path records locally, even offline. Keep the page in front. Somna requests a screen wake lock where available and stops if the page becomes hidden. Check the draft if a call, storage error or interruption cuts a recording short. Only completed checkpoints can be recovered. The optional **Hold to record** preference keeps and syncs a complete take on release. Slide up for hands-free recording and use Stop to review a local draft. Tap recording remains available.
 2. For a live preview, choose **Live transcription → Start live recording** instead. This grants permission for one take. The browser sends complete clips of roughly six seconds to the Somna server. **Turn off live text** stops sending and keeps the recording going. Loss of connectivity also stops sending. Missed speech and the final partial clip stay out of the preview. Check coverage in Review.
 3. Tap **Stop**, listen, then **Keep recording**, leave a draft or discard. **Logbook → Awaiting review** lists both drafts and kept recordings. Keep starts automatic sync independently of voice analysis. Cloud audio stays until confirmation or discard by default. Discard removes the recording across your account when synced and skips Recently Deleted.
-4. On a kept recording, choose **Transcribe** or **Detect tone** separately. Each action sends the whole saved audio to the Bun server with permission. You can remember each permission separately and forget it from Review. Offline requests wait while this review screen stays open. Cancel or leave to stop waiting. An interrupted transmission needs a fresh action.
+4. On a kept recording, choose **Transcribe** or **Detect tone** separately. Each action sends the whole saved audio to the Bun server with permission. You can remember each permission separately and forget it from Review. Offline requests wait while Review stays open. For a first suggestion with no unsaved edits, choose **Queue and leave** to keep a one-use request on this device across restarts. The Logbook shows pending requests and cancellation. The next foreground sync checks the account, recording revision, availability and deadline. An interrupted transmission needs a fresh action. Existing words are never overwritten by the queue.
 5. Check the words. Auto mode detects English or Dutch and can switch languages at pauses. It can miss changes within a phrase. You can select one language and try again. Tone suggestions describe volume and pauses, can be withheld on unclear recordings, and need explicit confirmation after any edit.
 6. **Review later** saves the review and queues it for sync. **Review & Wipe** shows the words, tags and approved suggestions that will remain. **Back to editing** retains the audio. **Save and wipe audio** commits the entry and removes local audio rows together. The app then removes and checks the recording key. If that step fails, retry key removal.
 
@@ -108,11 +143,11 @@ First use checks the staged files and current recovery evidence again. Devices f
 ## Where the data lives
 
 - **Accounts** use Better Auth with email and password on a local Bun server. The server stores its Turso database and development session secret in `.somna/` by default. Override the directory with `SOMNA_DATA_DIR`. The development setup sends no email.
-- **Journal entries** live in this browser’s origin-private storage. The database worker writes the entry, a save receipt and a pending operation together. Local journal text, tags and review notes lack application-level encryption. The server stores encrypted revision values, proposals and receipts in `dreams.db`. Account and entry identifiers, versions and transfer metadata remain visible to the server.
+- **Journal entries** live in this browser’s origin-private storage. The database worker writes the entry, a save receipt and a pending operation together. Schema 6 encrypts local text, tags, review material, practice notes and outcomes, conflicts and save payloads using a non-exportable AES-GCM key per account in IndexedDB. Ownership, relationships, time, sizes, device preferences and scheduling metadata remain visible. A missing key blocks the affected copy. Check another device before clearing, then sign in again to recover synced data. This cannot recover unsent work. The migration checkpoints the write-ahead log. A pre-upgrade tag was still found in unused page space in a disposable copy. Use fresh browser profiles for trials. The server stores encrypted revision values, proposals and receipts in `dreams.db`. Account and entry identifiers, versions and transfer metadata remain visible to the server.
 - **Recordings** are checkpointed as AES-GCM encrypted BLOBs in the browser’s Turso database. Each take uses its own non-exportable key in IndexedDB. This protects the audio separately from the journal. People with access to the open browser profile can still play recordings. Removing audio and its key does not establish forensic erasure of device storage.
 - **Audio sync** uses encrypted BLOBs in a separate server `audio.db`. Uploads up to 96 MiB use 256 KiB parts and resume with missing pieces. Somna checks the complete SHA-256 digest on upload and download. Incomplete transfers expire after 24 hours. An eligible original can start again. No audio enters a WebSocket notice or the service worker cache.
 - **Server keys** are managed by the server, which can read the synchronized content. A development server generates `.somna/sync.key` on first use or accepts a persistent 64-hex-character `SOMNA_SYNC_KEY`. This is separate from `BETTER_AUTH_SECRET`. Keep that key safe across restarts. Losing it makes encrypted server data unreadable. The default development key lives alongside the databases.
-- **Voice processing** runs on the same origin. Analysis accepts up to ten minutes and 24 MiB. The server pipes input to FFmpeg and Whisper. MP4 decoding can use [temporary seek storage](https://ffmpeg.org/ffmpeg-protocols.html#cache). There is no external speech provider in this build.
+- **Voice processing** runs on the same origin. Analysis accepts up to ten minutes and 24 MiB. The server runs up to two concurrent private Bun workers. They pipe audio to FFmpeg and use Whisper for transcription. A disconnected request, ended live grant or revoked session interrupts processing. A crashed worker can be replaced once after a fresh permission check. MP4 decoding can use [temporary seek storage](https://ffmpeg.org/ffmpeg-protocols.html#cache). There is no external speech provider in this build.
 - **Live history** stores timing, receipt status and recording identifiers locally, independently of audio. No sound or words are in those receipts. Old receipts are pruned on the next live attempt after 30 days. The Somna server holds a short-lived, ordered transcription grant. A missing end receipt is shown as unconfirmed. This is separate from verifying removal on a hosted service.
 - **Offline assets** belong to the service worker. The private API bypasses the static cache. Let the initial setup finish online before trying to reopen offline.
 
@@ -124,7 +159,8 @@ The server removes expired suggestions from synced results, stored versions, pro
 | --- | --- |
 | `apps/web` | Effect UI pages, routes, install assets, account-scoped sync and theme bootstrap |
 | `packages/ui` | Moonlight controls, theme rules, illustrations and icons |
-| `packages/domain` | Shared validation of journal entries and save intents |
+| `packages/domain` | Shared validation of journal entries, recording state, practice, retention and sync |
+| `apps/worker` | Private request-scoped server analysis workers, separate from the browser workers |
 | `packages/audio/browser` | Foreground microphone capture, checkpoints, live tags and interruption handling |
 | `packages/ai` | Server audio decoding, multilingual Whisper transcription and acoustic analysis |
 | `packages/database/browser` | Turso WASM worker, write ownership, operation receipts and pending changes |
@@ -135,4 +171,4 @@ The server removes expired suggestions from synced results, stored versions, pro
 
 ## Scope of this build
 
-This preview uses a single Bun process. Browser deadlines rely on the device clock until reconciliation. Independent off-host storage, protection against clock or storage rollback, production key custody and removal receipts from every device remain open. The recovery command restores journal data for existing accounts. Password resets, email verification and full account removal are separate work. There is no hosted EU/EEA deployment. Installation, cross-device playback, microphone behavior, interruption recovery and storage durability still need checks on physical Android phones and iPhones.
+This preview runs on one Bun host. Browser deadlines rely on the device clock until reconciliation. Independent off-host storage, rollback protection, production key custody and evidence from unreachable devices remain open. The recovery command restores journal data for existing accounts. The hosted EU/EEA environment and email relay remain undecided. Real Android and iPhone installation, microphone interruptions, background behavior, accessibility and storage durability still need a physical trial.
