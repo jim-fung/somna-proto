@@ -94,6 +94,26 @@ export const Recordings = Html.component({
 
 const Playback = UiSchema.TaggedEnum({ Ready: { url: Schema.String }, Failed: {} })
 
+// Chrome can omit the WebM duration when recording to chunks. Asking the paused
+// player to seek beyond the end makes it find the final timestamp. No autoplay.
+function playbackSource(blob: Blob) {
+  const url = URL.createObjectURL(blob)
+  const events = new AbortController()
+  const metadata = (event: Event) => {
+    const audio = event.target
+    if (!(audio instanceof HTMLAudioElement) || audio.currentSrc !== url ||
+        audio.duration !== Infinity || !audio.paused || audio.currentTime !== 0) return
+    audio.addEventListener("durationchange", () => {
+      if (audio.paused && Number.isFinite(audio.duration)) audio.currentTime = 0
+    }, { once: true, signal: events.signal })
+    audio.currentTime = 1e9
+  }
+  if (blob.type.startsWith("audio/webm")) {
+    document.addEventListener("loadedmetadata", metadata, { capture: true, signal: events.signal })
+  }
+  return { url, close: () => { events.abort(); URL.revokeObjectURL(url) } }
+}
+
 /** The URL lives for exactly one mounted player. No audio bytes go into UI state or history. */
 export const Player = Html.component({
   name: "ReviewPlayer",
@@ -115,9 +135,9 @@ export const Player = Html.component({
           Queue.offerUnsafe(queue, Playback.Failed())
           return
         }
-        const url = yield* Effect.acquireRelease(
-          Effect.sync(() => URL.createObjectURL(blob)),
-          (value) => Effect.sync(() => URL.revokeObjectURL(value))
+        const { url } = yield* Effect.acquireRelease(
+          Effect.sync(() => playbackSource(blob)),
+          (source) => Effect.sync(source.close)
         )
         Queue.offerUnsafe(queue, Playback.Ready({ url }))
         yield* Effect.never
