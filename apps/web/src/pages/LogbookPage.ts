@@ -105,6 +105,10 @@ export const LogbookPage = Html.component({
                   )
                 )
         }),
+        h.a.class("tr-invitation").attr("href", AppRoute.Trainer.href()).children(
+          h.strong.children("Interested in lucid dreaming?"),
+          h.span.children("Explore the Trainer →")
+        ),
         h.div.class("placeholders").children(
           h.div.class("placeholder-card").children(
             Icon(h, Sparkles),

@@ -14,6 +14,7 @@ export const AppRoute = Route.union({
   Logbook: Route.make("/logbook"),
   Dream: Route.make("/dreams/:id", { params: { id: Schema.String } }),
   Patterns: Route.make("/patterns"),
+  Trainer: Route.make("/trainer"),
   Settings: Route.make("/settings"),
   SignIn: Route.make("/signin"),
   Help: Route.make("/help"),

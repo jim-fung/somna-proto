@@ -1,4 +1,6 @@
-import { BookOpen, ChartNoAxesColumn, Pencil, Settings } from "lucide"
+import { BookOpen, ChartNoAxesColumn, MoonStar, Pencil, Settings } from "lucide"
+import { TrainerPage } from "./pages/TrainerPage.ts"
+import { ListTraining, SaveTraining } from "./trainer/Data.ts"
 import { Effect, Schedule, Schema, Stream } from "effect"
 import type { IconNode } from "lucide"
 import { Component, Head, Query, Router, Subscription, UiSchema } from "effect/ui"
@@ -80,6 +82,7 @@ const AccountGate = Html.component({
         Logbook: () => LogbookPage(h, { key: path, props: journalProps }),
         Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
+        Trainer: () => TrainerPage(h, { key: path, props: { ownerId, theme } }),
         Settings: () => SettingsPage(h, { key: path, props: journalProps }),
         SignIn: () => null,
         Help: () => null,
@@ -87,7 +90,7 @@ const AccountGate = Html.component({
       })
     )
   }
-}).pipe(Component.provide([Query.layer(), journalLayers, RefreshJournal.layer]))
+}).pipe(Component.provide([Query.layer(), journalLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
 
 /** A neutral surface with no journal content, shown while access is checked. */
 const Shield = <M>(h: Html.H<M>) =>
@@ -109,8 +112,9 @@ const TabBar = (h: Html.H<typeof AppMessage.Type>, route: AppRoute, sleep: boole
   const at = (tag: AppRoute["_tag"]) => route._tag === tag
   return h.nav.class("tabbar").attr("aria-label", "Somna").children(
     link(AppRoute.Logbook.href(), "Logbook", at("Logbook") || at("Dream") || at("SignIn") || at("Review") || at("ReviewQueue") || (at("Home") && !sleep), BookOpen),
-    link(AppRoute.Capture.href(), "Capture", at("Capture") || at("Record") || (at("Home") && sleep), Pencil, true),
     link(AppRoute.Patterns.href(), "Patterns", at("Patterns"), ChartNoAxesColumn),
+    link(AppRoute.Capture.href(), "Capture", at("Capture") || at("Record") || (at("Home") && sleep), Pencil, true),
+    link(AppRoute.Trainer.href(), "Trainer", at("Trainer"), MoonStar),
     link(AppRoute.Settings.href(), "Settings", at("Settings"), Settings)
   )
 }
@@ -199,6 +203,7 @@ export const App = Html.component({
       Logbook: () => null,
       Dream: () => null,
       Patterns: () => null,
+      Trainer: () => null,
       Settings: () => null,
       SignIn: () => null
     })
