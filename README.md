@@ -19,6 +19,7 @@ Open [Somna on localhost](http://localhost:4173) in a browser with persistent st
 - `bun run check` checks the TypeScript sources using Effect tsgo.
 - `bun run build` bundles the application and database workers, copies the public assets and generates the offline cache manifest and service worker.
 - `bun run start` serves an existing build on loopback by default. Restart after a server change. Rebuild for client changes and close all open Somna windows before reopening to let a waiting service worker activate.
+- **Settings → Offline access** checks the shell and the current account’s local journal. **Repair offline files** fetches missing files matching the installed build while online. If a newer build is waiting, finish active work, close every Somna tab and reopen. A prior client cannot read a newer journal schema.
 
 ## Account access and removal
 

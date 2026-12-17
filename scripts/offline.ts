@@ -60,17 +60,19 @@ if (!worker.success) {
 console.log(`built ${WORKER_FILE}`)
 
 // Precache: every file a restart needs. Source maps stay online-only.
-const entries: Array<{ url: string; revision: string }> = []
+const entries: Array<{ url: string; integrity: string }> = []
 for (const file of await listFiles(dist)) {
   const rel = relative(dist, file)
   if (rel === "sw.js" || rel.endsWith(".map")) continue
   const content = await readFile(file)
-  entries.push({ url: `/${rel.split("/").map(encodeURIComponent).join("/")}`, revision: sha256(content).slice(0, 16) })
+  const integrity = "sha256-" + createHash("sha256").update(content).digest("base64")
+  entries.push({ url: `/${rel.split("/").map(encodeURIComponent).join("/")}`, integrity })
 }
-const urls = new Map(entries.map((entry) => [entry.url, entry.revision]))
+const urls = new Set(entries.map((entry) => entry.url))
 for (const required of [
   "index.html", "help.html", "manifest.webmanifest", "theme-boot.js", "styles.css", "patterns.css", "main.js",
   "voice-capture.css", "review.css",
+  "account.css", "sync.css", "privacy.css", "trainer.css", "timing.css", "sessions.css", "exercises.css",
   "icon-192.png", "icon-512.png", "apple-touch-icon.png", "icon-maskable-512.png", "icon.svg",
   "db-worker.js", WORKER_FILE, WASM_FILE,
 ]) {
@@ -86,11 +88,14 @@ const SHELL = "/index.html";
 const PRECACHE = ${JSON.stringify(entries)};
 // Anything under /api/ is private or authenticated and is never touched here.
 const BYPASS = /^\\/api(?:\\/|$)/;
+const asset = entry => new Request(entry.url, {
+  integrity: entry.integrity, credentials: "omit", mode: "same-origin", cache: "reload", redirect: "error"
+});
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((cache) => cache.addAll(PRECACHE.map((entry) => entry.url)))
+      .then((cache) => cache.addAll(PRECACHE.map(asset)))
       .catch(async (error) => {
         await caches.delete(CACHE);
         throw error;
@@ -106,21 +111,24 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// A new build waits until every old tab is gone, or a page that is idle asks it to take over.
+// Always let existing tabs finish their recording, review and sync first.
 self.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || typeof data !== "object") return;
-  if (data.type === "SKIP_WAITING") self.skipWaiting();
   if (data.type === "SOMNA_STATUS" && event.source) {
     event.waitUntil(
-      caches.open(CACHE)
-        .then((cache) => Promise.all(PRECACHE.map((entry) => cache.match(entry.url))))
-        .then((found) => ({
-          type: "SOMNA_STATUS",
-          revision: REVISION,
-          missing: PRECACHE.filter((_, index) => !found[index]).map((entry) => entry.url),
-        }))
-        .then((status) => event.source.postMessage(status)),
+      caches.open(CACHE).then(async cache => {
+        const found = await Promise.all(PRECACHE.map(entry => cache.match(entry.url)));
+        let missing = PRECACHE.filter((_, index) => !found[index]);
+        if (data.repair === true && missing.length) {
+          // addAll is atomic. Never mix a new release into an older shell.
+          try { await cache.addAll(missing.map(asset)); missing = []; } catch {}
+        }
+        event.source.postMessage({
+          type: "SOMNA_STATUS", revision: REVISION,
+          missing: missing.map(entry => entry.url), waiting: !!self.registration.waiting
+        });
+      }),
     );
   }
 });
@@ -134,6 +142,12 @@ self.addEventListener("fetch", (event) => {
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(url, { ignoreSearch: true });
       if (cached) return cached;
+      const entry = PRECACHE.find(item => item.url === url.pathname);
+      if (entry) {
+        const fresh = await fetch(asset(entry));
+        if (fresh.ok) await cache.put(entry.url, fresh.clone()).catch(() => undefined);
+        return fresh;
+      }
       if (request.mode === "navigate") {
         const shell = await cache.match(SHELL);
         if (shell) return shell;

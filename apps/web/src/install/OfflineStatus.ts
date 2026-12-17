@@ -18,7 +18,7 @@ const FilesState = Schema.Literals(["pending", "confirmed", "missing", "unconfir
 const StorageState = Schema.Literals(["pending", "ready", "busy", "failed"])
 
 /** `missing` counts app files the offline copy does not hold; only for "missing". */
-const FilesCheck = Schema.Struct({ state: FilesState, missing: Schema.Number })
+const FilesCheck = Schema.Struct({ state: FilesState, missing: Schema.Number, waiting: Schema.optionalKey(Schema.Boolean) })
 
 const OfflineStatusModel = Schema.Struct({
   mode: Mode,
@@ -37,6 +37,7 @@ const OfflineStatusMessage = UiSchema.TaggedEnum({
 const StatusReply = Schema.Struct({
   type: Schema.Literal("SOMNA_STATUS"),
   revision: Schema.String,
+  waiting: Schema.optionalKey(Schema.Boolean),
   missing: Schema.Array(Schema.String)
 })
 
@@ -47,7 +48,7 @@ const isHomeScreen = (): boolean =>
   window.matchMedia("(display-mode: standalone)").matches ||
   (navigator as Navigator & { readonly standalone?: boolean | undefined }).standalone === true
 
-const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (): Effect.fn.Return<
+const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (repair: boolean): Effect.fn.Return<
   typeof FilesCheck.Type
 > {
   if (!("serviceWorker" in navigator)) return { state: "unconfirmed", missing: 0 }
@@ -64,7 +65,7 @@ const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (
       const reply = Schema.decodeUnknownOption(StatusReply)(event.data)
       if (Option.isNone(reply)) return
       const missing = reply.value.missing.length
-      settle({ state: missing === 0 ? "confirmed" : "missing", missing })
+      settle({ state: missing === 0 ? "confirmed" : "missing", missing, waiting: reply.value.waiting === true })
     }
     const settle = (outcome: typeof FilesCheck.Type) => {
       if (timer !== undefined) clearTimeout(timer)
@@ -74,7 +75,7 @@ const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (
     timer = setTimeout(() => settle({ state: "unconfirmed", missing: 0 }), STATUS_TIMEOUT_MS)
     container.addEventListener("message", onMessage)
     try {
-      controller.postMessage({ type: "SOMNA_STATUS" })
+      controller.postMessage({ type: "SOMNA_STATUS", repair: repair && navigator.onLine })
     } catch {
       settle({ state: "unconfirmed", missing: 0 })
     }
@@ -101,12 +102,12 @@ const probeStorage = Effect.fn("OfflineStatus.probeStorage")(function* (ownerId:
 })
 
 class CheckOffline extends Command.Service<CheckOffline>()("somna/install/CheckOffline", {
-  args: { ownerId: Schema.String },
+  args: { ownerId: Schema.String, repair: Schema.Boolean },
   success: OfflineStatusMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
-    return ({ ownerId }) =>
-      Effect.all([askServiceWorker(), probeStorage(ownerId)], { concurrency: 2 }).pipe(
+    return ({ ownerId, repair }) =>
+      Effect.all([askServiceWorker(repair), probeStorage(ownerId)], { concurrency: 2 }).pipe(
         Effect.map(([files, storage]) => OfflineStatusMessage.CheckedOffline({
           mode: isHomeScreen() ? "homeScreen" : "browser", files, storage
         }))
@@ -122,8 +123,8 @@ const describeFiles = (model: OfflineStatusModel): string => {
       return "App files are saved for offline use."
     case "missing":
       return model.files.missing === 1
-        ? "One app file is missing. Reopen Somna while online."
-        : `${model.files.missing} app files are missing. Reopen Somna while online.`
+        ? "One app file is missing. Repair it while online."
+        : `${model.files.missing} app files are missing. Repair them while online.`
     case "unconfirmed":
       return "The offline copies could not be confirmed. Check again while online."
   }
@@ -166,10 +167,10 @@ export const OfflineStatus = Html.component({
 }).make({
   init: pending,
   update: {
-    RequestedCheck: ($) => $.run(CheckOffline.make({ ownerId: $.props.ownerId })),
+    RequestedCheck: ($) => $.run(CheckOffline.make({ ownerId: $.props.ownerId, repair: false })),
     CheckedOffline: ($, { mode, files, storage }) => $.evolve({ mode, files, storage }),
     ClickedRefresh: ($) =>
-      $.evolve({ files: { state: "pending", missing: 0 }, storage: "pending" }).run(CheckOffline.make({ ownerId: $.props.ownerId }))
+      $.evolve({ files: { state: "pending", missing: 0 }, storage: "pending" }).run(CheckOffline.make({ ownerId: $.props.ownerId, repair: true }))
   },
   subscriptions: () => [Subscription.make("check", Stream.make(OfflineStatusMessage.RequestedCheck()))],
   view: (h, model) =>
@@ -181,12 +182,14 @@ export const OfflineStatus = Html.component({
           : "Opened in a browser tab. Check again in the home screen app after installing."
       ),
       h.p.class("settings-help").children(describeFiles(model)),
+      model.files.waiting && h.p.class("settings-help").children(
+        "An update is ready. Finish recording, save your work and let sync finish. Close every Somna tab and window, then reopen the app."),
       h.p.class("settings-help").children(describeStorage(model.storage)),
       h.p.class("settings-help").children(describeReadiness(model)),
       Button(h, {
         onPress: OfflineStatusMessage.ClickedRefresh(),
         size: "sm",
         disabled: h.isRunning(CheckOffline)
-      }).children("Check again")
+      }).children(model.files.state === "missing" ? "Repair offline files" : "Check again")
     )
 }).pipe(Component.provide(CheckOffline.layer))

@@ -55,6 +55,7 @@ export const HelpPage = Html.component({
           "Sign in to the same account on each device. Kept dreams and recordings sync when Somna is open and connected. Drafts stay on the recording device.",
           "Settings → Sync shows progress and conflicting edits. Audio downloads are manual by default. Choose Last 7 days or Everything for automatic downloads on this phone.",
           "An expired session keeps the journal available here. Signing out locks it until you sign in again.",
+          "Settings → Offline access checks this installation. Repair missing app files while online. If an update is waiting, finish recording and save before closing every Somna window.",
           "Clearing site data can erase drafts, unsent changes and private copies. Backups cover synced data only."
         ])(h),
         steps("Night capture", [
