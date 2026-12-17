@@ -103,9 +103,10 @@ export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonl
     case "failed":
       return {
         tone: "bad",
-        text: state.message === "" ? "Sync stopped. Your changes are safe on this phone." : state.message
+        text: state.message === "" ? "Sync stopped. Check local storage before retrying." : state.message
       }
     default:
+      if (state.conflicts.length) return { tone: "wait", text: "Conflicting edits · Review in Settings" }
       return {
         tone: "ok",
         text: state.pending > 0

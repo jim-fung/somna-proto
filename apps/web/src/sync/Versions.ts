@@ -3,7 +3,7 @@ import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Notice, Spinner } from "../../../../packages/ui/src/index.ts"
 import { SyncRecord } from "../../../../packages/domain/src/sync.ts"
-import { paragraphs } from "../domain/Dream.ts"
+import { firstLine, paragraphs, parseDream } from "../domain/Dream.ts"
 import * as Runtime from "./Runtime.ts"
 import { formatWhen } from "./Shared.ts"
 import { onReplicaChange } from "./Session.ts"
@@ -44,7 +44,10 @@ class LoadHistory extends Command.Service<LoadHistory>()("somna/sync/History", {
 const whenOf = (record: SyncRecord): number => record.dream?.updatedAt ?? record.recording?.createdAt ?? 0
 
 const labelOf = (record: SyncRecord): string => {
-  if (record.dream !== null) return record.dream.text.split("\n").find((line) => line.trim() !== "")?.trim() || "Untitled"
+  if (record.dream !== null) {
+    const { title, body } = parseDream(record.dream.text)
+    return firstLine(body || title) || record.dream.tags.join(" · ") || "Untitled"
+  }
   if (record.recording !== null) {
     const notes = record.recording.notes.split("\n").find((line) => line.trim() !== "")?.trim()
     return notes === undefined ? "Recording" : `Recording · ${notes}`
@@ -110,9 +113,12 @@ export const Versions = Html.component({
                   record.ready ? "Audio verified" : "Audio not verified"
                 ),
                 record.wiped && h.span.class("sy-chip").children("Audio removed"),
-                record.conflicts.length > 0 && h.p.class("settings-help").children(
-                  record.conflicts.length === 1 ? "1 alternative was not chosen." : `${record.conflicts.length} alternatives were not chosen.`
-                )
+                record.conflicts.map((alternative, index) =>
+                  alternative.dream !== null && h.div.class("sy-side").children(
+                    h.h4.class("sy-side-title").children(`Alternative ${index + 1} at this revision`),
+                    h.p.class("sy-side-text").children(alternative.dream.text),
+                    h.div.class("sy-side-tags").children(alternative.dream.tags.map(tag => h.span.class("mn-tag").children(tag)))
+                  ))
               )
             )
           )

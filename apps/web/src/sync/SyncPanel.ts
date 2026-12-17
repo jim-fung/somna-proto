@@ -80,6 +80,18 @@ const conflictIn = (status: SyncStatus | null, id: string): SyncRecord | null =>
 const unionTags = (record: SyncRecord): ReadonlyArray<string> =>
   normalizeTags([record, ...record.conflicts].flatMap((value) => [...tagsOf(value)]))
 
+/** Bring the conflicting words into the editor together. Avoid repeating a
+ * shared opening, while retaining repeated paragraphs within a single draft.
+ * Suggestions keep their own approval and expiry, outside the notes. */
+const combinedText = (record: SyncRecord) => {
+  const versions = [...new Set([record, ...record.conflicts].map(v => textOf(v).trim()).filter(Boolean))]
+  const first = versions[0] ?? ""
+  const opening = first.split("\n\n")[0]
+  return [first, ...versions.slice(1).map(text =>
+    text.startsWith(opening + "\n\n") ? text.slice(opening.length).trim() : text
+  )].filter(Boolean).join("\n\n")
+}
+
 /** The combined version, written onto the current value. A wipe is preserved; a recording never returns after one. */
 const combinedValue = (record: SyncRecord, text: string, tags: ReadonlyArray<string>): SyncValue => {
   const base = valueOf(record)
@@ -146,7 +158,7 @@ export const SyncPanel = Html.component({
       const record = conflictIn($.model.status, id)
       return record === null
         ? $.model
-        : $.set({ ...$.model, combined: { id, version: record.version, text: textOf(valueOf(record)), tags: [...unionTags(record)] } })
+        : $.set({ ...$.model, combined: { id, version: record.version, text: combinedText(record), tags: [...unionTags(record)] } })
     },
     UpdatedCombinedText: ($, { text }) =>
       $.model.combined === null ? $.model : { ...$.model, combined: { ...$.model.combined, text } },
@@ -234,6 +246,7 @@ export const SyncPanel = Html.component({
             Button(h, { variant: "quiet", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedCombine({ id: record.id }) }).children("Combine")
           ),
           open && h.div.class("sy-combine").children(
+            h.p.class("settings-help").children("The editor includes words and tags from both sides. Remove repeated or unwanted details before saving."),
             [record, ...record.conflicts].some((v) => v.dream?.voice || v.recording?.tone || v.recording?.transcript) && h.p.class("settings-help").children(
               "Combining changes only your words and tags. The current transcript and tone choice stay as shown."
             ),
