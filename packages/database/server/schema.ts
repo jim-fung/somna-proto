@@ -1,0 +1,64 @@
+import type { Generated, ColumnType } from "kysely"
+
+/** Dates are ISO text and booleans are 0 or 1; Better Auth converts both. */
+type DateText = string
+type Bit = ColumnType<number, number | undefined, number>
+
+export interface UserTable {
+  id: string
+  name: string
+  email: string
+  emailVerified: Bit
+  image: string | null
+  createdAt: DateText
+  updatedAt: DateText
+}
+
+export interface SessionTable {
+  id: string
+  expiresAt: DateText
+  token: string
+  createdAt: DateText
+  updatedAt: DateText
+  ipAddress: string | null
+  userAgent: string | null
+  userId: string
+}
+
+export interface AccountTable {
+  id: string
+  accountId: string
+  providerId: string
+  userId: string
+  accessToken: string | null
+  refreshToken: string | null
+  idToken: string | null
+  accessTokenExpiresAt: DateText | null
+  refreshTokenExpiresAt: DateText | null
+  scope: string | null
+  password: string | null
+  createdAt: DateText
+  updatedAt: DateText
+}
+
+export interface VerificationTable {
+  id: string
+  identifier: string
+  value: string
+  expiresAt: DateText
+  createdAt: DateText
+  updatedAt: DateText
+}
+
+export interface MigrationTable {
+  name: Generated<string>
+  applied_at: number
+}
+
+export interface DatabaseSchema {
+  user: UserTable
+  session: SessionTable
+  account: AccountTable
+  verification: VerificationTable
+  somna_migration: MigrationTable
+}
