@@ -1,0 +1,196 @@
+import { Effect, Schema, Stream } from "effect"
+import { Command, Router, Subscription, UiSchema } from "effect/ui"
+import { voice } from "../../../../packages/database/browser/voice.ts"
+import { VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
+import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
+import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
+
+const Action = Schema.Literals(["keep", "later", "confirm", "discard"])
+const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
+const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave"])
+const Days = Schema.Literals([7, 30, 90])
+const Request = Schema.Struct({ purpose: Purpose, serial: Schema.Number, language: VoiceLanguage })
+const Outcome = Schema.Literals(["discard", "confirm", "later"])
+
+export const ReviewModel = Schema.Struct({
+  item: Schema.NullOr(VoiceItem),
+  loading: Schema.Boolean,
+  dirty: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  info: Schema.NullOr(Schema.String),
+  dialog: Schema.NullOr(Dialog),
+  leaving: Schema.NullOr(Router.Attempt),
+  saving: Schema.NullOr(Action),
+  outcome: Schema.NullOr(Outcome),
+  dreamId: Schema.NullOr(Schema.String),
+  online: Schema.Boolean,
+  language: VoiceLanguage,
+  permissions: Permissions,
+  request: Schema.NullOr(Request),
+  serial: Schema.Number,
+  suggestion: Schema.NullOr(Schema.Struct({ purpose: Purpose, value: Schema.String })),
+  edited: Schema.Boolean,
+  permanent: Schema.Boolean,
+  days: Days,
+  previewAt: Schema.Number,
+  uncertain: Schema.Boolean
+})
+export type ReviewModel = typeof ReviewModel.Type
+
+export const Message = UiSchema.TaggedEnum({
+  Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean },
+  Failed: { reason: Schema.String, uncertain: Schema.Boolean },
+  Reload: {},
+  Network: { online: Schema.Boolean },
+  ClickedAction: { action: Action },
+  Saved: { action: Action, item: Schema.NullOr(VoiceItem), dreamId: Schema.NullOr(Schema.String) },
+  UpdatedNotes: { text: Schema.String },
+  UpdatedTags: { tags: Schema.Array(Schema.String) },
+  UpdatedTranscript: { text: Schema.String },
+  UpdatedTone: { text: Schema.String },
+  ApprovedTone: {},
+  TogglePermanent: {},
+  UpdatedDays: { days: Days },
+  UpdatedLanguage: { language: VoiceLanguage },
+  Ask: { purpose: Purpose },
+  Allow: { purpose: Purpose, persist: Schema.Boolean },
+  Forget: { purpose: Purpose },
+  Preferences: { permissions: Permissions },
+  Prepared: { item: VoiceItem, purpose: Purpose, permissions: Permissions },
+  Result: { serial: Schema.Number, purpose: Purpose, value: Schema.String },
+  NoResult: { serial: Schema.Number, reason: Schema.String },
+  CancelRequest: {},
+  UseSuggestion: {},
+  DismissSuggestion: {},
+  CloseDialog: {},
+  Preview: { at: Schema.Number },
+  ShowDiscard: {},
+  TryLeave: { attempt: Router.Attempt },
+  Leave: {}
+})
+export type Message = typeof Message.Type
+
+export const initial: ReviewModel = {
+  item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
+  saving: null, outcome: null, dreamId: null, online: false, language: "auto",
+  permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
+  edited: false, permanent: false, days: 30, previewAt: 0, uncertain: false
+}
+
+export const finalContent = (model: ReviewModel, item: VoiceItem) => {
+  const personal = model.permanent && model.edited
+  const text = [personal ? item.transcript.trim() : "", item.notes.trim()].filter(Boolean).join("\n\n")
+  const transcript = personal ? "" : item.transcript.trim()
+  const tone = item.toneApproved ? item.tone.trim() : ""
+  const tags = normalizeTags(item.tags)
+  const approval: VoiceApproval | undefined = transcript || tone ? { transcript, tone, days: model.days } : undefined
+  const valid = !!(text || tags.length || approval) && text.length <= DREAM_LIMITS.textMaxLength &&
+    tags.length <= DREAM_LIMITS.maxTags && tags.every((t) => t.length <= DREAM_LIMITS.tagMaxLength)
+  return { text, tags, approval, valid }
+}
+
+const permissions = (ownerId: string) => ({
+  transcribe: remembered(ownerId, "transcribe"), tone: remembered(ownerId, "tone")
+})
+
+function reason(error: unknown): string {
+  if (error instanceof AnalysisIssue) return error.message
+  const code = error && typeof error === "object" && "code" in error ? error.code : null
+  switch (code) {
+    case "quota": return "This browser is out of room. Free space and try again."
+    case "busy": return "Another tab is using the journal. Close it and retry."
+    case "conflict": return "This recording has changed. Reopen it before making another change."
+    case "invalid": return "Check the length of your words and tags, then try again."
+    default: return "Couldn't verify the change. Check the recording and try again."
+  }
+}
+
+const failed = (error: unknown) => Message.Failed({ reason: reason(error), uncertain: false })
+export class Load extends Command.Service<Load>()("somna/review/Load", {
+  args: { ownerId: Schema.String, id: Schema.String }, success: Message
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
+    Effect.tryPromise(() => voice.get(ownerId, id)).pipe(Effect.match({
+      onSuccess: (item) => Message.Loaded({ item, permissions: permissions(ownerId), online: navigator.onLine }),
+      onFailure: (failure) => failed(failure.cause)
+    }))))
+}
+
+export class OpenPreview extends Command.Service<OpenPreview>()("somna/review/Preview", { success: Message }) {
+  static readonly layer = this.toLayer(Effect.succeed(() => Effect.sync(() => Message.Preview({ at: Date.now() }))))
+}
+
+export class StoreReview extends Command.Service<StoreReview>()("somna/review/Store", {
+  args: { ownerId: Schema.String, action: Action, item: VoiceItem, text: Schema.String, approval: Schema.NullOr(VoiceApproval) },
+  success: Message,
+  invalidates: () => [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, action, item, text, approval }) =>
+    Effect.tryPromise({
+      try: async () => {
+        const { id, revision, notes, tags, transcript, tone, toneApproved } = item
+        switch (action) {
+          case "discard":
+            await voice.discard(ownerId, id, revision)
+            return Message.Saved({ action, item: null, dreamId: null })
+          case "confirm": {
+            if (item.analysisUntil && item.analysisUntil <= Date.now() && (tone || transcript)) {
+              throw new AnalysisIssue("These suggestions expired. Reopen this recording to keep your notes.")
+            }
+            const operationId = "review-" + id + "-" + revision
+            const dream = await voice.confirm(ownerId, id, revision, operationId, text, normalizeTags(tags), approval ?? undefined)
+            return Message.Saved({ action, item: null, dreamId: dream.id })
+          }
+          case "later":
+            await voice.update(ownerId, id, { notes, tags, transcript, tone, toneApproved }, revision)
+            return Message.Saved({ action, item: null, dreamId: null })
+          case "keep":
+            return Message.Saved({ action, item: await voice.keep(ownerId, id, revision), dreamId: null })
+        }
+      },
+      catch: (error) => error
+    }).pipe(Effect.catch((error) => {
+      const code = error && typeof error === "object" && "code" in error ? error.code : ""
+      const uncertain = action === "confirm" && !(error instanceof AnalysisIssue) &&
+        !["conflict", "invalid", "quota", "operation_mismatch"].includes(String(code))
+      return Effect.succeed(Message.Failed({ reason: uncertain
+        ? "The save wasn't confirmed. Retry this same save to check its receipt."
+        : reason(error), uncertain }))
+    }))))
+}
+
+/** Pin the time limit to the first permission, even when a reply or connection is lost. */
+export class Permission extends Command.Service<Permission>()("somna/review/Permission", {
+  args: { ownerId: Schema.String, item: VoiceItem, purpose: Purpose, choice: Schema.Literals(["once", "remember", "forget"]) },
+  success: Message
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, item, purpose, choice }) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (choice !== "once") remember(ownerId, purpose, choice === "remember")
+        if (choice === "forget") return Message.Preferences({ permissions: permissions(ownerId) })
+        if (item.state !== "kept") throw new AnalysisIssue("Keep this recording before analysis.")
+        const prepared = item.analysisUntil ? item : await voice.update(ownerId, item.id,
+          { analysisUntil: Date.now() + 30 * DAY }, item.revision)
+        return Message.Prepared({ purpose, item: prepared, permissions: permissions(ownerId) })
+      },
+      catch: (error) => error
+    }).pipe(Effect.catch((error) => Effect.succeed(failed(error)))) ))
+}
+
+/** Exiting, cancelling or signing out interrupts the scoped fetch. A late reply cannot replace edits. */
+export const processing = (ownerId: string, item: VoiceItem, request: typeof Request.Type) =>
+  Subscription.make("voice-analysis", [ownerId, item.id, request.serial] as const, () =>
+    Stream.fromEffect(Effect.tryPromise({
+      try: (signal) => analyze(voice, { ownerId, item, purpose: request.purpose, language: request.language }, signal),
+      catch: (error) => error
+    }).pipe(
+      Effect.timeout("150 seconds"),
+      Effect.match({
+        onSuccess: (value) => Message.Result({ serial: request.serial, purpose: request.purpose, value }),
+        onFailure: (error) => Message.NoResult({
+          serial: request.serial, reason: error instanceof AnalysisIssue ? error.message :
+            "Analysis didn't finish. Your recording is still saved. Try again when connected."
+        })
+      })
+    )))

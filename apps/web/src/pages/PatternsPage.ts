@@ -278,7 +278,8 @@ export const PatternsPage = Html.component({
               h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
               h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", PatternsMessage.ClickedRetry()).children("Try again")
             ),
-          onSuccess: ({ value }) => {
+          onSuccess: ({ value: entries }) => {
+            const value = entries.filter((entry) => entry.text || entry.tags.length || entry.voice)
             if (value.length === 0) {
               return h.div.class("empty").children(
                 Reflection(h, { class: "empty-mark" }),

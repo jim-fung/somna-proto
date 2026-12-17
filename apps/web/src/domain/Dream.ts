@@ -14,7 +14,7 @@ export type Dream = typeof Dream.Type
 export const MAX_PINS = 4
 export const MAX_TITLE = 120
 
-type Words = { readonly text: string; readonly tags: ReadonlyArray<string> }
+type Words = Pick<Dream, "text" | "tags" | "voice">
 
 /**
  * How an entry's words are kept: an optional title, a blank line, then the
@@ -48,7 +48,9 @@ export const headingOf = (dream: Words): string => {
   const { title, body } = parseDream(dream.text)
   if (title !== "") return title
   if (body !== "") return firstLine(body)
-  return dream.tags.join(" · ")
+  if (dream.voice?.transcript) return firstLine(dream.voice.transcript)
+  if (dream.voice?.tone) return "Voice reflection"
+  return dream.tags.join(" · ") || "Suggestions expired"
 }
 
 /** Only the display heading falls back to tags. The user's words stay independent. */

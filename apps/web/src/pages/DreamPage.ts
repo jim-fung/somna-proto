@@ -289,12 +289,23 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       formatStamp(dream.createdAt),
       dream.revision > 1 ? ` · edited ${edited}` : ""
     ),
-    (title !== "" || text.length === 0) && h.h1.class("reading-title").children(title || "Tags only"),
+    (title !== "" || text.length === 0) && h.h1.class("reading-title").children(
+      title || (dream.voice ? "Voice entry" : dream.tags.length > 0 ? "Tags only" : "Suggestions expired")
+    ),
     text.length > 0 && h.div.class("reading-text").children(text.map((part) => h.p.children(part))),
+    dream.voice && h.section.class("vr-section vr-journal").children(
+      dream.voice.transcript && h.h2.class("vr-label").children("Transcript"),
+      dream.voice.transcript && h.p.class("vr-words").children(dream.voice.transcript),
+      dream.voice.tone && h.h2.class("vr-label").children("Vocal tone"),
+      dream.voice.tone && h.p.children(dream.voice.tone),
+      h.p.class("vr-note").children("Approved suggestions expire on this device on ",
+        new Date(dream.voice.expiresAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }), " local time.")
+    ),
     dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
     model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),
     h.div.class("reading-actions").children(
-      Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() }).children(Icon(h, Pencil), "Edit")
+      Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() })
+        .children(Icon(h, Pencil), dream.voice ? "Edit notes and tags" : "Edit")
     )
   )
 }
