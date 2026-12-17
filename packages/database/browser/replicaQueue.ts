@@ -34,6 +34,9 @@ export async function setEntity(tx: Executor, ownerId: string, id: string, patch
     sets.push("ready = ?")
     values.push(patch.ready ? 1 : 0)
   }
+  // enqueue() is also used for an existing row (migration, edit or wipe).
+  // An empty patch must leave its version and terminal fence intact.
+  if (!sets.length && await tx.get("SELECT 1 FROM replica_entities WHERE owner_id = ? AND id = ?", ownerId, id)) return
   let changed = 0
   if (sets.length > 0) {
     changed = (await tx.run(`UPDATE replica_entities SET ${sets.join(", ")} WHERE owner_id = ? AND id = ?`, ...values, ownerId, id)).changes
@@ -104,13 +107,9 @@ export async function backfill(tx: Executor): Promise<void> {
   // The latest pending journal operation of each entry already names its intent.
   const latest: Array<{ owner_id: string; id: string; operation_id: string }> = await tx.all(
     `SELECT o.owner_id, o.dream_id AS id, o.operation_id FROM outbox o
-     WHERE o.state = 'pending' AND o.updated_at = (SELECT MAX(x.updated_at) FROM outbox x WHERE x.owner_id = o.owner_id AND x.dream_id = o.dream_id)
-     GROUP BY o.owner_id, o.dream_id, o.operation_id`,
+     WHERE o.state = 'pending' AND o.seq = (SELECT MAX(x.seq) FROM outbox x WHERE x.owner_id = o.owner_id AND x.dream_id = o.dream_id)`,
   )
-  const seen = new Set<string>()
   for (const row of latest) {
-    if (seen.has(`${row.owner_id}\u0000${row.id}`)) continue
-    seen.add(`${row.owner_id}\u0000${row.id}`)
     await enqueue(tx, row.owner_id, row.id, row.operation_id, 0)
   }
   const unsent: Array<{ owner_id: string; id: string }> = await tx.all(

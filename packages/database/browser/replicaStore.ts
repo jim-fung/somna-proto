@@ -107,7 +107,7 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
 async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: Array<string>): Promise<void> {
   const entity = await entityOf(tx, ownerId, record.id)
   let isWiped = entity !== undefined && entity.wiped === 1
-  const queued: { operation_id: string } | undefined = await tx.get(
+  let queued: { operation_id: string } | undefined = await tx.get(
     "SELECT operation_id FROM replica_outbox WHERE owner_id = ? AND id = ?",
     ownerId,
     record.id,
@@ -123,35 +123,23 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     wiped.push(record.id)
     // An intent that also carries an entry keeps it: only its audio part is stale.
     const dream: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE id = ?", record.id)
-    if (!dream) await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
+    if (!dream) {
+      await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
+      queued = undefined
+    }
   }
 
-  await tx.run(
-    "INSERT OR IGNORE INTO replica_entities (owner_id, id, version, wiped, ready) VALUES (?, ?, ?, ?, ?)",
-    ownerId,
-    record.id,
-    record.version,
-    isWiped ? 1 : 0,
-    record.ready ? 1 : 0,
-  )
-  await tx.run(
-    "UPDATE replica_entities SET version = ?, wiped = ?, ready = ? WHERE owner_id = ? AND id = ?",
-    record.version,
-    isWiped ? 1 : 0,
-    record.ready ? 1 : 0,
-    ownerId,
-    record.id,
-  )
+  await replicaQueue.setEntity(tx, ownerId, record.id, { version: record.version, wiped: isWiped, ready: record.ready })
+  await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, record.id)
   if (record.conflicts.length > 0) {
+    // The server keeps both versions under one record; the page shows them until the person chooses.
     await tx.run(
-      "INSERT OR REPLACE INTO replica_conflicts (owner_id, id, version, record) VALUES (?, ?, ?, ?)",
+      "INSERT INTO replica_conflicts (owner_id, id, version, record) VALUES (?, ?, ?, ?)",
       ownerId,
       record.id,
       record.version,
       JSON.stringify(record),
     )
-  } else {
-    await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, record.id)
   }
 
   if (queued === undefined) {
@@ -171,7 +159,9 @@ export async function receive(db: Database, epoch: number, keys: VoiceKeys, owne
       const latest = new Map<string, SyncRecord>()
       for (const record of page.records) latest.set(record.id, record)
       for (const record of latest.values()) await applyRecord(tx, ownerId, record, wiped)
-      await tx.run("INSERT OR REPLACE INTO replica_cursor (owner_id, cursor) VALUES (?, ?)", ownerId, page.cursor)
+      // The cursor only moves with the page it belongs to.
+      await tx.run("DELETE FROM replica_cursor WHERE owner_id = ?", ownerId)
+      await tx.run("INSERT INTO replica_cursor (owner_id, cursor) VALUES (?, ?)", ownerId, page.cursor)
     })
     .immediate()
   for (const id of wiped) await finishRemoval(keys, ownerId, id)
@@ -240,8 +230,7 @@ export async function resolve(
       }
       if (value.dream !== null) await applyRemoteDream(tx, ownerId, value.dream)
       if (recording !== null) await installRemote(tx, ownerId, recording)
-      await tx.run("INSERT OR IGNORE INTO replica_entities (owner_id, id, version, wiped, ready) VALUES (?, ?, ?, 0, 0)", ownerId, id, version)
-      await tx.run("UPDATE replica_entities SET version = ? WHERE owner_id = ? AND id = ?", version, ownerId, id)
+      await replicaQueue.setEntity(tx, ownerId, id, { version })
       await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), version, true)
       await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
     })
