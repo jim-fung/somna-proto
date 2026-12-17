@@ -1,0 +1,56 @@
+import { Schema } from "effect"
+import { DreamSchema, DREAM_LIMITS } from "./dream.ts"
+import { VoiceItem } from "./voice.ts"
+
+const Id = Schema.String.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength))
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+// A recording's identity never changes. A terminal audio fence can accompany
+// either the dream that survived confirmation or an otherwise empty discard.
+const fields = {
+  dream: Schema.NullOr(DreamSchema),
+  recording: Schema.NullOr(VoiceItem),
+  wiped: Schema.Boolean
+}
+export const SyncValue = Schema.Struct(fields)
+export type SyncValue = typeof SyncValue.Type
+export const SyncRecord = Schema.Struct({
+  ...fields, id: Id, version: Count, ready: Schema.Boolean, conflicts: Schema.Array(SyncValue)
+})
+export type SyncRecord = typeof SyncRecord.Type
+export const SyncOperation = Schema.Struct({
+  id: Id, operationId: Id, base: Count, resolve: Schema.Boolean, value: SyncValue
+})
+export type SyncOperation = typeof SyncOperation.Type
+
+export const ChangePage = Schema.Struct({ cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord) })
+export type ChangePage = typeof ChangePage.Type
+
+export const MediaState = Schema.Struct({
+  id: Id, createdAt: Count, bytes: Count, local: Schema.Boolean, original: Schema.Boolean,
+  ready: Schema.Boolean, excluded: Schema.Boolean
+})
+export type MediaState = typeof MediaState.Type
+
+export const ReplicaState = Schema.Struct({
+  cursor: Count, pending: Schema.Array(SyncOperation), media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord)
+})
+export type ReplicaState = typeof ReplicaState.Type
+
+export const DownloadPolicy = Schema.Literals(["manual", "recent", "all"])
+export type DownloadPolicy = typeof DownloadPolicy.Type
+export const SyncStatus = Schema.Struct({
+  phase: Schema.Literals(["checking", "offline", "auth", "failed", "current"]),
+  pending: Count, lastChecked: Count, policy: DownloadPolicy,
+  media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord), message: Schema.String, transferring: Schema.String
+})
+export type SyncStatus = typeof SyncStatus.Type
+
+export const PART_BYTES = 256 * 1024
+export const MAX_VOICE_BYTES = 24 * 1024 * 1024
+export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const Manifest = Schema.Struct({
+  bytes: Count, sha256: Digest, transfer: Schema.String.check(Schema.isUUID(4)),
+  missing: Schema.Array(Count)
+})
+export type Manifest = typeof Manifest.Type
