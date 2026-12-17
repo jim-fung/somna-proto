@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option, Schema } from "effect"
-import { AnalysisBusy, AudioFailure, VoiceAnalysis, VoiceMode, demuxerFor } from "../../../packages/ai/src/index.ts"
+import { AnalysisBusy, AudioFailure, VoiceAnalysis, VoiceMode, demuxerFor, type VoiceInput } from "../../../packages/ai/src/index.ts"
 import { VoiceLanguage } from "../../../packages/domain/src/voice.ts"
 import { Accounts, type ServiceUnavailable } from "./accounts.ts"
 import { ApiConfig } from "./config.ts"
@@ -133,6 +133,22 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         return account.user.id
       })
 
+      // Check again after upload and before replacing a crashed local worker.
+      // Busy, cancellation, bad media and ordinary tool failures are never retried.
+      const dispatch = Effect.fn("VoiceApi.dispatch")(function* (request: Request, input: VoiceInput,
+        current: () => boolean = () => !request.signal.aborted) {
+        const once = Effect.gen(function* () {
+          yield* authorize(request)
+          if (!current()) return yield* rejection(403, "invalid_live_attempt")
+          return yield* analysis.analyze(input)
+        })
+        return yield* once.pipe(
+          Effect.catchIf(failure => failure._tag === "AudioFailure" && failure.tool === "worker" && current(), () => once),
+          Effect.mapError(failure => failure._tag === "AnalysisBusy" || failure._tag === "AudioFailure"
+            ? failureRejection(input.mode, failure) : failure)
+        )
+      })
+
       const analyze = Effect.fn("VoiceApi.analyze")(function* (request: Request) {
         yield* authorize(request)
         const askedMode = Schema.decodeUnknownOption(VoiceMode)(request.headers.get("X-Somna-Mode"))
@@ -144,20 +160,25 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         const mime = request.headers.get("Content-Type") ?? ""
         if (demuxerFor(mime) === null) return yield* rejection(415, "unsupported_media_type")
         const audio = yield* readBody(request)
-        const result = yield* analysis.analyze({ mode, language, audio, mime }).pipe(
-          Effect.mapError((failure) => failureRejection(mode, failure))
-        )
+        const result = yield* dispatch(request, { mode, language, audio, mime })
         yield* authorize(request)
         return jsonResponse({ transcript: result.transcript, tone: result.tone }, 200)
       })
 
-      // Loopback only. These short-lived grants hold no sound or transcript.
+      // These short-lived grants hold no sound or transcript.
       // A missed frame, timeout or lost connection requires another explicit start.
       const grants = new Map<string, {
         ownerId: string, recording: string, deadline: number, next: number, busy: boolean,
-        timer: ReturnType<typeof setTimeout>
+        cancel: AbortController, timer: ReturnType<typeof setTimeout>
       }>()
-      const expire = (token: string) => setTimeout(() => grants.delete(token), 25_000)
+      const end = (token: string) => {
+        const grant = grants.get(token)
+        if (!grant) return
+        grants.delete(token)
+        clearTimeout(grant.timer)
+        grant.cancel.abort()
+      }
+      const expire = (token: string, remaining = 25_000) => setTimeout(() => end(token), Math.min(25_000, remaining))
       const live = Effect.fn("VoiceApi.live")(function* (request: Request, path: string) {
         const ownerId = yield* authorize(request)
         const recording = request.headers.get("X-Somna-Recording") ?? ""
@@ -169,7 +190,8 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           if (grants.size >= 32) return yield* rejection(503, "busy")
           const token = crypto.randomUUID()
           grants.set(token, {
-            ownerId, recording, deadline: Date.now() + 600_000, next: 0, busy: false, timer: expire(token)
+            ownerId, recording, deadline: Date.now() + 600_000, next: 0, busy: false,
+            cancel: new AbortController(), timer: expire(token)
           })
           return jsonResponse({ token }, 200)
         }
@@ -179,8 +201,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           return yield* rejection(403, "invalid_live_attempt")
         }
         if (path === "/api/voice/live/end") {
-          clearTimeout(grant.timer)
-          grants.delete(token)
+          end(token)
           return jsonResponse({ closed: true, frames: grant.next }, 200)
         }
         const current = () => grants.get(token) === grant && Date.now() < grant.deadline && !request.signal.aborted
@@ -193,15 +214,20 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         grant.busy = true
         const sequence = grant.next++
         clearTimeout(grant.timer)
-        grant.timer = expire(token)
+        grant.timer = expire(token, grant.deadline - Date.now())
         const audio = yield* readBody(request, 1024 * 1024)
         if (!current()) return yield* rejection(403, "invalid_live_attempt")
-        const result = yield* analysis.analyze({ mode: "transcribe", language: "auto", audio, mime }).pipe(
-          Effect.mapError((failure) => failureRejection("transcribe", failure))
-        )
+        const ended = Effect.callback<never, VoiceRejection>(resume => {
+          const stop = () => resume(rejection(403, "invalid_live_attempt"))
+          if (!current()) return stop()
+          grant.cancel.signal.addEventListener("abort", stop, { once: true })
+          return Effect.sync(() => grant.cancel.signal.removeEventListener("abort", stop))
+        })
+        const result = yield* dispatch(request, { mode: "transcribe", language: "auto", audio, mime }, current)
+          .pipe(Effect.raceFirst(ended))
+        yield* authorize(request)
         if (!current()) return yield* rejection(403, "invalid_live_attempt")
         grant.busy = false
-        yield* authorize(request)
         return jsonResponse({ sequence, transcript: result.transcript }, 200)
       })
 

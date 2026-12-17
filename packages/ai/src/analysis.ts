@@ -10,7 +10,7 @@ export const VoiceMode = Schema.Literals(["transcribe", "tone"])
 export type VoiceMode = typeof VoiceMode.Type
 
 /** How many recordings are worked on at once; a further one is refused, not queued. */
-const MAX_CONCURRENT = 2
+export const MAX_CONCURRENT = 2
 
 export class AnalysisBusy extends Schema.TaggedError<AnalysisBusy>()("AnalysisBusy", {}) {}
 

@@ -1,5 +1,5 @@
 import { Cause, Effect, Exit, Layer } from "effect"
-import { VoiceAnalysis } from "../../../packages/ai/src/index.ts"
+import { workerAnalysis } from "./jobs/voice.ts"
 import { Auth } from "../../../packages/auth/src/index.ts"
 import { Database } from "../../../packages/database/server/index.ts"
 import { Accounts } from "./accounts.ts"
@@ -21,7 +21,7 @@ export const MainLive = Layer.unwrap(
     )
     const voice = VoiceApi.layer.pipe(
       Layer.provide(accounts),
-      Layer.provide(VoiceAnalysis.layer({ ffmpeg: config.ffmpeg, whisper: config.whisper, model: config.whisperModel }))
+      Layer.provide(workerAnalysis({ ffmpeg: config.ffmpeg, whisper: config.whisper, model: config.whisperModel }))
     )
     return HttpServerLive.pipe(
       Layer.provide(accounts),
