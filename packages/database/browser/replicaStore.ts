@@ -33,6 +33,16 @@ interface IntentRow {
 const entityOf = (db: Executor, ownerId: string, id: string): Promise<EntityRow | undefined> =>
   db.get("SELECT version, wiped, ready FROM replica_entities WHERE owner_id = ? AND id = ?", ownerId, id)
 
+async function removeKept(tx: Tx, ownerId: string, id: string, wiped: string[]) {
+  const row = await tx.get("SELECT 1 FROM recordings WHERE owner_id = ? AND id = ? AND state = 'kept'", ownerId, id)
+  if (row) {
+    await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
+    await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
+    wiped.push(id)
+  }
+  await replicaQueue.dropMedia(tx, ownerId, id)
+}
+
 /** What `id` is to the server right now, read from the local rows. Null when there is nothing to send. */
 async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncValue | null> {
   const entity = await entityOf(db, ownerId, id)
@@ -122,10 +132,7 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     isWiped = true
     // A removal heard from the server is final. The audio, its key and a
     // queued upload go, whatever was edited here.
-    await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", record.id)
-    await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", record.id, ownerId)
-    await replicaQueue.dropMedia(tx, ownerId, record.id)
-    wiped.push(record.id)
+    await removeKept(tx, ownerId, record.id, wiped)
     // An intent that also carries an entry keeps it: only its audio part is stale.
     const dream = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, record.id)
     if (!dream) {
@@ -228,11 +235,8 @@ export async function resolve(
         throw new JournalError("invalid")
       }
       if (value.wiped) {
-        await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
-        await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
-        await replicaQueue.dropMedia(tx, ownerId, id)
+        await removeKept(tx, ownerId, id, wiped)
         await replicaQueue.markWiped(tx, ownerId, id)
-        wiped.push(id)
       }
       if (value.dream !== null) await applyRemoteDream(tx, ownerId, value.dream)
       if (recording !== null) await installRemote(tx, ownerId, recording)
@@ -248,6 +252,9 @@ export async function resolve(
 export async function download(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, id: string, data: Uint8Array): Promise<void> {
   const row = await current(db, ownerId, id)
   if (!row || row.state !== "kept") throw new JournalError("conflict")
+  // Never replace an existing key. This also protects an original if two
+  // windows request the same clip while a download is still in flight.
+  if (row.chunks > 0) return
   const entity = await entityOf(db, ownerId, id)
   if (entity !== undefined && entity.wiped === 1) throw new JournalError("conflict")
   // Already here: the copy in place stays, and its key with it.
@@ -261,7 +268,8 @@ export async function download(db: Database, epoch: number, keys: VoiceKeys, own
     parts.push(await sealChunk(key, ownerId, id, sequence, bytes.subarray(offset, offset + DOWNLOAD_CHUNK_BYTES)))
   }
   // The key goes first: without it the rows about to be written could never be read.
-  await keys.put(voiceKeyName(ownerId, id), key)
+  const name = voiceKeyName(ownerId, id)
+  await keys.put(name, key)
   await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
@@ -284,6 +292,10 @@ export async function download(db: Database, epoch: number, keys: VoiceKeys, own
       await tx.run("UPDATE replica_media SET excluded = 0 WHERE owner_id = ? AND id = ?", ownerId, id)
     })
     .immediate()
+    .catch(async (error: unknown) => {
+      await keys.remove(name).catch(() => undefined)
+      throw error
+    })
 }
 
 /** Drops this phone's cached copy of a recording made elsewhere. The original made here is never dropped. */

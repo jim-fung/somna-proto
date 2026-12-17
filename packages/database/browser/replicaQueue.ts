@@ -61,7 +61,13 @@ export async function setEntity(tx: Executor, ownerId: string, id: string, patch
  */
 export async function enqueue(tx: Executor, ownerId: string, id: string, operationId: string, base?: number, resolve = false): Promise<void> {
   await setEntity(tx, ownerId, id)
-  const row: { version: number } = await tx.get("SELECT version FROM replica_entities WHERE owner_id = ? AND id = ?", ownerId, id)
+  // A pull can advance the observed version while edits are still local. A
+  // second edit to that same draft did not start from the newly received head.
+  const row: { version: number } = await tx.get(
+    `SELECT COALESCE(q.base, e.version) AS version FROM replica_entities e
+     LEFT JOIN replica_outbox q ON q.owner_id = e.owner_id AND q.id = e.id
+     WHERE e.owner_id = ? AND e.id = ?`, ownerId, id,
+  )
   const now = Date.now()
   await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, id)
   await tx.run(
