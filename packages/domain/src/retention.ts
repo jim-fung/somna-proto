@@ -24,7 +24,11 @@ export type PolicyPreview = typeof PolicyPreview.Type
 
 export const TrashEvent = Schema.Struct({ eventId: Id, deletedAt: Count, purgeAt: Count })
 export type TrashEvent = typeof TrashEvent.Type
-export const TrashAction = Schema.Struct({ kind: Schema.Literals(["trash", "restore", "purge"]), eventId: Id, at: Count })
+export const TrashAction = Schema.Struct({
+  kind: Schema.Literals(["trash", "restore", "purge"]), eventId: Id, at: Count,
+  // The event and its resolution may both happen before the first network contact.
+  unpublished: Schema.optionalKey(Schema.Boolean)
+})
 export type TrashAction = typeof TrashAction.Type
 export const TrashItem = Schema.Struct({
   id: Id, text: Schema.String, tags: Schema.Array(Schema.String), createdAt: Count, trash: TrashEvent

@@ -12,6 +12,7 @@ import { connect, type Database } from "@tursodatabase/database-wasm"
 import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Schema } from "effect"
 import { prepareEntry, SaveInputSchema, type Dream } from "../../domain/src/dream.ts"
 import type { ChangePage, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
@@ -62,6 +63,9 @@ interface ReplicaApi {
   readonly download: (ownerId: string, id: string, data: Uint8Array<ArrayBuffer>) => JournalVoid
   readonly evict: (ownerId: string, id: string) => JournalVoid
   readonly resolve: (ownerId: string, id: string, version: number, value: SyncValue) => JournalVoid
+  readonly trashList: (ownerId: string) => Attempt<ReadonlyArray<TrashItem>>
+  readonly trash: (ownerId: string, id: string, action: TrashAction) => JournalVoid
+  readonly settings: (ownerId: string) => Attempt<PolicyState>
 }
 
 type Runtime = ManagedRuntime.ManagedRuntime<JournalStore, JournalError>
@@ -157,12 +161,15 @@ class JournalStore extends Context.Service<
           discard: (ownerId, id, expectedRevision) => withKeys((keys) => voice.discard(db, epoch, keys, ownerId, id, expectedRevision)).pipe(Effect.asVoid),
         },
         replica: {
-          state: (ownerId) => attempt(() => replica.state(db, ownerId)),
+          state: (ownerId) => attempt(() => replica.state(db, epoch, ownerId)),
           receive: (ownerId, page) => withKeys((keys) => replica.receive(db, epoch, keys, ownerId, page)).pipe(Effect.asVoid),
           ack: (ownerId, operationId, record) => withKeys((keys) => replica.ack(db, epoch, keys, ownerId, operationId, record)).pipe(Effect.asVoid),
           download: (ownerId, id, data) => withKeys((keys) => replica.download(db, epoch, keys, ownerId, id, data)).pipe(Effect.asVoid),
           evict: (ownerId, id) => withKeys((keys) => replica.evict(db, epoch, keys, ownerId, id)).pipe(Effect.asVoid),
           resolve: (ownerId, id, version, value) => withKeys((keys) => replica.resolve(db, epoch, keys, ownerId, id, version, value)).pipe(Effect.asVoid),
+          trashList: (ownerId) => attempt(() => replica.trashList(db, epoch, ownerId)),
+          trash: (ownerId, id, action) => attempt(() => replica.trash(db, epoch, ownerId, id, action)).pipe(Effect.asVoid),
+          settings: (ownerId) => attempt(() => replica.settings(db, ownerId)),
         },
       })
     }),
@@ -241,6 +248,12 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.replica.evict(request.ownerId, request.recordingId)
       case "replica-resolve":
         return yield* journal.replica.resolve(request.ownerId, request.recordingId, request.version, request.value)
+      case "replica-trash-list":
+        return yield* journal.replica.trashList(request.ownerId)
+      case "replica-trash":
+        return yield* journal.replica.trash(request.ownerId, request.recordingId, request.action)
+      case "replica-settings":
+        return yield* journal.replica.settings(request.ownerId)
     }
   })
 

@@ -7,10 +7,22 @@
  * feeds back pages and acknowledgements. Nothing here opens a connection.
  */
 import type { Database } from "@tursodatabase/database-wasm"
+import type { Dream } from "../../domain/src/dream.ts"
+import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
+import {
+  isSetAside,
+  lifecycleOf,
+  purgeDream,
+  purgeTrashed,
+  saveSettings,
+  setLifecycle,
+  settings as readSettings,
+  sweepTrash,
+} from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
-import { applyRemoteDream, assertOwner, readDream, type Executor, type Tx } from "./store.ts"
+import { applyRemoteDream, assertOwner, readStoredDream, type Executor, type Tx } from "./store.ts"
 import { finishRemoval, current, installRemote } from "./voiceStore.ts"
 import { generateVoiceKey, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
 
@@ -43,12 +55,37 @@ async function removeKept(tx: Tx, ownerId: string, id: string, wiped: string[]) 
   await replicaQueue.dropMedia(tx, ownerId, id)
 }
 
+/** Everything of `id` that holds content goes, and a tombstone keeps the id from ever coming back. */
+async function purgeAll(tx: Tx, ownerId: string, id: string, wiped: Array<string>): Promise<void> {
+  await purgeDream(tx, ownerId, id)
+  await removeKept(tx, ownerId, id, wiped)
+  // Whatever was still queued for it is stale now.
+  await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, id)
+  await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
+  await replicaQueue.markWiped(tx, ownerId, id)
+  await setLifecycle(tx, ownerId, id, { purged: true, trash: null })
+}
+
+/** An approved field that expired in the cloud alone: still on this phone, never sent again. */
+const withoutVoice = (dream: Dream): Dream => {
+  const { voice: expired, ...rest } = dream
+  void expired
+  return rest
+}
+
 /** What `id` is to the server right now, read from the local rows. Null when there is nothing to send. */
 async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncValue | null> {
   const entity = await entityOf(db, ownerId, id)
   const wiped = entity !== undefined && entity.wiped === 1
-  const dream = await readDream(db, ownerId, id)
-  if (dream) return { dream, recording: null, wiped }
+  const life = await lifecycleOf(db, ownerId, id)
+  // Deleted for good. From here on only the tombstone travels, whatever is asked of this id.
+  if (life !== undefined && life.purged === 1) return { dream: null, recording: null, wiped: true }
+  const stored = await readStoredDream(db, ownerId, id)
+  if (stored) {
+    // An approved field that expired in the cloud alone, or by this phone's own clock, stays here as private and is never sent again.
+    const expired = (life !== undefined && life.ai_expired === 1) || (stored.voice !== undefined && stored.voice.expiresAt <= Date.now())
+    return { dream: expired ? withoutVoice(stored) : stored, recording: null, wiped }
+  }
   const recording = await current(db, ownerId, id)
   // A draft never leaves this phone, so it is never something to send.
   if (recording && recording.state === "kept") {
@@ -59,11 +96,31 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   return wiped ? { dream: null, recording: null, wiped: true } : null
 }
 
+/** Recently Deleted entries whose thirty days are up are deleted before anything reads them. */
+async function sweep(db: Database, epoch: number, ownerId: string): Promise<void> {
+  await db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      await sweepTrash(tx, ownerId, Date.now())
+    })
+    .immediate()
+}
+
 /** The cursor, every unsent intent with its current value, the kept audio and the open conflicts. */
-export async function state(db: Database, ownerId: string): Promise<ReplicaState> {
+export async function state(db: Database, epoch: number, ownerId: string): Promise<ReplicaState> {
+  await sweep(db, epoch, ownerId)
   const cursor: { cursor: number } | undefined = await db.get("SELECT cursor FROM replica_cursor WHERE owner_id = ?", ownerId)
-  const queued: IntentRow[] = await db.all(
-    "SELECT id, operation_id, base, resolve FROM replica_outbox WHERE owner_id = ? ORDER BY created_at, id",
+  // An action whose intent was replaced or answered no longer travels with anything.
+  await db.run(
+    `DELETE FROM replica_actions WHERE owner_id = ? AND NOT EXISTS (
+       SELECT 1 FROM replica_outbox q WHERE q.owner_id = replica_actions.owner_id AND q.id = replica_actions.id AND q.operation_id = replica_actions.operation_id
+     )`,
+    ownerId,
+  )
+  const queued: Array<IntentRow & { kind: string | null; event_id: string | null; at: number | null }> = await db.all(
+    `SELECT q.id, q.operation_id, q.base, q.resolve, a.kind, a.event_id, a.at FROM replica_outbox q
+     LEFT JOIN replica_actions a ON a.owner_id = q.owner_id AND a.id = q.id AND a.operation_id = q.operation_id
+     WHERE q.owner_id = ? ORDER BY q.created_at, q.id`,
     ownerId,
   )
   const pending: Array<SyncOperation> = []
@@ -74,7 +131,18 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
       await db.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, row.id)
       continue
     }
-    pending.push({ id: row.id, operationId: row.operation_id, base: row.base, resolve: row.resolve === 1, value })
+    const action: TrashAction | undefined = row.kind === null
+      ? undefined
+      : { kind: row.kind.replace(/^local-/, "") as TrashAction["kind"], eventId: row.event_id ?? "", at: row.at ?? 0,
+          ...(row.kind.startsWith("local-") ? { unpublished: true } : {}) }
+    pending.push({
+      id: row.id,
+      operationId: row.operation_id,
+      base: row.base,
+      resolve: row.resolve === 1,
+      value,
+      ...(action === undefined ? {} : { action }),
+    })
   }
   const rows: Array<{
     id: string
@@ -85,11 +153,14 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
     excluded: number | null
     ready: number | null
     wiped: number | null
+    audio_expired: number | null
+    audio_expires_at: number | null
   }> = await db.all(
-    `SELECT r.id, r.created_at, r.bytes, r.chunks, m.original, m.excluded, e.ready, e.wiped
+    `SELECT r.id, r.created_at, r.bytes, r.chunks, m.original, m.excluded, e.ready, e.wiped, l.audio_expired, l.audio_expires_at
      FROM recordings r
      LEFT JOIN replica_media m ON m.owner_id = r.owner_id AND m.id = r.id
      LEFT JOIN replica_entities e ON e.owner_id = r.owner_id AND e.id = r.id
+     LEFT JOIN lifecycle l ON l.owner_id = r.owner_id AND l.id = r.id
      WHERE r.owner_id = ? AND r.state = 'kept'
      ORDER BY r.created_at DESC, r.id`,
     ownerId,
@@ -100,10 +171,20 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
     bytes: row.bytes,
     local: row.chunks > 0,
     original: row.original === null || row.original === 1,
-    ready: row.ready === 1 && row.wiped !== 1,
+    ready: row.ready === 1 && row.wiped !== 1 && row.audio_expired !== 1,
     excluded: row.excluded === 1,
+    // Expired in the cloud: never uploaded again, and never fetched again either.
+    ...(row.audio_expired === 1 ? { expired: true } : {}),
+    ...(row.audio_expires_at == null ? {} : { expiresAt: row.audio_expires_at }),
   }))
-  const open: Array<{ record: string }> = await db.all("SELECT record FROM replica_conflicts WHERE owner_id = ? ORDER BY id", ownerId)
+  const open: Array<{ record: string }> = await db.all(
+    `SELECT c.record FROM replica_conflicts c
+     WHERE c.owner_id = ? AND NOT EXISTS (
+       SELECT 1 FROM lifecycle l WHERE l.owner_id = c.owner_id AND l.id = c.id AND (l.trash IS NOT NULL OR l.purged = 1)
+     )
+     ORDER BY c.id`,
+    ownerId,
+  )
   return {
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
@@ -121,12 +202,21 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
 async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: Array<string>): Promise<void> {
   const entity = await entityOf(tx, ownerId, record.id)
   if (entity && record.version < entity.version) return
+  const life = record.life
+  const local = await lifecycleOf(tx, ownerId, record.id)
   let isWiped = entity !== undefined && entity.wiped === 1
   let queued: { operation_id: string } | undefined = await tx.get(
     "SELECT operation_id FROM replica_outbox WHERE owner_id = ? AND id = ?",
     ownerId,
     record.id,
   )
+
+  // A permanent deletion heard from the server is final. It wins over anything still pending here.
+  if (life?.purged === true) {
+    await purgeAll(tx, ownerId, record.id, wiped)
+    await replicaQueue.setEntity(tx, ownerId, record.id, { version: record.version, wiped: true, ready: false })
+    return
+  }
 
   if (record.wiped) {
     isWiped = true
@@ -135,15 +225,62 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     await removeKept(tx, ownerId, record.id, wiped)
     // An intent that also carries an entry keeps it: only its audio part is stale.
     const dream = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, record.id)
-    if (!dream) {
+    if (!dream && !local?.purged) {
       await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
+      await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, record.id)
       queued = undefined
     }
   }
 
-  await replicaQueue.setEntity(tx, ownerId, record.id, { version: record.version, wiped: isWiped, ready: record.ready })
+  // A stale local purge may have lost to an earlier restore of that event.
+  if (local?.purged && !queued && record.dream) {
+    await setLifecycle(tx, ownerId, record.id, { purged: false })
+    isWiped = record.wiped
+  }
+  if (life?.trash !== undefined) {
+    // Moved to Recently Deleted elsewhere. The entry leaves the journal here too and keeps the event for an exact restore or purge.
+    if (!queued || !local?.purged) await setLifecycle(tx, ownerId, record.id, { trash: life.trash })
+  } else if (local !== undefined && local.trash !== null && queued === undefined) {
+    // Active on the server with nothing pending here: it is back in the journal.
+    await setLifecycle(tx, ownerId, record.id, { trash: null })
+  }
+
+  if (life?.aiExpired === true) {
+    if (life.aiScope === "all") {
+      await tx.run("DELETE FROM dream_voice WHERE dream_id = ? AND owner_id = ?", record.id, ownerId)
+      await tx.run("DELETE FROM dream_voice_life WHERE dream_id = ? AND owner_id = ?", record.id, ownerId)
+    } else {
+      // The copy on this phone stays, private to it.
+      await tx.run("UPDATE dream_voice_life SET expired = 1 WHERE dream_id = ? AND owner_id = ?", record.id, ownerId)
+    }
+    await setLifecycle(tx, ownerId, record.id, { aiExpired: true, aiScope: life.aiScope ?? "cloud" })
+  }
+
+  // Cloud audio that expired is not uploaded or fetched again. A copy downloaded
+  // here goes with it; an original made here stays until it is confirmed or discarded.
+  const audioExpired = life?.audioExpired === true || local !== undefined && local.audio_expired === 1
+  if (!audioExpired && (life?.audioExpiresAt !== undefined || local?.audio_expires_at != null)) {
+    await setLifecycle(tx, ownerId, record.id, { audioExpiresAt: life?.audioExpiresAt ?? null })
+  }
+  if (audioExpired) {
+    await setLifecycle(tx, ownerId, record.id, { audioExpired: true, audioExpiresAt: life?.audioExpiresAt ?? null })
+    const media: { original: number } | undefined = await tx.get("SELECT original FROM replica_media WHERE owner_id = ? AND id = ?", ownerId, record.id)
+    const copy: { kept: number } | undefined = await tx.get(
+      "SELECT 1 AS kept FROM recordings WHERE owner_id = ? AND id = ? AND state = 'kept' AND chunks > 0",
+      ownerId,
+      record.id,
+    )
+    if (copy !== undefined && media !== undefined && media.original !== 1) {
+      await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", record.id)
+      await tx.run("UPDATE recordings SET chunks = 0 WHERE id = ? AND owner_id = ?", record.id, ownerId)
+      await tx.run("UPDATE replica_media SET excluded = 1 WHERE owner_id = ? AND id = ?", ownerId, record.id)
+      wiped.push(record.id)
+    }
+  }
+
+  await replicaQueue.setEntity(tx, ownerId, record.id, { version: record.version, wiped: isWiped, ready: audioExpired ? false : record.ready })
   await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, record.id)
-  if (record.conflicts.length > 0) {
+  if (record.conflicts.length > 0 && life?.trash === undefined) {
     // The server keeps both versions under one record; the page shows them until the person chooses.
     await tx.run(
       "INSERT INTO replica_conflicts (owner_id, id, version, record) VALUES (?, ?, ?, ?)",
@@ -154,14 +291,16 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     )
   }
 
-  if (queued === undefined) {
-    if (record.dream !== null) await applyRemoteDream(tx, ownerId, record.dream)
+  // Nothing brings back an id that was deleted for good here, whatever version arrives for it.
+  const purged = local !== undefined && local.purged === 1
+  if (queued === undefined && !purged) {
+    if (record.dream !== null) await applyRemoteDream(tx, ownerId, record.dream, life?.aiExpired === true && life.aiScope !== "all")
     // A removed recording is never brought back, whatever arrives for it later.
     if (record.recording !== null && !isWiped) await installRemote(tx, ownerId, record.recording)
   }
 }
 
-/** Applies a page of changes and the cursor that follows it in one commit. */
+/** Applies a page of changes and the cursor that follows it in one commit. The policy in it is saved even with no records. */
 export async function receive(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, page: ChangePage): Promise<void> {
   const wiped: Array<string> = []
   await db
@@ -171,6 +310,7 @@ export async function receive(db: Database, epoch: number, keys: VoiceKeys, owne
       const latest = new Map<string, SyncRecord>()
       for (const record of page.records) latest.set(record.id, record)
       for (const record of latest.values()) await applyRecord(tx, ownerId, record, wiped)
+      if (page.settings !== undefined) await saveSettings(tx, ownerId, page.settings)
       // The cursor only moves with the page it belongs to.
       await tx.run("DELETE FROM replica_cursor WHERE owner_id = ?", ownerId)
       await tx.run("INSERT INTO replica_cursor (owner_id, cursor) VALUES (?, ?)", ownerId, page.cursor)
@@ -204,6 +344,7 @@ export async function ack(
       const answered = queued !== undefined && queued.id === record.id
       if (answered) {
         await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
+        await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, record.id)
         await tx.run("UPDATE outbox SET state = 'done', updated_at = ? WHERE owner_id = ? AND dream_id = ? AND state = 'pending'", Date.now(), ownerId, record.id)
       }
       await applyRecord(tx, ownerId, record, wiped)
@@ -229,9 +370,11 @@ export async function resolve(
       await assertOwner(tx, epoch)
       const entity = await entityOf(tx, ownerId, id)
       if (!entity || entity.version !== version) throw new JournalError("conflict")
+      // An entry in Recently Deleted, or one deleted for good, has nothing left to choose about.
+      if (isSetAside(await lifecycleOf(tx, ownerId, id))) throw new JournalError("conflict")
       const recording = value.recording
       // Removed audio stays removed, and something must be chosen.
-      if ((entity !== undefined && entity.wiped === 1 && recording !== null) || (!value.wiped && value.dream === null && recording === null)) {
+      if ((entity.wiped === 1 && recording !== null) || (!value.wiped && value.dream === null && recording === null)) {
         throw new JournalError("invalid")
       }
       if (value.wiped) {
@@ -242,10 +385,72 @@ export async function resolve(
       if (recording !== null) await installRemote(tx, ownerId, recording)
       await replicaQueue.setEntity(tx, ownerId, id, { version })
       await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), version, true)
+      await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
       await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
     })
     .immediate()
   for (const id of wiped) await finishRemoval(keys, ownerId, id)
+}
+
+/** Entries in Recently Deleted, newest first. Any whose thirty days are up are deleted first. */
+export async function trashList(db: Database, epoch: number, ownerId: string): Promise<TrashItem[]> {
+  await sweep(db, epoch, ownerId)
+  const rows: Array<{ id: string; text: string; tags: string; created_at: number; trash: string }> = await db.all(
+    `SELECT d.id, d.text, d.tags, d.created_at, l.trash FROM dreams d
+     JOIN lifecycle l ON l.owner_id = d.owner_id AND l.id = d.id
+     WHERE d.owner_id = ? AND l.trash IS NOT NULL AND l.purged = 0`,
+    ownerId,
+  )
+  return rows
+    .map((row) => ({
+      id: row.id,
+      text: row.text,
+      tags: JSON.parse(row.tags) as string[],
+      createdAt: row.created_at,
+      trash: JSON.parse(row.trash) as TrashItem["trash"],
+    }))
+    .sort((a, b) => b.trash.deletedAt - a.trash.deletedAt)
+}
+
+/**
+ * Moves an entry to Recently Deleted, or brings it back, or deletes it for
+ * good. A restore and a purge must cite the trash event that is current now.
+ * The action is queued for the server, so it also works for an entry made
+ * here that the server has not seen yet.
+ */
+export async function trash(db: Database, epoch: number, ownerId: string, id: string, action: TrashAction): Promise<void> {
+  await db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      await sweepTrash(tx, ownerId, Date.now())
+      const life = await lifecycleOf(tx, ownerId, id)
+      if (life !== undefined && life.purged === 1) throw new JournalError("conflict")
+      const dream: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, id)
+      if (!dream) throw new JournalError("conflict")
+      const current = life !== undefined && life.trash !== null ? (JSON.parse(life.trash) as TrashItem["trash"]) : undefined
+
+      if (action.kind === "trash") {
+        if (current) throw new JournalError("conflict")
+        await setLifecycle(tx, ownerId, id, { trash: { eventId: action.eventId, deletedAt: action.at, purgeAt: action.at + TRASH_MS } })
+        // An entry outside the journal has no comparison to show.
+        await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
+      } else {
+        if (!current || current.eventId !== action.eventId) throw new JournalError("conflict")
+        if (action.kind === "purge") {
+          // Every row that holds content goes now; only the tombstone and the queued deletion stay.
+          await purgeTrashed(tx, ownerId, id, current, action.at)
+          return
+        }
+        await setLifecycle(tx, ownerId, id, { trash: null })
+      }
+      await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), undefined, false, action)
+    })
+    .immediate()
+}
+
+/** The account's retention policy as last heard from the server. */
+export async function settings(db: Database, ownerId: string): Promise<PolicyState> {
+  return readSettings(db, ownerId)
 }
 
 /** Audio fetched from the server, sealed here under a fresh key. Only a still kept recording takes it. */
@@ -257,8 +462,9 @@ export async function download(db: Database, epoch: number, keys: VoiceKeys, own
   if (row.chunks > 0) return
   const entity = await entityOf(db, ownerId, id)
   if (entity !== undefined && entity.wiped === 1) throw new JournalError("conflict")
-  // Already here: the copy in place stays, and its key with it.
-  if (row.chunks > 0) return
+  // Audio that expired in the cloud is not fetched again.
+  const life = await lifecycleOf(db, ownerId, id)
+  if (life !== undefined && life.audio_expired === 1) throw new JournalError("conflict")
   const bytes = toBytes(data)
   if (!entity?.ready || bytes.byteLength === 0 || bytes.byteLength !== row.bytes) throw new JournalError("invalid")
   const key = await generateVoiceKey()

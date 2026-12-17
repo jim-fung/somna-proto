@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
+import { TrashAction } from "../../domain/src/retention.ts"
 import { ChangePage, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
@@ -94,6 +95,9 @@ export const JournalRequestSchema = Schema.Union([
     version: NonNegative,
     value: SyncValue,
   }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-trash-list"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-trash"), ownerId: OwnerIdSchema, recordingId: RecordingId, action: TrashAction }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-settings"), ownerId: OwnerIdSchema }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type

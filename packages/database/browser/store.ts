@@ -1,6 +1,8 @@
 import { SqliteError, type Database } from "@tursodatabase/database-wasm"
 import type { Dream, SaveInput } from "../../domain/src/dream.ts"
+import { DAY_MS } from "../../domain/src/retention.ts"
 import { JournalError } from "./errors.ts"
+import { backfill as backfillLifecycle, isSetAside, lifecycleOf, noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 
 /**
@@ -169,6 +171,48 @@ export const MIGRATIONS: readonly Migration[] = [
     `,
     after: (tx) => replicaQueue.backfill(tx),
   },
+  {
+    id: 4,
+    name: "lifecycle",
+    sql: `
+      CREATE TABLE lifecycle (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        purged INTEGER NOT NULL,
+        trash TEXT,
+        audio_expired INTEGER NOT NULL,
+        audio_expires_at INTEGER,
+        ai_expired INTEGER NOT NULL,
+        ai_scope TEXT,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_actions (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_settings (
+        owner_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        audio_days INTEGER NOT NULL,
+        ai_days INTEGER NOT NULL,
+        ai_scope TEXT NOT NULL,
+        backup_audio INTEGER NOT NULL
+      );
+      CREATE TABLE dream_voice_life (
+        dream_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        scope TEXT NOT NULL,
+        expired INTEGER NOT NULL
+      );
+    `,
+    after: (tx) => backfillLifecycle(tx),
+  },
 ]
 
 interface EntryColumns {
@@ -198,7 +242,6 @@ export type Tx = Parameters<Parameters<Database["transactionAsync"]>[0]>[0]
 
 const DREAM_COLUMNS = "id, owner_id, text, tags, created_at, updated_at, revision"
 const RECEIPT_COLUMNS = "input, text, tags, created_at, updated_at, revision"
-const VOICE_COLUMNS = "transcript, tone, expires_at"
 
 /** The normalized save intent a receipt answers, in one fixed shape. */
 export const canonicalInput = (input: SaveInput): string =>
@@ -229,7 +272,13 @@ export interface RemoteDream {
   readonly tags: ReadonlyArray<string>
   readonly createdAt: number
   readonly updatedAt: number
-  readonly voice?: { readonly transcript: string; readonly tone: string; readonly expiresAt: number }
+  readonly voice?: {
+    readonly transcript: string
+    readonly tone: string
+    readonly expiresAt: number
+    readonly approvedAt?: number
+    readonly scope?: "cloud" | "all"
+  }
 }
 
 /** The entry exactly as this operation committed it, whatever was edited since. */
@@ -240,32 +289,63 @@ export function toReceipt(row: ReceiptRow): Dream {
 }
 
 /**
- * The approved machine-derived fields of one entry while they last. An expired
- * row is removed as soon as it is read; the personal text and tags are untouched.
+ * The approved machine-derived fields of one entry while they last. An expiry
+ * that covers every device removes them as soon as they are read. An expiry in
+ * the cloud alone keeps the copy already on this phone, marked as expired so it
+ * is shown but never sent again. Personal text and tags are never touched.
  */
 export async function readDreamVoice(db: Executor, dreamId: string, now: number): Promise<Dream["voice"] | undefined> {
-  const row: { transcript: string; tone: string; expires_at: number } | undefined = await db.get(
-    `SELECT ${VOICE_COLUMNS} FROM dream_voice WHERE dream_id = ?`,
+  const row:
+    | { transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null; expired: number | null }
+    | undefined = await db.get(
+    `SELECT v.transcript, v.tone, v.expires_at, l.approved_at, l.scope, l.expired
+     FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id WHERE v.dream_id = ?`,
     dreamId,
   )
   if (row === undefined) return undefined
   if (row.expires_at <= now) {
-    await db.run("DELETE FROM dream_voice WHERE dream_id = ?", dreamId)
-    return undefined
+    if (row.scope === "all") {
+      await db.run("DELETE FROM dream_voice WHERE dream_id = ?", dreamId)
+      await db.run("DELETE FROM dream_voice_life WHERE dream_id = ?", dreamId)
+      return undefined
+    }
+    if (row.expired !== 1) await db.run("UPDATE dream_voice_life SET expired = 1 WHERE dream_id = ?", dreamId)
   }
-  return { transcript: row.transcript, tone: row.tone, expiresAt: row.expires_at }
+  return {
+    transcript: row.transcript,
+    tone: row.tone,
+    expiresAt: row.expires_at,
+    ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
+    ...(row.scope === null ? {} : { scope: row.scope === "all" ? "all" : "cloud" }),
+  }
 }
 
-/** Removes every approved field of this account whose time is up, before a list reads them. */
+/** Brings the approved fields of an account up to date before a list reads them. */
 async function expireDreamVoice(db: Executor, ownerId: string, now: number): Promise<void> {
-  await db.run("DELETE FROM dream_voice WHERE owner_id = ? AND expires_at <= ?", ownerId, now)
+  await db.run(
+    "DELETE FROM dream_voice WHERE owner_id = ? AND expires_at <= ? AND dream_id IN (SELECT dream_id FROM dream_voice_life WHERE scope = 'all')",
+    ownerId,
+    now,
+  )
+  await db.run(
+    "UPDATE dream_voice_life SET expired = 1 WHERE scope = 'cloud' AND expired = 0 AND dream_id IN (SELECT dream_id FROM dream_voice WHERE expires_at <= ?)",
+    now,
+  )
 }
 
-export async function readDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
+/** The entry as stored, whether or not it currently belongs to the journal. */
+export async function readStoredDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
   const row: DreamRow | undefined = await db.get(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
   return toDream(row.id, row, await readDreamVoice(db, id, Date.now()))
+}
+
+/** An entry of the journal. One in Recently Deleted, or deleted for good, counts as absent. */
+export async function readDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
+  const dream = await readStoredDream(db, ownerId, id)
+  if (!dream) return null
+  return isSetAside(await lifecycleOf(db, ownerId, id)) ? null : dream
 }
 
 export async function readReceipt(db: Executor, ownerId: string, operationId: string): Promise<ReceiptRow | undefined> {
@@ -321,16 +401,38 @@ export async function probe(db: Database, epoch: number): Promise<void> {
     .immediate()
 }
 
+/** Every entry of the journal, newest first. Recently Deleted and purged entries are not part of it. */
 export async function list(db: Database, ownerId: string): Promise<Dream[]> {
   const now = Date.now()
   await expireDreamVoice(db, ownerId, now)
-  const rows: DreamRow[] = await db.all(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
-  const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number }> = await db.all(
-    `SELECT dream_id, ${VOICE_COLUMNS} FROM dream_voice WHERE owner_id = ? AND expires_at > ?`,
+  const rows: DreamRow[] = await db.all(
+    `SELECT d.id, d.owner_id, d.text, d.tags, d.created_at, d.updated_at, d.revision FROM dreams d
+     WHERE d.owner_id = ? AND NOT EXISTS (
+       SELECT 1 FROM lifecycle l WHERE l.owner_id = d.owner_id AND l.id = d.id AND (l.trash IS NOT NULL OR l.purged = 1)
+     )
+     ORDER BY d.created_at DESC, d.id`,
     ownerId,
-    now,
   )
-  const byDream = new Map(voice.map((row) => [row.dream_id, { transcript: row.transcript, tone: row.tone, expiresAt: row.expires_at }]))
+  const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null }> =
+    await db.all(
+      `SELECT v.dream_id, v.transcript, v.tone, v.expires_at, l.approved_at, l.scope
+       FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id
+       WHERE v.owner_id = ? AND (v.expires_at > ? OR l.scope IS NULL OR l.scope = 'cloud')`,
+      ownerId,
+      now,
+    )
+  const byDream = new Map(
+    voice.map((row) => [
+      row.dream_id,
+      {
+        transcript: row.transcript,
+        tone: row.tone,
+        expiresAt: row.expires_at,
+        ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
+        ...(row.scope === null ? {} : { scope: row.scope === "all" ? ("all" as const) : ("cloud" as const) }),
+      },
+    ]),
+  )
   return rows.map((row) => toDream(row.id, row, byDream.get(row.id)))
 }
 
@@ -354,7 +456,10 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
     return toReceipt(receipt)
   }
 
-  const current = await readDream(tx, ownerId, input.id)
+  // Nothing can be written to an entry in Recently Deleted, and a purged id never comes back.
+  if (isSetAside(await lifecycleOf(tx, ownerId, input.id))) throw new JournalError("conflict")
+
+  const current = await readStoredDream(tx, ownerId, input.id)
   const committedAt = Date.now()
   let dream: Dream
   let kind: "create" | "edit"
@@ -420,9 +525,13 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
   return dream
 }
 
-/** An entry as the server has it. A local unsent edit is never passed here: callers keep it aside. */
-export async function applyRemoteDream(tx: Executor, ownerId: string, dream: RemoteDream): Promise<void> {
-  const row = await readDream(tx, ownerId, dream.id)
+/**
+ * An entry as the server has it. A local unsent edit is never passed here: callers keep it aside.
+ * `keepVoice` is set when the server reports the approved fields as expired in the cloud alone:
+ * the copy on this phone then stays, private to it, instead of being replaced.
+ */
+export async function applyRemoteDream(tx: Executor, ownerId: string, dream: RemoteDream, keepVoice = false): Promise<void> {
+  const row = await readStoredDream(tx, ownerId, dream.id)
   const tags = JSON.stringify(dream.tags)
   // Echoes of our own operation and a second pull of the same version
   // must not invalidate an editor that already has the current content.
@@ -448,8 +557,10 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
       dream.updatedAt,
     )
   }
-  // An approved suggestion keeps the deadline it was approved with.
+  if (keepVoice) return
+  // An approved suggestion keeps the deadline and the scope it was approved with.
   await tx.run("DELETE FROM dream_voice WHERE dream_id = ?", dream.id)
+  await tx.run("DELETE FROM dream_voice_life WHERE dream_id = ?", dream.id)
   const voice = dream.voice
   if (voice !== undefined && voice.expiresAt > Date.now()) {
     await tx.run(
@@ -460,14 +571,16 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
       voice.tone,
       voice.expiresAt,
     )
+    await noteVoiceLife(tx, dream.id, ownerId, voice.approvedAt ?? voice.expiresAt - 30 * DAY_MS, voice.scope ?? "cloud")
   }
 }
 
-/** Resolves whether a save intent committed, for when its reply was lost. */
+/** Resolves whether a save intent committed, for when its reply was lost. An entry outside the journal answers null. */
 export async function lookup(db: Database, ownerId: string, operationId: string): Promise<Dream | null> {
   const receipt = await readReceipt(db, ownerId, operationId)
   if (!receipt) return null
   const dream = toReceipt(receipt)
+  if (isSetAside(await lifecycleOf(db, ownerId, dream.id))) return null
   const voice = await readDreamVoice(db, dream.id, Date.now())
   return voice === undefined ? dream : { ...dream, voice }
 }

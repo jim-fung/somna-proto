@@ -4,10 +4,11 @@
  * sends it, and feeds back what the server answers. Nothing here uses the
  * network; a rejected promise means the call was not committed.
  */
+import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
 import type { ChangePage, MediaState, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { AUDIO_TIMEOUT_MS, CALL_TIMEOUT_MS, request } from "./connection.ts"
 
-export type { MediaState, ReplicaState }
+export type { MediaState, ReplicaState, PolicyState, TrashAction, TrashItem }
 
 /** A page of changes applies many rows in one commit. */
 const RECEIVE_TIMEOUT_MS = 30_000
@@ -35,4 +36,16 @@ export const replica = Object.freeze({
   resolve: async (ownerId: string, id: string, version: number, value: SyncValue): Promise<void> => {
     await request({ type: "replica-resolve", ownerId, recordingId: id, version, value })
   },
+  /** Entries in Recently Deleted, newest first. Any whose thirty days are up are deleted first. */
+  trashList: (ownerId: string): Promise<ReadonlyArray<TrashItem>> =>
+    request({ type: "replica-trash-list", ownerId }, RECEIVE_TIMEOUT_MS) as Promise<ReadonlyArray<TrashItem>>,
+  /**
+   * Moves an entry to Recently Deleted, brings it back, or deletes it for good.
+   * A restore and a purge must cite the trash event that is current now.
+   */
+  trash: async (ownerId: string, id: string, action: TrashAction): Promise<void> => {
+    await request({ type: "replica-trash", ownerId, recordingId: id, action })
+  },
+  /** The account's retention policy as last heard from the server. */
+  settings: (ownerId: string): Promise<PolicyState> => request({ type: "replica-settings", ownerId }) as Promise<PolicyState>,
 })

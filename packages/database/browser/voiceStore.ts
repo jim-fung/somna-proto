@@ -2,6 +2,7 @@ import type { Database } from "@tursodatabase/database-wasm"
 import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
+import { noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
 import { generateVoiceKey, openChunk, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
@@ -413,7 +414,14 @@ export async function confirm(
       const committedAt = Date.now()
       let voice: Dream["voice"] | undefined
       if (approval !== undefined) {
-        voice = { transcript: approval.transcript, tone: approval.tone, expiresAt: committedAt + approval.days * DAY_MS }
+        // Where the expiry reaches comes from the approval, else from the
+        // account's policy. The default reaches the cloud alone.
+        const policy: { ai_scope: "cloud" | "all" } | undefined = await tx.get(
+          "SELECT ai_scope FROM replica_settings WHERE owner_id = ?",
+          ownerId,
+        )
+        const scope: "cloud" | "all" = approval.scope ?? (policy?.ai_scope === "all" ? "all" : "cloud")
+        voice = { transcript: approval.transcript, tone: approval.tone, expiresAt: committedAt + approval.days * DAY_MS, approvedAt: committedAt, scope }
         await tx.run(
           "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
           saved.id,
@@ -422,6 +430,8 @@ export async function confirm(
           voice.tone,
           voice.expiresAt,
         )
+        // The deadline starts at this first approval. No later edit moves it.
+        await noteVoiceLife(tx, saved.id, ownerId, committedAt, scope)
       }
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)

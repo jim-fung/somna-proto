@@ -5,6 +5,7 @@
  * An intent holds no content. The words, tags and recording details are read
  * from the local rows when the page asks what to send, so nothing is copied.
  */
+import type { TrashAction } from "../../domain/src/retention.ts"
 
 interface Executor {
   get(sql: string, ...args: unknown[]): Promise<any>
@@ -59,7 +60,15 @@ export async function setEntity(tx: Executor, ownerId: string, id: string, patch
  * `base` is the server version the intent is built on; without it the version
  * last heard from the server, which is zero for something it has never seen.
  */
-export async function enqueue(tx: Executor, ownerId: string, id: string, operationId: string, base?: number, resolve = false): Promise<void> {
+export async function enqueue(
+  tx: Executor,
+  ownerId: string,
+  id: string,
+  operationId: string,
+  base?: number,
+  resolve = false,
+  action?: TrashAction,
+): Promise<void> {
   await setEntity(tx, ownerId, id)
   // A pull can advance the observed version while edits are still local. A
   // second edit to that same draft did not start from the newly received head.
@@ -69,6 +78,11 @@ export async function enqueue(tx: Executor, ownerId: string, id: string, operati
      WHERE e.owner_id = ? AND e.id = ?`, ownerId, id,
   )
   const now = Date.now()
+  const prior = await tx.get("SELECT kind, event_id, at FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
+  // An ordinary edit made after an offline restore must still restore that event.
+  if (!action && prior && (prior.kind === "restore" || prior.kind === "local-restore")) {
+    action = { kind: "restore", eventId: prior.event_id, at: prior.at, unpublished: prior.kind === "local-restore" }
+  }
   await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, id)
   await tx.run(
     "INSERT INTO replica_outbox (owner_id, id, operation_id, base, resolve, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -80,6 +94,20 @@ export async function enqueue(tx: Executor, ownerId: string, id: string, operati
     now,
     now,
   )
+  // A trash, restore or purge travels with its intent and cites its exact event.
+  if (action !== undefined) {
+    await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
+    await tx.run(
+      "INSERT INTO replica_actions (owner_id, id, operation_id, kind, event_id, at) VALUES (?, ?, ?, ?, ?, ?)",
+      ownerId,
+      id,
+      operationId,
+      (action.unpublished || (prior?.kind === "trash" && prior.event_id === action.eventId && action.kind !== "trash"))
+        ? "local-" + action.kind : action.kind,
+      action.eventId,
+      action.at,
+    )
+  }
 }
 
 /** The audio of `id` is gone for good. Later edits of its entry keep this flag. */
