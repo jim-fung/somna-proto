@@ -49,7 +49,7 @@ export class HttpRouter extends Context.Service<HttpRouter, {
         if (pathname === AUTH_BASE_PATH || pathname.startsWith(`${AUTH_BASE_PATH}/`)) {
           return auth.handle(request)
         }
-        if (pathname === "/api/voice/analyze" || pathname === "/api/voice/status") return voice.handle(request, pathname)
+        if (pathname.startsWith("/api/voice/")) return voice.handle(request, pathname)
         if (pathname === "/api/status") {
           return Effect.gen(function* () {
             if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405)

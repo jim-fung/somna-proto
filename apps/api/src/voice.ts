@@ -7,6 +7,7 @@ import { jsonResponse } from "./http/headers.ts"
 
 /** The largest recording accepted: a phone keeps far less than this for one dream. */
 export const MAX_UPLOAD_BYTES = 24 * 1024 * 1024
+const isRecording = Schema.is(Schema.String.check(Schema.isUUID(4)))
 
 export const VoiceErrorCode = Schema.Literals([
   "not_signed_in",
@@ -17,6 +18,7 @@ export const VoiceErrorCode = Schema.Literals([
   "unsupported_media_type",
   "invalid_mode",
   "invalid_language",
+  "invalid_live_attempt",
   "no_audio",
   "upload_failed",
   "too_long",
@@ -54,14 +56,14 @@ const failureRejection = (mode: VoiceMode, failure: AudioFailure | AnalysisBusy)
 }
 
 export interface VoiceApiService {
-  /** Answers `/api/voice/analyze` and `/api/voice/status`. */
+  /** One-shot requests and separately authorized foreground transcription. */
   readonly handle: (request: Request, pathname: string) => Effect.Effect<Response, VoiceRejection | ServiceUnavailable>
 }
 
 /**
  * Voice analysis for the signed-in account on this device: one request is one
  * permission for one purpose. The audio is read here, handed to the local
- * tools, and kept nowhere.
+ * tools, and never written to the journal by this endpoint.
  */
 export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somna.api.VoiceApi") {
   static readonly layer = Layer.effect(
@@ -92,8 +94,8 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       })
 
       /** The body up to the limit; one byte more is refused and the rest is not read. */
-      const readBody = Effect.fn("VoiceApi.readBody")(function* (request: Request) {
-        if (Number(request.headers.get("Content-Length")) > MAX_UPLOAD_BYTES) {
+      const readBody = Effect.fn("VoiceApi.readBody")(function* (request: Request, limit = MAX_UPLOAD_BYTES) {
+        if (Number(request.headers.get("Content-Length")) > limit) {
           return yield* rejection(413, "payload_too_large")
         }
         const reader = request.body?.getReader()
@@ -106,7 +108,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           )
           if (next.done === true) break
           total += next.value.byteLength
-          if (total > MAX_UPLOAD_BYTES) {
+          if (total > limit) {
             yield* Effect.promise(() => reader.cancel().catch(() => undefined))
             return yield* rejection(413, "payload_too_large")
           }
@@ -122,12 +124,17 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         return audio
       })
 
-      const analyze = Effect.fn("VoiceApi.analyze")(function* (request: Request) {
+      const authorize = Effect.fn("VoiceApi.authorize")(function* (request: Request) {
         if (request.method !== "POST") return yield* rejection(405, "method_not_allowed")
         yield* sameOrigin(request, true)
         const account = yield* signedIn(request)
         // The recording must belong to the account that is signed in, as the client says it does.
         if (request.headers.get("X-Somna-Owner") !== account.user.id) return yield* rejection(403, "owner_mismatch")
+        return account.user.id
+      })
+
+      const analyze = Effect.fn("VoiceApi.analyze")(function* (request: Request) {
+        yield* authorize(request)
         const askedMode = Schema.decodeUnknownOption(VoiceMode)(request.headers.get("X-Somna-Mode"))
         if (Option.isNone(askedMode)) return yield* rejection(422, "invalid_mode")
         const mode = askedMode.value
@@ -143,6 +150,59 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         return jsonResponse({ transcript: result.transcript, tone: result.tone }, 200)
       })
 
+      // Loopback only. These short-lived grants hold no sound or transcript.
+      // A missed frame, timeout or lost connection requires another explicit start.
+      const grants = new Map<string, {
+        ownerId: string, recording: string, deadline: number, next: number, busy: boolean,
+        timer: ReturnType<typeof setTimeout>
+      }>()
+      const expire = (token: string) => setTimeout(() => grants.delete(token), 25_000)
+      const live = Effect.fn("VoiceApi.live")(function* (request: Request, path: string) {
+        const ownerId = yield* authorize(request)
+        const recording = request.headers.get("X-Somna-Recording") ?? ""
+        if (!isRecording(recording) || request.headers.get("X-Somna-Mode") !== "transcribe") {
+          return yield* rejection(403, "invalid_live_attempt")
+        }
+        if (path === "/api/voice/live/start") {
+          if (!(yield* analysis.available).transcribe) return yield* rejection(503, "transcribe_unavailable")
+          if (grants.size >= 32) return yield* rejection(503, "busy")
+          const token = crypto.randomUUID()
+          grants.set(token, {
+            ownerId, recording, deadline: Date.now() + 600_000, next: 0, busy: false, timer: expire(token)
+          })
+          return jsonResponse({ token }, 200)
+        }
+        const token = request.headers.get("X-Somna-Attempt") ?? ""
+        const grant = grants.get(token)
+        if (!grant || grant.ownerId !== ownerId || grant.recording !== recording) {
+          return yield* rejection(403, "invalid_live_attempt")
+        }
+        if (path === "/api/voice/live/end") {
+          clearTimeout(grant.timer)
+          grants.delete(token)
+          return jsonResponse({ closed: true, frames: grant.next }, 200)
+        }
+        const current = () => grants.get(token) === grant && Date.now() < grant.deadline && !request.signal.aborted
+        if (path !== "/api/voice/live/frame" || !current() || grant.busy ||
+          request.headers.get("X-Somna-Sequence") !== String(grant.next)) {
+          return yield* rejection(403, "invalid_live_attempt")
+        }
+        const mime = request.headers.get("Content-Type") ?? ""
+        if (demuxerFor(mime) === null) return yield* rejection(415, "unsupported_media_type")
+        grant.busy = true
+        const sequence = grant.next++
+        clearTimeout(grant.timer)
+        grant.timer = expire(token)
+        const audio = yield* readBody(request, 1024 * 1024)
+        if (!current()) return yield* rejection(403, "invalid_live_attempt")
+        const result = yield* analysis.analyze({ mode: "transcribe", language: "auto", audio, mime }).pipe(
+          Effect.mapError((failure) => failureRejection("transcribe", failure))
+        )
+        if (!current()) return yield* rejection(403, "invalid_live_attempt")
+        grant.busy = false
+        return jsonResponse({ sequence, transcript: result.transcript }, 200)
+      })
+
       const status = Effect.fn("VoiceApi.status")(function* (request: Request) {
         if (request.method !== "GET") return yield* rejection(405, "method_not_allowed")
         yield* sameOrigin(request, false)
@@ -152,8 +212,12 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       })
 
       return VoiceApi.of({
-        handle: (request, pathname) =>
-          pathname === "/api/voice/analyze" ? analyze(request) : pathname === "/api/voice/status" ? status(request) : Effect.succeed(jsonResponse({ error: "not_found" }, 404))
+        handle: (request, pathname) => {
+          if (pathname === "/api/voice/analyze") return analyze(request)
+          if (pathname === "/api/voice/status") return status(request)
+          if (pathname.startsWith("/api/voice/live/")) return live(request, pathname)
+          return Effect.succeed(jsonResponse({ error: "not_found" }, 404))
+        }
       })
     })
   )
