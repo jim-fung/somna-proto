@@ -319,6 +319,22 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
               }
               return response
             }
+            if (path === `${AUTH_BASE_PATH}/sign-out`) {
+              const current = await signedIn(request.headers)
+              if (current) {
+                const { user, session } = current
+                // End only the session being presented. A late sign-out must
+                // not lock a device that has already registered a new session.
+                await kysely.transaction().execute(async tx => {
+                  await tx.deleteFrom("session").where("userId", "=", user.id).where("id", "=", session.id).execute()
+                  await tx.updateTable("somna_installation")
+                    .set(eb => ({ revision: eb("revision", "+", 1), decision: "lock" as const, acknowledged: 0 }))
+                    .where("owner", "=", user.id).where("session_id", "=", session.id)
+                    .where("decision", "=", "active").execute()
+                })
+              }
+              // Better Auth still owns clearing the browser's session cookies.
+            }
             return auth.handler(request)
           }
           if (path.startsWith(`${AUTH_BASE_PATH}/somna/`)) return somna(request, path.slice(AUTH_BASE_PATH.length))

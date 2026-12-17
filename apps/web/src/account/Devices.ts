@@ -18,6 +18,8 @@ import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
 
 const DEVICE_PREFIX = "somna.device.v1:"
 const CLOSURE_PREFIX = "somna.closure.v1:"
+export const closureEvent = "somna:closure-updated"
+export const isClosureKey = (key: string | null) => key === null || key.startsWith(CLOSURE_PREFIX)
 /** Slow enough to stay quiet, quick enough to notice a lock made elsewhere. */
 const POLL_MS = 15_000
 const TIMEOUT_MS = 8_000
@@ -198,13 +200,18 @@ async function eraseLocal(ownerId: string): Promise<void> {
 
 /**
  * Locks first, then erases if that is the decision, and only then tells the
- * server. The lock reaches every tab at once; this window is told when the
- * local state is in place, also when a step fails.
+ * server. This window must also hide the journal before the network wait.
  */
 async function apply(ownerId: string, record: DeviceRecord, reply: typeof StatusReply.Type): Promise<void> {
   const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
-  if (bound) lockBound()
   write(DEVICE_PREFIX + ownerId, { ...record, revoked: true })
+  if (reply.decision === "erase" && reply.receipt && !readClosure(ownerId)) {
+    write(CLOSURE_PREFIX + ownerId, { receipt: reply.receipt, remaining: reply.remaining, complete: false })
+  }
+  if (bound) {
+    lockBound()
+    announceLock()
+  }
   try {
     if (reply.decision === "erase") await eraseLocal(ownerId)
     const acked = Schema.decodeUnknownSync(StatusReply)(await post("ack", { token: record.token, revision: reply.revision }, false))
@@ -224,7 +231,7 @@ async function apply(ownerId: string, record: DeviceRecord, reply: typeof Status
       if (latest.receiptToken && readClosure(ownerId)?.receiptToken === latest.receiptToken) remove(DEVICE_PREFIX + ownerId)
     }
   } finally {
-    if (bound) announceLock()
+    if (reply.decision === "erase") window.dispatchEvent(new Event(closureEvent))
   }
 }
 
@@ -318,13 +325,11 @@ const endSession = async (): Promise<void> => {
  */
 export async function clearDevice(ownerId: string): Promise<void> {
   const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
-  if (bound) lockBound()
-  try {
-    await eraseLocal(ownerId)
-    if (bound) await endSession()
-  } finally {
-    if (bound) announceLock()
+  if (bound) {
+    lockBound()
+    announceLock()
   }
+  await Promise.all([eraseLocal(ownerId), bound ? endSession() : undefined])
 }
 
 // ---- Closure status --------------------------------------------------------------------------

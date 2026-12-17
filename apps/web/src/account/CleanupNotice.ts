@@ -2,7 +2,7 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button } from "../../../../packages/ui/src/Moonlight.ts"
-import { closures, dismissClosure, finished, rememberClosure, refreshClosure } from "./Devices.ts"
+import { closureEvent, closures, dismissClosure, finished, isClosureKey, rememberClosure, refreshClosure } from "./Devices.ts"
 
 /** What the notice shows. `receipt` is null while there is no closure to report. */
 const NoticeModel = Schema.Struct({
@@ -27,7 +27,9 @@ class ReadClosure extends Command.Service<ReadClosure>()("somna/account/ReadClos
       if (closure === undefined) return NoticeMessage.Read({ receipt: null, remaining: 0, complete: false })
       // Offline the last status kept here is shown as it was.
       const record = await refreshClosure(closure).catch(() => null)
-      if (record !== null) rememberClosure(closure.ownerId, record)
+      const current = closures().find(entry => entry.ownerId === closure.ownerId)
+      if (!current) return NoticeMessage.Read({ receipt: null, remaining: 0, complete: false })
+      if (record?.receiptToken && record.receiptToken === current.record.receiptToken) rememberClosure(closure.ownerId, record)
       const shown = record ?? closure.record
       return NoticeMessage.Read({ receipt: shown.receipt ?? null, remaining: shown.remaining ?? 0, complete: finished(shown) })
     })
@@ -69,9 +71,14 @@ export const CleanupNotice = Html.component({
     ClickedRefresh: ($) => $.evolve({ checking: true }).run(ReadClosure.make()),
     ClickedDismiss: ($) => $.model.receipt && $.model.complete ? $.run(ForgetClosure.make({ receipt: $.model.receipt })) : $.model
   },
-  subscriptions: () => [Subscription.make("read", Stream.make(NoticeMessage.ClickedRefresh()))],
+  subscriptions: () => [
+    Subscription.make("read", Stream.make(NoticeMessage.ClickedRefresh())),
+    Subscription.make("ack", Stream.fromEventListener(window, closureEvent).pipe(Stream.map(() => NoticeMessage.ClickedRefresh()))),
+    Subscription.make("other-tab", Stream.fromEventListener<StorageEvent>(window, "storage").pipe(
+      Stream.filter(e => isClosureKey(e.key)), Stream.map(() => NoticeMessage.ClickedRefresh())))
+  ],
   view: (h, model) => {
-    if (model.receipt === null && !model.checking) return h.span.attr("hidden", "")
+    if (model.receipt === null) return h.span.attr("hidden", "")
     return h.section.class("settings-group", "cleanup-notice").attr("role", "status").children(
       h.h2.class("settings-title").children("Account deletion"),
       h.p.class("settings-help").children(describe(model)),
