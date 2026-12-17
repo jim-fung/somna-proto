@@ -12,6 +12,7 @@ import { demuxerFor } from "../../../../packages/ai/src/index.ts"
 import { Policy, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
 import type { Journal } from "./journal.ts"
 import { backups } from "../recovery/backup.ts"
+import { TrainingEdit } from "../../../../packages/domain/src/training.ts"
 
 export type JournalPort = Journal
 export type SocketSession = { owner: string; headers: Headers }
@@ -247,6 +248,20 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
           const result = mode === "create" ? await checkpoint(owner)
             : mode === "verify" ? await archive.verify(owner) : archive.status(owner)
           return jsonResponse(result, 200)
+        })
+      }
+      if (route === "training" && (method === "GET" || method === "POST")) {
+        const edit = method === "POST" ? Schema.decodeUnknownOption(TrainingEdit)(
+          JSON.parse(new TextDecoder().decode(await body(request, 192 * 1024)))) : null
+        if (edit?._tag === "None") return denied(422)
+        return await authorized(async () => {
+          if (!edit) return jsonResponse({ records: await journal.training(owner) }, 200)
+          archive.block(owner, "entry")
+          pending.add(owner)
+          const record = await journal.practice(owner, edit.value)
+          await preserve(owner)
+          notify(owner)
+          return jsonResponse(record, 200)
         })
       }
       if (route === "operations" && method === "POST") {

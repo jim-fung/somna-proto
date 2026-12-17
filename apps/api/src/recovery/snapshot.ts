@@ -52,6 +52,11 @@ export function snapshotStore(db: Database) {
     },
     async importIntoEmpty(snapshot: Snapshot) {
       const schema = await inventory(db)
+      // Checkpoints predating the Trainer contain neither training table.
+      if (!snapshot.tables.journal_training && !snapshot.tables.journal_training_ops) {
+        schema.delete("journal_training")
+        schema.delete("journal_training_ops")
+      }
       if (schema.size !== Object.keys(snapshot.tables).length) throw boundaryFailure()
       const playable = new Set(snapshot.media.map(m => m.id))
       await db.transactionAsync(async (tx: Transaction) => {

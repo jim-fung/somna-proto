@@ -1,5 +1,7 @@
 import { connect, type Transaction } from "@tursodatabase/database"
 import { snapshotStore, type SnapshotStore } from "../recovery/snapshot.ts"
+import { trainingStore, trainingTables } from "./training.ts"
+import type { TrainingEdit, TrainingRecord } from "../../../../packages/domain/src/training.ts"
 import { createHash, createHmac } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
@@ -49,6 +51,8 @@ export interface Journal {
   readonly snapshots: SnapshotStore
   owners(): Promise<readonly string[]>
   forgetOwner(owner: string): Promise<void>
+  training(owner: string): Promise<readonly TrainingRecord[]>
+  practice(owner: string, edit: TrainingEdit): Promise<TrainingRecord>
   /** Current records changed after `after`, oldest change first, with the account's policy. */
   changes(owner: string, after: number): Promise<ChangePage>
   /** Applies one operation. A repeated operation id returns its first answer. */
@@ -84,6 +88,7 @@ const TOMBSTONE: SyncValue = { dream: null, recording: null, wiped: true }
 const PURGED: Lifecycle = { purged: true }
 
 const statements = [
+  ...trainingTables,
   "create table if not exists journal_change (seq integer primary key autoincrement, owner text not null, id text not null)",
   "create table if not exists journal_version (owner text not null, id text not null, version integer not null, change integer not null, ready integer not null, value blob not null, conflicts blob not null, life blob, primary key (owner, id, version))",
   "create table if not exists journal_head (owner text not null, id text not null, version integer not null, change integer not null, primary key (owner, id))",
@@ -155,6 +160,7 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   if (!(key instanceof Uint8Array) || key.byteLength !== MASTER_KEY_BYTES) throw journalConflict()
   // A copy, so a caller reusing its buffer cannot change what sealed data is read with.
   const master = Buffer.from(key)
+  const trainer = trainingStore(master)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const db = await connect(path)
   for (const statement of statements) await db.exec(statement)
@@ -375,6 +381,7 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
 
   /** A deleted entry: every version, proposal and receipt gives up its content and keeps only the marker. */
   const forgetEntry = async (txn: Transaction, owner: string, id: string, below: number): Promise<void> => {
+    await trainer.forgetDream(txn, owner, id)
     for (const row of await olderVersions(txn, owner, id, below)) {
       await rewriteVersion(txn, owner, id, row.version, TOMBSTONE, [], journalPurgedLife(), false)
     }
@@ -624,12 +631,21 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     }
   }
 
-  const owners = async () => (await db.all("select owner from journal_head union select owner from journal_policy"))
+  const training = (owner: string) => trainer.list(db, checkOwner(owner))
+  const practice = (owner: string, edit: TrainingEdit) => transaction(async tx => {
+    const account = checkOwner(owner)
+    const linked = edit.item.dreamId ? await readHead(tx, owner, edit.item.dreamId) : null
+    // An offline dream can still be on its way. The caller retries after sync.
+    if (edit.item.dreamId && !linked && !edit.item.deleted) throw journalConflict()
+    return trainer.apply(tx, account, edit, !!linked?.life.purged)
+  })
+
+  const owners = async () => (await db.all("select owner from journal_head union select owner from journal_policy union select owner from journal_training"))
     .map(row => checkOwner(row.owner))
 
   const forgetOwner = (owner: string) => transaction(async txn => {
     const account = checkOwner(owner)
-    for (const table of ["journal_receipt", "journal_version", "journal_head", "journal_change", "journal_policy"]) {
+    for (const table of ["journal_receipt", "journal_version", "journal_head", "journal_change", "journal_policy", "journal_training", "journal_training_ops"]) {
       await txn.run("delete from " + table + " where owner = ?", account)
     }
   })
@@ -668,6 +684,6 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   }
 
   return {
-    snapshots: snapshotStore(db), owners, forgetOwner, changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
+    snapshots: snapshotStore(db), owners, forgetOwner, training, practice, changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
   }
 }
