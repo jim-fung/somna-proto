@@ -17,6 +17,15 @@ Open [Somna on localhost](http://localhost:4173) in a browser with persistent st
 - `bun run build` bundles the application and database workers, copies the public assets and generates the offline cache manifest and service worker.
 - `bun run start` serves an existing build on loopback. Restart after a server change. Rebuild for client changes and close all open Somna windows before reopening to let a waiting service worker activate.
 
+## Try the journal
+
+1. Create a local account while connected to the server. In **Settings → Offline access**, check that both the app files and journal storage are available.
+2. Open **Capture** and choose **Type** or **Tags**. Select a feeling or add a custom tag, then choose **Keep dream**. Wait for **Saved on this device** before closing the app. A tag on its own is enough.
+3. Use **Logbook** to reopen and edit a saved dream. Add a second dream with a shared tag and a new one. In **Patterns**, choose the shared tag to see its connections and both entries. The map shows up to 12 tags at once. The list includes every tag.
+4. In **Settings**, choose pinned feelings and sleep hours. Automatic appearance uses Midnight during sleep hours and Daylight or Indigo at other times. Opening the home address during sleep hours takes you to Capture.
+
+An expired server session leaves your local journal available. Signing out explicitly locks the journal across tabs in this browser profile. You need the local server and your password to sign back in. Unsaved text can be lost when a browser closes or discards the tab.
+
 ## Where the data lives
 
 - **Accounts** use Better Auth with email and password on a local Bun server. The server stores its Turso database and development session secret in `.somna/` by default. Override the directory with `SOMNA_DATA_DIR`. The development setup sends no email.
