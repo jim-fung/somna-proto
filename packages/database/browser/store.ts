@@ -560,7 +560,9 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
       dream.updatedAt,
     )
   }
-  if (keepVoice) return
+  // An offline approval may already have expired before its first upload.
+  // The receiving server has never seen those fields and cannot echo them.
+  if (keepVoice || (!dream.voice && row?.voice?.localOnly && row.voice.scope === "cloud")) return
   // An approved suggestion keeps the deadline and the scope it was approved with.
   await tx.run("DELETE FROM dream_voice WHERE dream_id = ?", dream.id)
   await tx.run("DELETE FROM dream_voice_life WHERE dream_id = ?", dream.id)

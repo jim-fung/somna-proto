@@ -13,6 +13,7 @@ const TrashModel = Schema.Struct({
   confirm: Schema.NullOr(TrashItem),
   failed: Schema.NullOr(Schema.Literals(["load", "restore", "purge"])),
   notice: Schema.NullOr(Schema.String),
+  noticeId: Schema.NullOr(Schema.String),
   attempt: Schema.Number
 })
 
@@ -82,10 +83,13 @@ export const Trash = Html.component({
   message: TrashMessage,
   restore: false
 }).make({
-  init: () => ({ items: null, busy: null, confirm: null, failed: null, notice: null, attempt: 0 }),
+  init: () => ({ items: null, busy: null, confirm: null, failed: null, notice: null, noticeId: null, attempt: 0 }),
   update: {
     Loaded: ($, { items }) => ({
       ...$.model, items, failed: null,
+      notice: items.some(item => item.id === $.model.noticeId)
+        ? "This dream changed on another device. Review its current deletion date below."
+        : $.model.notice,
       confirm: items.find(item => item.id === $.model.confirm?.id &&
         item.trash.eventId === $.model.confirm.trash.eventId) ?? null
     }),
@@ -110,10 +114,11 @@ export const Trash = Html.component({
     // The list is read again from the journal rather than edited by hand.
     Acted: ($, { restored }) => ({
       ...$.model,
+      noticeId: $.model.busy,
       busy: null,
       notice: restored
         ? "Restored on this device. Other devices update after sync."
-        : "Deleted on this device. Permanent deletion takes effect on the server when synced.",
+        : "Deleted on this device. Sync applies this request only if the same deletion is still current.",
       attempt: $.model.attempt + 1
     }),
     Failed: ($, { action }) => ({ ...$.model, busy: null, failed: action })
@@ -144,11 +149,11 @@ export const Trash = Html.component({
         Notice(h, { tone: "error", children: ["Couldn't read Recently Deleted on this device."] }),
         Button(h, { variant: "tonal", size: "sm", onPress: TrashMessage.ClickedRetryLoad() }).children("Try again")
       ),
+      model.notice !== null && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), model.notice),
       items !== null && items.length === 0 && h.p.class("settings-help").children("Nothing in Recently Deleted."),
       items !== null && items.length > 0 && h.ul.class("pv-list").attr("aria-label", "Recently deleted dreams").children(
         items.map((item) => row(h, model, item))
       ),
-      model.notice !== null && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), model.notice),
       model.failed === "restore" && Notice(h, {
         tone: "error",
         children: ["Couldn't restore this dream. Check the list and try again."]

@@ -291,9 +291,10 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     )
   }
 
-  // Nothing brings back an id that was deleted for good here, whatever version arrives for it.
-  const purged = local !== undefined && local.purged === 1
-  if (queued === undefined && !purged) {
+  // A server purge already returned above. If our queued purge lost to a
+  // newer event, its acknowledgement must reinstall that event's content in
+  // this very transaction. There may be no later change to pull.
+  if (queued === undefined) {
     if (record.dream !== null) await applyRemoteDream(tx, ownerId, record.dream, life?.aiExpired === true && life.aiScope !== "all")
     // A removed recording is never brought back, whatever arrives for it later.
     if (record.recording !== null && !isWiped) await installRemote(tx, ownerId, record.recording)
