@@ -1,0 +1,118 @@
+import { BookOpen, Sparkles } from "lucide"
+import { Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { Head, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Icon, Landscape, Reflection, Theme } from "../../../../packages/ui/src/index.ts"
+import { Account } from "../account/Auth.ts"
+import { SessionState } from "../account/Access.ts"
+import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
+import { failureText, ListDreams, localStatus, ProbeJournal } from "../journal/Status.ts"
+import { AppRoute } from "../routes.ts"
+
+const LogbookMessage = UiSchema.TaggedEnum({ ClickedRetry: {} })
+
+/** The first lines of a dream for its row: its body under the title, or all but the heading line. */
+const excerptOf = (dream: Dream): string | null => {
+  const { title, body } = parseDream(dream.text)
+  const lines = body.split("\n")
+  const rest = title === "" && lines.length > 1 ? lines.slice(1).join("\n").trim() : body
+  return rest === "" ? null : rest.length > 160 ? `${rest.slice(0, 159).trimEnd()}…` : rest
+}
+
+/**
+ * The journal on this phone, newest first. A list that hasn't answered is
+ * never drawn as an empty one, and nothing here speaks for any other device.
+ */
+export const LogbookPage = Html.component({
+  name: "LogbookPage",
+  props: Schema.Struct({
+    ownerId: Schema.String,
+    account: Schema.NullOr(Account),
+    session: SessionState,
+    theme: Theme
+  }),
+  model: Schema.Struct({ attempt: Schema.Number }),
+  message: LogbookMessage,
+  queries: {
+    dreams: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) },
+    ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) }
+  }
+}).make({
+  init: () => ({ attempt: 0 }),
+  update: {
+    ClickedRetry: ($) => $.evolve({ attempt: (attempt) => attempt + 1 })
+  },
+  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Logbook")],
+  view: (h) => {
+    const status = localStatus(h.props.session._tag, h.queries.ready)
+    const entry = (dream: Dream) => {
+      const excerpt = excerptOf(dream)
+      return h.article.class("entry").children(
+        h.a.class("entry-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(
+          h.p.class("entry-meta").children(formatTime(dream.createdAt)),
+          h.h3.class("entry-title").children(headingOf(dream)),
+          excerpt !== null && h.p.class("entry-text").children(excerpt)
+        ),
+        dream.tags.length > 0 &&
+          h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag)))
+      )
+    }
+    return h.div.class("page page-logbook").children(
+      h.section.class("hero hero-logbook").children(
+        Landscape(h, h.props.theme),
+        h.div.class("hero-body").children(
+          h.h1.class("hero-title").children("Logbook"),
+          h.p.class("hero-sub").children("Everything you keep on this phone.")
+        )
+      ),
+      h.div.class("page-body").children(
+        h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),
+        AsyncResult.match(h.queries.dreams, {
+          onInitial: () =>
+            h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the journal").children(
+              h.div.class("skeleton-line is-lg"),
+              h.div.class("skeleton-line"),
+              h.div.class("skeleton-line"),
+              h.div.class("skeleton-line")
+            ),
+          onFailure: (failure) =>
+            h.div.class("empty").children(
+              h.h2.class("empty-title").children("Couldn't open the journal"),
+              h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
+              h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", LogbookMessage.ClickedRetry()).children("Try again")
+            ),
+          onSuccess: ({ value }) =>
+            value.length === 0
+              ? h.div.class("empty").children(
+                  Reflection(h, { class: "empty-mark" }),
+                  h.h2.class("empty-title").children("Nothing kept yet"),
+                  h.p.class("empty-text").children("A word or a tag is enough for a first dream."),
+                  h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream")
+                )
+              : groupByDay(value).map((group) =>
+                  h.section.class("day").attr("aria-labelledby", h.id(group.key)).children(
+                    h.h2.class("day-heading").id(h.id(group.key)).children(
+                      h.span.class("day-name").children(group.day),
+                      h.span.class("day-sub").children(group.weekday)
+                    ),
+                    group.dreams.map((dream) => h.div.key(dream.id).children(entry(dream)))
+                  )
+                )
+        }),
+        h.div.class("placeholders").children(
+          h.div.class("placeholder-card").children(
+            Icon(h, Sparkles),
+            h.span.class("placeholder-title").children("Self-Reflection & Decolonized Jungian Psychology"),
+            h.span.class("placeholder-note").children("Coming in V2")
+          ),
+          h.div.class("placeholder-card").children(
+            Icon(h, BookOpen),
+            h.span.class("placeholder-title").children("World Mythologies"),
+            h.span.class("placeholder-note").children("Coming in V2")
+          )
+        )
+      )
+    )
+  }
+})

@@ -1,0 +1,380 @@
+import { ArrowLeft, Check, Pencil } from "lucide"
+import { Effect, Layer, Option, Schema } from "effect"
+import { AsyncResult } from "effect/reactivity"
+import { Command, Component, Head, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Button, Icon, Notice, Sheet, Spinner, TextArea, TextField, Theme } from "../../../../packages/ui/src/index.ts"
+import {
+  DREAM_LIMITS,
+  Dream,
+  SaveInput,
+  composeDream,
+  formatStamp,
+  normalizeTags,
+  paragraphs,
+  parseDream,
+  JournalTag
+} from "../domain/Dream.ts"
+import { Journal, JournalCode, certainlyNotCommitted, describeCode } from "../journal/Journal.ts"
+import { GetDream, failureText } from "../journal/Status.ts"
+import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
+import { AppRoute } from "../routes.ts"
+import { PreferencesProvider } from "../settings/Preferences.ts"
+
+const Mode = UiSchema.TaggedEnum({ Reading: {}, Editing: {} })
+
+/** Where an edit stands. Only a committed revision is ever called saved. */
+const Save = UiSchema.TaggedEnum({
+  Saving: {},
+  Uncertain: {},
+  Checking: {},
+  Missing: {},
+  Rejected: { code: JournalCode }
+})
+
+export const DreamPageMessage = UiSchema.TaggedEnum({
+  ClickedEdit: {},
+  ClickedCancel: {},
+  UpdatedTitle: { title: Schema.String },
+  UpdatedBody: { body: Schema.String },
+  ToggledTags: { value: Schema.Array(Schema.String) },
+  RequestedSave: {},
+  RequestedRetry: {},
+  RequestedCheck: {},
+  SucceededSave: { dream: Dream },
+  RejectedSave: { code: JournalCode, input: SaveInput },
+  UncertainSave: { code: JournalCode, input: SaveInput },
+  CheckedSave: { dream: Schema.NullOr(Dream) },
+  FailedCheck: {},
+  ClickedBackToEdit: {},
+  ConfirmedDiscard: {},
+  CancelledDiscard: {},
+  ClickedRetryLoad: {}
+})
+
+class SaveEdit extends Command.Service<SaveEdit>()("somna/dream/Save", {
+  args: {
+    ownerId: Schema.String,
+    id: Schema.String,
+    title: Schema.String,
+    body: Schema.String,
+    tags: Schema.Array(Schema.String),
+    createdAt: Schema.Number,
+    baseRevision: Schema.Number,
+    // Set on a retry: the same intent and operation id, never a fresh one.
+    again: Schema.NullOr(SaveInput)
+  },
+  success: DreamPageMessage,
+  invalidates: () => [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const journal = yield* Journal
+    return ({ ownerId, id, title, body, tags, createdAt, baseRevision, again }) => {
+      const input: SaveInput = again ?? {
+        operationId: crypto.randomUUID(),
+        id,
+        text: composeDream(title, body),
+        tags: [...tags],
+        createdAt,
+        baseRevision
+      }
+      return journal.save(ownerId, input).pipe(
+        Effect.match({
+          onSuccess: (dream) => DreamPageMessage.SucceededSave({ dream }),
+          onFailure: (error) =>
+            certainlyNotCommitted(error.code)
+              ? DreamPageMessage.RejectedSave({ code: error.code, input })
+              : DreamPageMessage.UncertainSave({ code: error.code, input })
+        })
+      )
+    }
+  }))
+}
+
+class CheckEdit extends Command.Service<CheckEdit>()("somna/dream/Check", {
+  args: { ownerId: Schema.String, operationId: Schema.String },
+  success: DreamPageMessage
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const journal = yield* Journal
+    return ({ ownerId, operationId }) =>
+      journal.lookup(ownerId, operationId).pipe(
+        Effect.match({
+          onSuccess: (dream) => DreamPageMessage.CheckedSave({ dream }),
+          onFailure: () => DreamPageMessage.FailedCheck()
+        })
+      )
+  }))
+}
+
+const DreamPageModel = Schema.Struct({
+  mode: Mode,
+  title: Schema.String,
+  body: Schema.String,
+  tags: Schema.Array(Schema.String),
+  save: Schema.NullOr(Save),
+  input: Schema.NullOr(SaveInput),
+  discardOpen: Schema.Boolean,
+  attempt: Schema.Number,
+  justSaved: Schema.Boolean
+})
+type DreamPageModel = typeof DreamPageModel.Type
+
+const current = (result: AsyncResult.AsyncResult<Dream, unknown>): Dream | null =>
+  AsyncResult.isSuccess(result) ? result.value : null
+
+const sameTags = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
+  a.length === b.length && a.every((tag, i) => tag === b[i])
+
+const canSave = (title: string, body: string, tags: ReadonlyArray<string>): boolean =>
+  (title.trim() !== "" || body.trim() !== "" || tags.length > 0) &&
+  body.length <= DREAM_LIMITS.textMaxLength &&
+  title.length <= 120
+
+const inFlight = (save: typeof Save.Type | null): boolean =>
+  save !== null && (save._tag === "Saving" || save._tag === "Uncertain" || save._tag === "Checking")
+
+const blank: DreamPageModel = {
+  mode: Mode.Reading(),
+  title: "",
+  body: "",
+  tags: [],
+  save: null,
+  input: null,
+  discardOpen: false,
+  attempt: 0,
+  justSaved: false
+}
+
+/** Back to reading the committed dream, with nothing of the draft left. */
+const readingModel = (model: DreamPageModel): DreamPageModel => ({ ...blank, attempt: model.attempt, justSaved: model.justSaved })
+
+const dirty = (model: DreamPageModel, dream: Dream | null): boolean => {
+  if (dream === null) return false
+  const { title, body } = parseDream(dream.text)
+  return title !== model.title || body !== model.body || !sameTags(dream.tags, model.tags)
+}
+
+/**
+ * Read one dream, or reopen and edit it. The original capture time stays;
+ * a committed revision is the only thing called saved.
+ */
+export const DreamPage = Html.component({
+  name: "DreamPage",
+  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, theme: Theme }),
+  model: DreamPageModel,
+  message: DreamPageMessage,
+  reads: { preferences: PreferencesProvider },
+  restore: false,
+  queries: {
+    dream: { query: GetDream, args: ({ props, model }) => ({ ownerId: props.ownerId, id: props.id, attempt: model.attempt }) }
+  }
+}).make({
+  init: () => blank,
+  update: {
+    ClickedEdit: ($) => {
+      const dream = current($.queries.dream)
+      if (dream === null) return $.model
+      const { title, body } = parseDream(dream.text)
+      return { ...$.model, mode: Mode.Editing(), title, body, tags: [...dream.tags], save: null, input: null, discardOpen: false, justSaved: false }
+    },
+    ClickedCancel: ($) => (dirty($.model, current($.queries.dream)) ? $.evolve({ discardOpen: true }) : readingModel($.model)),
+    // A new edit starts a new intent from a save that certainly did not commit.
+    UpdatedTitle: ($, { title }) => (inFlight($.model.save) ? $.model : { ...$.model, title, save: null, input: null }),
+    UpdatedBody: ($, { body }) => (inFlight($.model.save) ? $.model : { ...$.model, body, save: null, input: null }),
+    ToggledTags: ($, { value }) => (inFlight($.model.save) ? $.model : { ...$.model, tags: value, save: null, input: null }),
+    RequestedSave: ($) => {
+      const dream = current($.queries.dream)
+      if (dream === null || $.model.mode._tag !== "Editing" || inFlight($.model.save)) return $.model
+      if (!dirty($.model, dream) || !canSave($.model.title, $.model.body, $.model.tags)) return $.model
+      return $.evolve({ save: Save.Saving(), input: null }).run(
+        SaveEdit.make({
+          ownerId: $.props.ownerId,
+          id: $.props.id,
+          title: $.model.title.trim(),
+          body: $.model.body.trim(),
+          tags: normalizeTags($.model.tags),
+          createdAt: dream.createdAt,
+          baseRevision: dream.revision,
+          again: null
+        })
+      )
+    },
+    RequestedRetry: ($) => {
+      const input = $.model.input
+      return input === null ? $.model : $.evolve({ save: Save.Saving() }).run(
+        SaveEdit.make({
+          ownerId: $.props.ownerId,
+          id: $.props.id,
+          title: "",
+          body: "",
+          tags: [],
+          createdAt: 0,
+          baseRevision: 0,
+          again: input
+        })
+      )
+    },
+    RequestedCheck: ($) => {
+      const input = $.model.input
+      return input === null
+        ? $.model
+        : $.evolve({ save: Save.Checking() }).run(CheckEdit.make({ ownerId: $.props.ownerId, operationId: input.operationId }))
+    },
+    SucceededSave: ($) => readingModel({ ...$.model, justSaved: true }),
+    RejectedSave: ($, { code, input }) => $.evolve({ save: Save.Rejected({ code }), input }),
+    UncertainSave: ($, { code, input }) => $.evolve({ save: Save.Uncertain(), input }),
+    CheckedSave: ($, { dream }) =>
+      dream === null ? $.evolve({ save: Save.Missing() }) : readingModel({ ...$.model, justSaved: true }),
+    FailedCheck: ($) => $.evolve({ save: Save.Uncertain() }),
+    ClickedBackToEdit: ($) => $.evolve({ save: null, input: null }),
+    ConfirmedDiscard: ($) => readingModel($.model),
+    CancelledDiscard: ($) => $.evolve({ discardOpen: false }),
+    ClickedRetryLoad: ($) => $.evolve({ attempt: (attempt) => attempt + 1 })
+  },
+  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Dream")],
+  view: (h, model) =>
+    h.div.class("page page-dream").children(
+      h.header.class("page-head").children(
+        h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook")
+      ),
+      h.div.class("page-body").children(
+        AsyncResult.match(h.queries.dream, {
+          onInitial: () =>
+            h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the dream").children(
+              h.div.class("skeleton-line is-lg"),
+              h.div.class("skeleton-line"),
+              h.div.class("skeleton-line")
+            ),
+          onFailure: (failure) =>
+            h.div.class("empty").children(
+              h.h2.class("empty-title").children(
+                Option.exists(AsyncResult.error(failure), (error) => error._tag === "somna/journal/NotFound")
+                  ? "This dream isn't on this phone"
+                  : "Couldn't open this dream"
+              ),
+              h.p.class("empty-text").children(failureText(failure, "It may have been kept on another device.")),
+              Button(h, { variant: "primary", onPress: DreamPageMessage.ClickedRetryLoad() }).children("Try again")
+            ),
+          onSuccess: ({ value: dream }) =>
+            model.mode._tag === "Editing"
+                ? editor(h, model, dream, h.reads.preferences.prefs.pins)
+                : reading(h, model, dream)
+        })
+      )
+    )
+}).pipe(
+  Component.provide(Layer.mergeAll(SaveEdit.layer, CheckEdit.layer).pipe(Layer.provide(Journal.layer)))
+)
+
+const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream) => {
+  const { title, body } = parseDream(dream.text)
+  const text = paragraphs(title === "" ? dream.text : body)
+  return h.article.class("reading").children(
+    h.p.class("eyebrow").children(
+      formatStamp(dream.createdAt),
+      dream.revision > 1 ? ` · edited ${formatStamp(dream.updatedAt)}` : ""
+    ),
+    title !== "" && h.h1.class("reading-title").children(title),
+    text.length > 0 && h.div.class("reading-text").children(text.map((part) => h.p.children(part))),
+    dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+    model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),
+    h.div.class("reading-actions").children(
+      Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() }).children(Icon(h, Pencil), "Edit")
+    )
+  )
+}
+
+const saveNote = (h: Html.H<typeof DreamPageMessage.Type>, save: typeof Save.Type) => {
+  if (save._tag === "Rejected") {
+    return Notice(h, {
+      tone: "error",
+      alert: true,
+      children: [describeCode(save.code)]
+    })
+  }
+  if (save._tag === "Missing") {
+    return Notice(h, { tone: "error", alert: true, children: ["This change didn't reach the journal. Your words are still here."] })
+  }
+  if (save._tag === "Uncertain") {
+    return Notice(h, {
+      tone: "offline",
+      children: ["No confirmation yet. Check this save before trying again; a check can never make a second entry."]
+    })
+  }
+  return Notice(h, {
+    tone: "info",
+    children: [Spinner(h), save._tag === "Checking" ? "Still checking this save…" : "Saving on this device…"]
+  })
+}
+
+const editor = (
+  h: Html.H<typeof DreamPageMessage.Type>,
+  model: DreamPageModel,
+  dream: Dream,
+  pins: ReadonlyArray<string>
+) => {
+  const save = model.save
+  const locked = inFlight(save)
+  const changed = dirty(model, dream)
+  const ready = canSave(model.title, model.body, model.tags)
+  const retryable = save !== null && (save._tag === "Rejected" || save._tag === "Missing")
+  return h.form.class("editor").on("submit", DreamPageMessage.RequestedSave()).children(
+    TextField(h, {
+      key: "title",
+      label: "Title",
+      value: model.title,
+      error: model.title.length > 120 ? "Keep the title under 120 characters." : null,
+      autocomplete: "off",
+      maxlength: 120,
+      disabled: locked,
+      onUpdate: (title) => DreamPageMessage.UpdatedTitle({ title })
+    }),
+    TextArea(h, {
+      key: "body",
+      label: "Dream",
+      value: model.body,
+      error: model.body.length > DREAM_LIMITS.textMaxLength ? "This dream is too long to keep." : null,
+      rows: 8,
+      disabled: locked,
+      onUpdate: (body) => DreamPageMessage.UpdatedBody({ body })
+    }),
+    TagPicker(h, {
+      key: "tags",
+      props: { selected: model.tags, pins, label: "Tags" },
+      onEmit: { Toggled: ({ value }) => DreamPageMessage.ToggledTags({ value }) }
+    }),
+    save !== null && h.div.class("save-note").children(
+      saveNote(h, save),
+      h.div.class("composer-actions").children(
+        (retryable || save._tag === "Uncertain") &&
+          Button(h, { variant: "ghost", onPress: DreamPageMessage.ClickedBackToEdit() }).children("Back to your words"),
+        retryable && Button(h, { variant: "primary", onPress: DreamPageMessage.RequestedRetry() }).children("Retry this save"),
+        save._tag === "Uncertain" &&
+          Button(h, { variant: "primary", onPress: DreamPageMessage.RequestedCheck() }).children("Check this save")
+      )
+    ),
+    h.div.class("composer-actions").children(
+      Button(h, { variant: "ghost", disabled: locked, onPress: DreamPageMessage.ClickedCancel() }).children("Cancel"),
+      Button(h, {
+        type: "submit",
+        variant: "primary",
+        size: "lg",
+        disabled: locked || !changed || !ready,
+        focusableWhenDisabled: true
+      }).children(Icon(h, Check), "Save changes")
+    ),
+    Sheet(h, {
+      open: model.discardOpen,
+      title: "Discard your changes?",
+      description: "The dream stays as it was last saved on this device.",
+      onRequestClose: () => DreamPageMessage.CancelledDiscard(),
+      children: [
+        h.div.class("composer-actions").children(
+          Button(h, { variant: "tonal", class: "mn-wide", onPress: DreamPageMessage.CancelledDiscard() }).children("Keep editing"),
+          Button(h, { variant: "danger", class: "mn-wide", onPress: DreamPageMessage.ConfirmedDiscard() }).children("Discard")
+        )
+      ]
+    })
+  )
+}
