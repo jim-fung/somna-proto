@@ -203,7 +203,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         kept && !rescue && AudioStatus(h, { key: item.id, props: { ownerId, id: item.id } }),
         h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
-          : kept ? !item.chunks ? "Download to listen or use the voice tools. You can already review your notes and tags."
+          : kept ? !item.chunks ? "You can review your notes and tags here. Listening and voice tools need a local copy."
             : "Kept until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
         model.liveSummary ? h.p.class("vr-note").children(model.liveSummary) :
         !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(

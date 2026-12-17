@@ -55,6 +55,7 @@ export const Recordings = Html.component({
     const availability = (item: VoiceItem) => {
       if (item.state === "draft") return item.interrupted ? "Interrupted · Local draft" : "Local draft"
       const state = model.media.find((m) => m.id === item.id)
+      if (state?.expired) return state.original && state.local ? "Original here · Cloud copy expired" : "Cloud audio expired"
       if (!state?.ready) return item.chunks ? "On this device · Audio pending" : "Audio pending"
       return state.local ? "Available offline" : "Available to download"
     }
@@ -99,7 +100,7 @@ export const Recordings = Html.component({
         h.header.class("page-head").children(
           h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook"),
           h.h1.class("page-title").children("Awaiting review"),
-          h.p.class("vr-note").children("Drafts stay here. Kept recordings sync across your devices until you confirm or discard them.")
+          h.p.class("vr-note").children("Drafts stay here. Kept recordings sync until review, discard or cloud expiry. The recording device keeps the original until review or discard.")
         ),
         h.div.class("page-body").children(content)
       )
