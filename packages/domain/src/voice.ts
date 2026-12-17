@@ -33,7 +33,8 @@ export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags"> &
 export const VoiceApproval = Schema.Struct({
   transcript: Schema.String,
   tone: Schema.String,
-  days: Schema.Literals([7, 30, 90])
+  days: Schema.Literals([7, 30, 90]),
+  scope: Schema.optionalKey(Schema.Literals(["cloud", "all"]))
 })
 export type VoiceApproval = typeof VoiceApproval.Type
 

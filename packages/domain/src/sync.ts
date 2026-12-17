@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { DreamSchema, DREAM_LIMITS } from "./dream.ts"
 import { VoiceItem } from "./voice.ts"
+import { Lifecycle, PolicyState, TrashAction } from "./retention.ts"
 
 const Id = Schema.String.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -15,20 +16,26 @@ const fields = {
 export const SyncValue = Schema.Struct(fields)
 export type SyncValue = typeof SyncValue.Type
 export const SyncRecord = Schema.Struct({
-  ...fields, id: Id, version: Count, ready: Schema.Boolean, conflicts: Schema.Array(SyncValue)
+  ...fields, id: Id, version: Count, ready: Schema.Boolean, conflicts: Schema.Array(SyncValue),
+  life: Schema.optionalKey(Lifecycle)
 })
 export type SyncRecord = typeof SyncRecord.Type
 export const SyncOperation = Schema.Struct({
-  id: Id, operationId: Id, base: Count, resolve: Schema.Boolean, value: SyncValue
+  id: Id, operationId: Id, base: Count, resolve: Schema.Boolean, value: SyncValue,
+  action: Schema.optionalKey(TrashAction)
 })
 export type SyncOperation = typeof SyncOperation.Type
 
-export const ChangePage = Schema.Struct({ cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord) })
+export const ChangePage = Schema.Struct({
+  cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord),
+  settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String)
+})
 export type ChangePage = typeof ChangePage.Type
 
 export const MediaState = Schema.Struct({
   id: Id, createdAt: Count, bytes: Count, local: Schema.Boolean, original: Schema.Boolean,
-  ready: Schema.Boolean, excluded: Schema.Boolean
+  ready: Schema.Boolean, excluded: Schema.Boolean,
+  expired: Schema.optionalKey(Schema.Boolean), expiresAt: Schema.optionalKey(Count)
 })
 export type MediaState = typeof MediaState.Type
 
