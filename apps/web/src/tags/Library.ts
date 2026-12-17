@@ -18,19 +18,23 @@ const Message = UiSchema.TaggedEnum({
   Change: { action: Schema.Literals(["create", "rename", "pin", "merge", "retire", "restore"]) },
   Confirm: {}, Cancel: {}, Resolve: { item: TrainingItem }, Saved: {}, Failed: {}
 })
-const initial = { key: "", name: "", target: "", proposal: null, basis: 0, preview: "", status: "", busy: false }
+const initial = { key: "", name: "", target: "", proposal: null, basis: 0, affected: [] as readonly string[], preview: "", status: "", busy: false }
+const changed = { ...initial, status: "Your tags or the affected dreams changed. Review them again." }
 const describe = (item: TrainingItem) => {
   const data = decodeLibrary(item)
   return [data.pins ? "Pins · " + data.pins.join(", ") : "Default pins",
     ...data.tags.map(t => [t.label, t.merged && "→ " + t.merged, t.retired && "(removed)"].filter(Boolean).join(" "))].join(" · ")
 }
 const builtins = catalogue.map(t => t.name)
+// Only suggest similar spellings. Distinct names keep distinct keys until an explicit merge.
+const folded = (name: string) => name.normalize("NFC").toLowerCase()
 
 export const TagLibrary = Html.component({
   name: "TagLibrary",
   props: Schema.Struct({ ownerId: Schema.String }),
   model: Schema.Struct({ key: Schema.String, name: Schema.String, target: Schema.String,
-    proposal: Schema.NullOr(TrainingItem), basis: Schema.Number, preview: Schema.String, status: Schema.String, busy: Schema.Boolean }),
+    proposal: Schema.NullOr(TrainingItem), basis: Schema.Number, affected: Schema.Array(Schema.String),
+    preview: Schema.String, status: Schema.String, busy: Schema.Boolean }),
   message: Message, restore: false,
   reads: { preferences: PreferencesProvider },
   queries: {
@@ -51,17 +55,17 @@ export const TagLibrary = Html.component({
       if (saved.conflict) return $.model
       let data = decodeLibrary(saved.record?.item)
       const resolver = resolverOf(data, dreams.value)
+      if (key && action !== "restore" && !resolver.isLive(key)) return changed
       const label = resolver.labelFor(key)
       // A tag typed on a dream is promoted to the catalogue only when managed.
-      for (const raw of [key, target]) if (raw && !resolver.keyFor(raw)) {
+      for (const raw of action === "merge" ? [key, target] : [key]) if (raw && !resolver.keyFor(raw)) {
         const added = createTag(data, raw)
         if (added.error) return $.evolve({ status: added.error })
         data = added.library
       }
       const pins = $.reads.preferences.prefs.pins
-      const count = resolver.dreamCount(key)
-      const impact = count + (count === 1 ? " dream" : " dreams")
-      if ((action === "create" || action === "rename") && dreams.value.some(d => d.tags.includes(cleanName(name) ?? "")))
+      const clean = cleanName(name)
+      if ((action === "create" || action === "rename") && clean && resolver.keyFor(clean) === null && resolver.dreamCount(clean) > 0)
         return $.evolve({ status: "Already used on a dream. Select this tag or merge into it." })
       const change = (): { library: Library, error: string } => {
         switch (action) {
@@ -78,18 +82,28 @@ export const TagLibrary = Html.component({
       const item = libraryItem(result.library, Date.now(), saved.record?.item.at)
       if ((item.values?.length ?? 0) > MAX_ENTRIES || item.values?.some(v => v.length > MAX_ENTRY_LENGTH))
         return $.evolve({ status: "That change would exceed the catalogue limit. Your existing tags are unchanged." })
-      const preview = action === "merge" ? "Merge “" + label + "” into “" + target + "” on " + impact +
+      const affected = action === "merge" || action === "rename" || action === "retire" ? resolver.dreamIds(key) : []
+      const impact = affected.length + (affected.length === 1 ? " dream" : " dreams")
+      const preview = action === "merge" ? "Merge “" + label + "” into “" + resolver.labelFor(target) + "” on " + impact +
         "? Dreams with both will count once. This merge cannot be undone." :
         action === "retire" ? "Remove “" + label + "” from the picker? Its name stays on " + impact + "." :
-        action === "rename" ? "Rename “" + label + "” to “" + cleanName(name) + "” on " + impact + "?" : ""
-      if (preview) return $.evolve({ proposal: item, basis: saved.record?.item.updatedAt ?? 0, preview, status: "" })
+        action === "rename" ? "Rename “" + label + "” to “" + clean + "” on " + impact + "?" : ""
+      if (preview) return $.evolve({ proposal: item, basis: saved.record?.item.updatedAt ?? 0, affected, preview, status: "" })
       return $.evolve({ busy: true }).run(SaveTraining.make({ ownerId: $.props.ownerId, items: [item], resolve: false }))
     },
     Confirm: ($) => {
-      if ($.model.busy || !$.model.proposal || !AsyncResult.isSuccess($.queries.tags)) return $.model
-      const saved = libraryRecord($.queries.tags.value)
-      if (saved.conflict || (saved.record?.item.updatedAt ?? 0) !== $.model.basis)
-        return { ...initial, status: "Your tags changed. Review them again." }
+      const { tags, dreams } = $.queries
+      if ($.model.busy || !$.model.proposal || !AsyncResult.isSuccess(tags) || !AsyncResult.isSuccess(dreams)) return $.model
+      const saved = libraryRecord(tags.value)
+      if (saved.conflict || (saved.record?.item.updatedAt ?? 0) !== $.model.basis) return changed
+      // Sync can swap which dreams carry a tag without changing the count.
+      const { key, affected } = $.model
+      const resolver = resolverOf(decodeLibrary(saved.record?.item), dreams.value)
+      const current = new Set(resolver.dreamIds(key))
+      if (current.size !== affected.length || affected.some(id => !current.has(id))) return changed
+      const proposed = decodeLibrary($.model.proposal).tags.find(tag => tag.key === key)
+      if (proposed && proposed.label !== resolver.labelFor(key) && resolver.keyFor(proposed.label) === null &&
+        resolver.dreamCount(proposed.label) > 0) return changed
       return $.evolve({ busy: true }).run(SaveTraining.make({ ownerId: $.props.ownerId, items: [$.model.proposal], resolve: false }))
     },
     Cancel: () => initial,
@@ -111,6 +125,9 @@ export const TagLibrary = Html.component({
     const pins = view.pins ?? view.options(h.reads.preferences.prefs.pins)
     const selected = resolver.labelFor(m.key)
     const retired = data.tags.filter(t => t.retired && !t.merged)
+    const spelling = cleanName(m.name)
+    const similar = spelling && options.find(label => label !== selected && label !== spelling && folded(label) === folded(spelling))
+    const suggestion = similar && h.p.class("settings-help").children("You have a similar tag, “" + similar + "”. These spellings will stay separate.")
     const name = (label: string) => TextField(h, { key: "tag-name", label, value: m.name, error: null, maxlength: 40,
       onUpdate: name => Message.Name({ name }), disabled: m.busy })
     const control = (label: string, action: Extract<typeof Message.Type,{ _tag:"Change" }>["action"], disabled = false) =>
@@ -128,7 +145,7 @@ export const TagLibrary = Html.component({
           Button(h, { size: "sm", disabled: m.busy, onPress: Message.Resolve({ item }) }).children(i ? "Keep second version" : "Keep first version")))
       ) : m.proposal ? h.div.class("tr-card").children(
         h.p.children(m.preview), h.div.class("tr-actions").children(cancel,
-          Button(h, { size:"sm", variant:"primary", disabled: m.busy, onPress: Message.Confirm() }).children("Confirm change"))
+          Button(h, { size:"sm", variant:"primary", disabled: m.busy || tags.waiting || dreams.waiting, onPress: Message.Confirm() }).children("Confirm change"))
       ) : h.div.class("tr-stack").children(
         h.label.class("mn-field").children(h.span.class("mn-label").children("Manage tag"),
           h.select.class("mn-input").attrs({ value: m.key, disabled: m.busy ? "" : undefined }).on("change", ({value}) => Message.Choose({ key: value })).children(
@@ -137,11 +154,11 @@ export const TagLibrary = Html.component({
             retired.map(t => h.option.attr("value",t.key).selected(m.key === t.key).children(t.label + " (removed)"))
           )),
         !m.key ? h.details.children(h.summary.children("Create a reusable tag"),
-          name("Tag name"), control("Create tag","create",!m.name.trim())) :
+          name("Tag name"), suggestion, control("Create tag","create",!m.name.trim())) :
         retired.some(t => t.key === m.key) ? control("Restore to picker","restore") :
         h.div.class("tr-stack").children(
           h.div.class("tr-actions").children(control(pins.includes(selected) ? "Unpin" : "Pin tag","pin"),control("Remove from picker","retire")),
-          name("New name"), control("Rename tag","rename",!m.name.trim()),
+          name("New name"), suggestion, control("Rename tag","rename",!m.name.trim()),
           h.label.class("mn-field").children(h.span.class("mn-label").children("Merge into"),
             h.select.class("mn-input").attrs({ value: m.target, disabled: m.busy ? "" : undefined }).on("change", ({value}) => Message.Target({label: value})).children(
               h.option.attr("value","").selected(!m.target).children("Choose another tag"),

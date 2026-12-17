@@ -10,8 +10,8 @@
  * - A tag's key is the name it was first given. It never changes.
  * - A renamed tag keeps its key, gets a new label and remembers former names,
  *   so an entry saved under an old name still shows the current one.
- * - A merged tag points at the tag it joined. Chains are followed, so joining
- *   B into A after A was joined into C still resolves to C.
+ * - A merged tag stays out of the picker. If B joined A and A later joined C,
+ *   a dream saved with any of those names now shows C once.
  * - A removed tag is retired: it leaves the picker but stays on the dreams
  *   that carry it.
  * - Built-in tags need no entry until they are changed.
@@ -131,7 +131,10 @@ export interface Resolver {
   readonly isLive: (name: string) => boolean
   /** The key behind a name, when the catalogue knows one. Built-ins are their own key. */
   readonly keyFor: (name: string) => string | null
-  /** How many dreams carry the tag, under any of its names. */
+  /** The key to keep for a selection, including a tag typed directly on a dream. */
+  readonly resolvedKey: (name: string) => string
+  /** One entry per affected dream, including former names and merged tags. */
+  readonly dreamIds: (key: string) => ReadonlyArray<string>
   readonly dreamCount: (key: string) => number
   /** The tag an entry really is: itself, or what it was merged into. Null when the chain leads nowhere. */
   readonly final: (key: string) => string | null
@@ -148,54 +151,46 @@ export const resolverOf = (library: Library, dreams: ReadonlyArray<Dream>): Reso
   }
 
   const final = (key: string): string | null => {
-    let current = byKey.get(key)
-    if (current === undefined) return builtIn.has(key) ? key : null
-    for (let steps = 0; current.merged !== null; steps++) {
-      if (steps > library.tags.length) return null
-      const next = byKey.get(current.merged)
-      current = next ?? { key: current.merged, label: current.merged, former: [], retired: false, merged: null }
+    let current = key
+    for (let steps = 0; steps <= byKey.size; steps++) {
+      const entry = byKey.get(current)
+      if (!entry) return builtIn.has(current) ? current : null
+      if (entry.merged === null) return current
+      current = entry.merged
     }
-    return current.key
+    return null // Cycle in a stored catalogue.
   }
 
-  const entryFor = (key: string): TagEntry => byKey.get(key) ?? { key, label: key, former: [], retired: false, merged: null }
-
-  const labelFor = (name: string): string => {
+  // Resolve historical names for reading. A tag typed directly on a dream
+  // can be absent from the catalogue until someone manages it in Settings.
+  const resolvedKey = (name: string): string => {
     const tag = byName.get(name)
-    if (tag === undefined) return name
-    const end = final(tag.key)
-    return end === null ? tag.label : entryFor(end).label
+    return tag === undefined ? name : final(tag.key) ?? tag.key
   }
 
-  const liveKey = (name: string): string | null => {
-    const tag = byName.get(name)
-    const end = tag === undefined ? name : final(tag.key)
-    if (end === null) return builtIn.has(name) ? name : null
-    const last = entryFor(end)
-    return last.retired ? null : end
-  }
-
-  // Which dreams carry which tag, counted once per dream whatever name it was saved under.
-  const counts = new Map<string, number>()
-  for (const dream of dreams) {
-    const seen = new Set<string>()
-    for (const raw of dream.tags) {
-      const tag = byName.get(raw)
-      const key = tag === undefined ? raw : final(tag.key) ?? raw
-      if (seen.has(key)) continue
-      seen.add(key)
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    }
+  // Only previews need membership. A dream carrying both sides of a merge
+  // contributes once, whether the caller has raw keys or display labels.
+  const dreamIds = (key: string) => {
+    const target = resolvedKey(key)
+    return dreams.filter(dream => dream.tags.some(name => resolvedKey(name) === target)).map(dream => dream.id)
   }
 
   return {
-    labelFor,
-    isLive: (name) => liveKey(name) !== null,
+    labelFor: (name) => {
+      const key = resolvedKey(name)
+      return byKey.get(key)?.label ?? key
+    },
+    isLive: (name) => {
+      const tag = byName.get(name)
+      return tag === undefined || (tag.merged === null && !tag.retired)
+    },
     keyFor: (name) => {
       const tag = byName.get(name)
       return tag !== undefined ? tag.key : builtIn.has(name) ? name : null
     },
-    dreamCount: (key) => counts.get(key) ?? 0,
+    resolvedKey,
+    dreamIds,
+    dreamCount: (key) => dreamIds(key).length,
     final,
   }
 }
@@ -205,29 +200,18 @@ export interface TagView {
   readonly pins: ReadonlyArray<string> | null
   /** The person's own tags that can still be used, in the order they were added, then those met in dreams. */
   readonly custom: ReadonlyArray<string>
-  /** The current names of stored tags, each once. A removed tag keeps its name. */
+  /** Stable keys for the current selection, following merges. */
   readonly keys: (tags: readonly string[]) => string[]
+  /** The current names of stored tags, each once. A removed tag keeps its name. */
   readonly labels: (tags: ReadonlyArray<string>) => ReadonlyArray<string>
   /** The stored tags that can still be used, by their current names, each once. */
   readonly options: (tags: ReadonlyArray<string>) => ReadonlyArray<string>
 }
 
-const once = (names: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const seen = new Set<string>()
-  const out: Array<string> = []
-  for (const name of names) {
-    if (seen.has(name)) continue
-    seen.add(name)
-    out.push(name)
-  }
-  return out
-}
+const once = (names: ReadonlyArray<string>) => [...new Set(names)]
 
-/** A tag that can still be picked: not retired, and not merged into another. */
-const isLiveEntry = (entry: TagEntry, resolver: Resolver): boolean => {
-  if (entry.merged !== null) return false
-  return !entry.retired && resolver.final(entry.key) !== null
-}
+const pinKeys = (resolver: Resolver, pins: readonly string[]) =>
+  once(pins.filter(resolver.isLive).map(pin => resolver.keyFor(pin) ?? pin)).slice(0, MAX_PINS)
 
 /**
  * How stored tags should be shown and offered, from the catalogue and the
@@ -239,33 +223,25 @@ export const tagView = (records: ReadonlyArray<TrainingRecord>, dreams: Readonly
   const library = saved.conflict || saved.cleared ? emptyLibrary : decodeLibrary(saved.record?.item)
   const resolver = resolverOf(library, dreams)
 
-  const custom: Array<string> = []
-  const known = new Set<string>()
-  const add = (label: string) => {
-    if (builtIn.has(label) || known.has(label)) return
-    known.add(label)
-    custom.push(label)
-  }
+  const custom = new Set<string>()
   for (const entry of library.tags) {
-    if (isLiveEntry(entry, resolver) && !builtIn.has(entry.key)) add(entry.label)
+    if (!builtIn.has(entry.key) && resolver.isLive(entry.key)) custom.add(entry.label)
   }
+  // Renamed built-ins already appear in their original category.
   for (const dream of dreams) {
     for (const raw of dream.tags) {
-      if (resolver.isLive(raw)) add(resolver.labelFor(raw))
+      if (resolver.keyFor(raw) === null) custom.add(raw)
     }
   }
 
   const pins = library.pins === null
     ? null
-    : once(library.pins.map((key) => resolver.labelFor(key))).slice(0, MAX_PINS)
+    : pinKeys(resolver, library.pins).map(resolver.labelFor)
 
   return {
     pins,
-    custom,
-    keys: tags => Array.from(new Set(tags.map(label => {
-      const key = resolver.keyFor(label)
-      return key ? resolver.final(key) ?? key : label
-    }))),
+    custom: [...custom],
+    keys: (tags) => once(tags.map(resolver.resolvedKey)),
     labels: (tags) => once(tags.map(resolver.labelFor)),
     options: (tags) => once(tags.filter(resolver.isLive).map(resolver.labelFor)),
   }
@@ -312,7 +288,7 @@ const replace = (library: Library, key: string, change: (entry: TagEntry) => Tag
   return { ...library, tags }
 }
 
-/** The key of a live tag as the person names it now, or an error saying why not. */
+/** Former names of a live tag keep its key. Merged names are for reading only. */
 const liveKeyNamed = (library: Library, name: string, besides: string | null): { readonly key: string; readonly error: string } => {
   const clean = cleanName(name)
   if (clean === null) return { key: "", error: `Use a name of at most ${MAX_LABEL} characters.` }
@@ -320,8 +296,7 @@ const liveKeyNamed = (library: Library, name: string, besides: string | null): {
   const key = resolver.keyFor(clean)
   if (key === null) return { key: "", error: "There is no tag with that name." }
   if (key === besides) return { key: "", error: "Choose a different tag." }
-  const end = resolver.final(key)
-  if (end === null || !resolver.isLive(clean)) return { key: "", error: "That tag can no longer be used. Choose another." }
+  if (!resolver.isLive(clean)) return { key: "", error: "That tag can no longer be used. Choose another." }
   return { key, error: "" }
 }
 
@@ -329,6 +304,7 @@ const liveKeyNamed = (library: Library, name: string, besides: string | null): {
 export const renameTag = (library: Library, key: string, name: string): { readonly library: Library; readonly error: string } => {
   const entry = entryOrBuiltIn(library, key)
   if (entry === null) return { library, error: "That tag no longer exists." }
+  if (entry.merged !== null) return { library, error: "That tag was joined into another. Rename the tag it joined." }
   const clean = cleanName(name)
   if (clean === null) return { library, error: `Use a name of at most ${MAX_LABEL} characters.` }
   if (clean === entry.label) return { library, error: "That is already its name." }
@@ -379,7 +355,7 @@ export const togglePin = (
   const { key, error } = liveKeyNamed(library, name, null)
   if (error !== "") return { library, error }
   const resolver = resolverOf(library, [])
-  const start = library.pins ?? pinsInUse.map((pin) => resolver.keyFor(pin) ?? pin).filter((pin) => resolver.isLive(pin))
+  const start = pinKeys(resolver, library.pins ?? pinsInUse)
   const pinned = start.includes(key)
   if (!pinned && start.length >= MAX_PINS) return { library, error: `Four tags are already pinned. Unpin one first.` }
   const pins = pinned ? start.filter((pin) => pin !== key) : [...start, key]
