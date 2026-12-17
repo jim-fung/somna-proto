@@ -74,17 +74,15 @@ export class Journal extends Context.Service<Journal, {
   readonly save: (ownerId: string, input: SaveInput) => Effect.Effect<Dream, JournalFailure>
   readonly lookup: (ownerId: string, operationId: string) => Effect.Effect<Dream | null, JournalFailure>
 }>()("somna/journal/Journal") {
-  // Closing the Layer releases the worker; the next action reopens it.
-  static readonly layer = Layer.effect(
+  // The worker connection belongs to the page, not to a Layer: leaving a
+  // screen must never close it under the next screen's read.
+  static readonly layer = Layer.succeed(
     Journal,
-    Effect.gen(function*() {
-      yield* Effect.addFinalizer(() => Effect.promise(() => journal.close()).pipe(Effect.ignore))
-      return Journal.of({
-        probe: () => attempt(journal.probe),
-        list: (ownerId) => attempt(() => journal.list(ownerId)),
-        save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })),
-        lookup: (ownerId, operationId) => attempt(() => journal.lookup(ownerId, operationId))
-      })
+    Journal.of({
+      probe: () => attempt(journal.probe),
+      list: (ownerId) => attempt(() => journal.list(ownerId)),
+      save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })),
+      lookup: (ownerId, operationId) => attempt(() => journal.lookup(ownerId, operationId))
     })
   )
 }
