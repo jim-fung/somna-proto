@@ -275,6 +275,10 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     return
   }
   if (row.state !== "kept") return
+  if (row.tags === tags && item.notes === row.notes && item.transcript === row.transcript &&
+    item.tone === row.tone && item.toneApproved === !!row.tone_approved &&
+    (item.analysisUntil ?? null) === row.analysis_until && item.bytes === row.bytes &&
+    item.mime === row.mime && item.durationMs === row.duration_ms) return
   const now = Date.now()
   if (row.chunks > 0) {
     // The audio here is the truth about size and length; only the details follow the server.
@@ -423,6 +427,9 @@ export async function confirm(
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
       // The audio is gone for good here, and the entry just saved tells the server so.
       await replicaQueue.markWiped(tx, ownerId, id)
+      // Local confirmation receipts can share the same item revision on
+      // different devices. Their server operations must remain distinct.
+      await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
       await replicaQueue.dropMedia(tx, ownerId, id)
       await tx.run(
         "INSERT INTO voice_receipts (owner_id, operation_id, recording_id, dream_id, input, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)",

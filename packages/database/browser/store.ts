@@ -422,9 +422,12 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
 
 /** An entry as the server has it. A local unsent edit is never passed here: callers keep it aside. */
 export async function applyRemoteDream(tx: Executor, ownerId: string, dream: RemoteDream): Promise<void> {
-  const row: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE id = ?", dream.id)
-  if (row && row.owner_id !== ownerId) throw new JournalError("conflict")
+  const row = await readDream(tx, ownerId, dream.id)
   const tags = JSON.stringify(dream.tags)
+  // Echoes of our own operation and a second pull of the same version
+  // must not invalidate an editor that already has the current content.
+  if (row && row.text === dream.text && row.updatedAt === dream.updatedAt &&
+    JSON.stringify(row.tags) === tags && JSON.stringify(row.voice) === JSON.stringify(dream.voice)) return
   if (row) {
     await tx.run(
       "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ?",

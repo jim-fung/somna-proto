@@ -126,7 +126,10 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, jou
       if (route === "operations" && method === "POST") {
         const op = operation(await body(request, 512 * 1024))
         return await serialize(async () => {
-          const result = await journal.apply(owner, op)
+          const receipt = await journal.apply(owner, op)
+          // A lost-response retry can name an older version. The immutable
+          // receipt settles that intent, but only the latest state may be installed.
+          const result = await journal.get(owner, op.id) ?? receipt
           notify(owner)
           // Commit the fence first. A crash or failed unlink leaves playback
           // forbidden. The periodic sweep and identical retry finish cleanup.

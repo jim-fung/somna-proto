@@ -41,7 +41,11 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   if (dream) return { dream, recording: null, wiped }
   const recording = await current(db, ownerId, id)
   // A draft never leaves this phone, so it is never something to send.
-  if (recording && recording.state === "kept") return { dream: null, recording, wiped }
+  if (recording && recording.state === "kept") {
+    // Neither the number of local encrypted pieces nor the worker revision
+    // belongs to the synchronized review. They vary with download preferences.
+    return { dream: null, recording: { ...recording, chunks: 0, revision: 1 }, wiped }
+  }
   return wiped ? { dream: null, recording: null, wiped: true } : null
 }
 
@@ -106,6 +110,7 @@ export async function state(db: Database, ownerId: string): Promise<ReplicaState
  */
 async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: Array<string>): Promise<void> {
   const entity = await entityOf(tx, ownerId, record.id)
+  if (entity && record.version < entity.version) return
   let isWiped = entity !== undefined && entity.wiped === 1
   let queued: { operation_id: string } | undefined = await tx.get(
     "SELECT operation_id FROM replica_outbox WHERE owner_id = ? AND id = ?",
@@ -122,7 +127,7 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     await replicaQueue.dropMedia(tx, ownerId, record.id)
     wiped.push(record.id)
     // An intent that also carries an entry keeps it: only its audio part is stale.
-    const dream: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE id = ?", record.id)
+    const dream = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, record.id)
     if (!dream) {
       await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
       queued = undefined
@@ -192,7 +197,7 @@ export async function ack(
       const answered = queued !== undefined && queued.id === record.id
       if (answered) {
         await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, record.id)
-        await tx.run("UPDATE outbox SET state = 'done', updated_at = ? WHERE owner_id = ? AND operation_id = ?", Date.now(), ownerId, operationId)
+        await tx.run("UPDATE outbox SET state = 'done', updated_at = ? WHERE owner_id = ? AND dream_id = ? AND state = 'pending'", Date.now(), ownerId, record.id)
       }
       await applyRecord(tx, ownerId, record, wiped)
       if (!answered) await tx.run("UPDATE replica_outbox SET base = ? WHERE owner_id = ? AND id = ?", record.version, ownerId, record.id)
@@ -216,6 +221,7 @@ export async function resolve(
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
       const entity = await entityOf(tx, ownerId, id)
+      if (!entity || entity.version !== version) throw new JournalError("conflict")
       const recording = value.recording
       // Removed audio stays removed, and something must be chosen.
       if ((entity !== undefined && entity.wiped === 1 && recording !== null) || (!value.wiped && value.dream === null && recording === null)) {
@@ -247,7 +253,7 @@ export async function download(db: Database, epoch: number, keys: VoiceKeys, own
   // Already here: the copy in place stays, and its key with it.
   if (row.chunks > 0) return
   const bytes = toBytes(data)
-  if (bytes.byteLength === 0) throw new JournalError("invalid")
+  if (!entity?.ready || bytes.byteLength === 0 || bytes.byteLength !== row.bytes) throw new JournalError("invalid")
   const key = await generateVoiceKey()
   const parts: Array<Uint8Array<ArrayBuffer>> = []
   for (let offset = 0; offset < bytes.byteLength; offset += DOWNLOAD_CHUNK_BYTES) {
@@ -267,7 +273,7 @@ export async function download(db: Database, epoch: number, keys: VoiceKeys, own
         await tx.run("INSERT INTO voice_chunks (recording_id, sequence, data, bytes, created_at) VALUES (?, ?, ?, ?, ?)", id, sequence, sealed, sealed.length, committedAt)
       }
       await tx.run(
-        "UPDATE recordings SET chunks = ?, bytes = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?",
+        "UPDATE recordings SET chunks = ?, bytes = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
         parts.length,
         bytes.byteLength,
         committedAt,
@@ -295,7 +301,7 @@ export async function evict(db: Database, epoch: number, keys: VoiceKeys, ownerI
       if (media === undefined || media.original === 1) throw new JournalError("conflict")
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
       await tx.run(
-        "UPDATE recordings SET chunks = 0, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?",
+        "UPDATE recordings SET chunks = 0, updated_at = ? WHERE id = ? AND owner_id = ?",
         Date.now(),
         id,
         ownerId,
