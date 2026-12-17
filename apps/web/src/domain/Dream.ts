@@ -94,3 +94,6 @@ export const groupByDay = (dreams: ReadonlyArray<Dream>): ReadonlyArray<{
 
 /** Every invalidation tag of the journal. A committed save refetches every query carrying it. */
 export const JournalTag = Query.Tag("somna/journal")
+
+const monthFormat = new Intl.DateTimeFormat("en-GB", { month: "short", year: "numeric" })
+export const formatMonth = (epochMillis: number): string => monthFormat.format(epochMillis)

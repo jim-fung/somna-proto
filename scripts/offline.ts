@@ -69,7 +69,7 @@ for (const file of await listFiles(dist)) {
 }
 const urls = new Map(entries.map((entry) => [entry.url, entry.revision]))
 for (const required of [
-  "index.html", "manifest.webmanifest", "theme-boot.js", "styles.css", "main.js",
+  "index.html", "help.html", "manifest.webmanifest", "theme-boot.js", "styles.css", "patterns.css", "main.js",
   "icon-192.png", "icon-512.png", "apple-touch-icon.png", "icon-maskable-512.png", "icon.svg",
   "db-worker.js", WORKER_FILE, WASM_FILE,
 ]) {

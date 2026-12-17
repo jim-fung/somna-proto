@@ -1,0 +1,133 @@
+/* =============================================================
+   Patterns: tag map and comparisons
+   Colours come only from the theme variables in styles.css.
+   Load this after styles.css.
+   ============================================================= */
+
+.pattern-stack {
+  display: flex; flex-direction: column; gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.pattern-card {
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.pattern-heading {
+  margin: 0;
+  font-family: var(--font-read); font-weight: 600;
+  font-size: var(--text-lg); line-height: 1.25; color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.pattern-note {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm); line-height: 1.5; color: var(--ink-2);
+}
+
+/* --- Map ----------------------------------------------------- */
+
+.pattern-map {
+  display: block;
+  width: 100%; max-width: 26rem; height: auto;
+  margin: var(--space-3) auto 0;
+}
+
+.pattern-link { stroke: var(--ink-3); stroke-opacity: .32; stroke-linecap: round; }
+.pattern-link.is-active { stroke: var(--accent); stroke-opacity: .95; }
+.pattern-link.is-dim { stroke-opacity: .07; }
+
+/* Invisible, larger than its dot: the whole area chooses the tag. */
+.pattern-hit { fill: transparent; }
+
+.pattern-node { cursor: pointer; outline: none; }
+
+.pattern-dot { fill: var(--surface-2); stroke: var(--ink-2); stroke-width: 2; }
+.pattern-node:hover .pattern-dot,
+.pattern-node.is-linked .pattern-dot { stroke: var(--accent); }
+.pattern-node.is-selected .pattern-dot { fill: var(--accent); stroke: var(--accent); }
+.pattern-node.is-dim .pattern-dot { fill: var(--surface-3); stroke: var(--line); }
+
+.pattern-name {
+  font-family: var(--font-ui); font-size: 13px; fill: var(--ink-2);
+  /* A halo in the card colour keeps a name readable where a line passes. */
+  paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round;
+}
+.pattern-node:hover .pattern-name,
+.pattern-node.is-selected .pattern-name { fill: var(--ink); font-weight: 600; }
+.pattern-node.is-dim .pattern-name { fill: var(--ink-3); }
+
+.pattern-node:focus-visible .pattern-dot { stroke: var(--focus); stroke-width: 3.5; }
+.pattern-node:focus-visible .pattern-name { fill: var(--ink); text-decoration: underline; }
+
+/* --- Tag list ------------------------------------------------ */
+
+.pattern-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+
+.pattern-chip {
+  display: inline-flex; align-items: baseline; gap: .45em;
+  min-height: 2.75rem; padding: .4rem 1rem;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--ink);
+  font-size: var(--text-md); text-align: left; overflow-wrap: anywhere;
+}
+.pattern-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+
+.pattern-chip-count {
+  font-size: var(--text-xs); font-variant-numeric: tabular-nums;
+  color: var(--ink-2); white-space: nowrap;
+}
+
+/* --- Comparisons --------------------------------------------- */
+
+.pattern-list {
+  list-style: none; margin: var(--space-3) 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: var(--space-1);
+}
+
+.pattern-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; column-gap: var(--space-3);
+}
+
+/* The partner's name moves the comparison to that tag. */
+.pattern-pick {
+  justify-self: start; min-height: 2.75rem;
+  padding: 0 .25rem; margin-left: -.25rem;
+  font-size: var(--text-md); font-weight: 500; color: var(--link);
+  text-align: left; overflow-wrap: anywhere;
+}
+.pattern-pick:hover { text-decoration: underline; }
+
+.pattern-count {
+  font-size: var(--text-sm); font-variant-numeric: tabular-nums;
+  color: var(--ink-2); white-space: nowrap;
+}
+
+.pattern-bar { grid-column: 1 / -1; display: block; width: 100%; height: .4rem; }
+.pattern-bar-track { fill: var(--surface-3); }
+.pattern-bar-fill { fill: var(--accent); }
+
+.pattern-actions { display: flex; justify-content: flex-end; margin-top: var(--space-3); }
+
+/* --- Matching dreams ----------------------------------------- */
+
+.pattern-dreams { display: flex; flex-direction: column; margin-top: var(--space-3); }
+.pattern-dreams > .entry:last-child { margin-bottom: 0; }
+
+/* --- Preferences --------------------------------------------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  .pattern-dot, .pattern-link {
+    transition: fill 160ms ease, stroke 160ms ease, stroke-opacity 160ms ease;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .pattern-link { stroke: var(--ink-2); stroke-opacity: .7; }
+  .pattern-link.is-dim { stroke-opacity: .3; }
+  .pattern-node.is-dim .pattern-name { fill: var(--ink-2); }
+}
