@@ -56,6 +56,23 @@ export interface MigrationTable {
 }
 
 export interface DatabaseSchema {
+  somna_installation: {
+    id: string
+    owner: string
+    session_id: string | null
+    credential: string
+    label: string
+    seen_at: number
+    decision: "active" | "lock" | "erase"
+    revision: number
+    acknowledged: number
+  }
+  somna_closure: {
+    owner: string
+    receipt: string
+    receipt_hash: string
+    complete: number
+  }
   user: UserTable
   session: SessionTable
   account: AccountTable
