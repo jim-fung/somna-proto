@@ -131,3 +131,92 @@
   .pattern-link.is-dim { stroke-opacity: .3; }
   .pattern-node.is-dim .pattern-name { fill: var(--ink-2); }
 }
+
+/* =============================================================
+   Full Patterns: collections, filters, comparison, timeline
+   ============================================================= */
+
+/* One-of choices: collection, match mode, period, division. */
+.pattern-choice {
+  min-height: 2.75rem; padding: .4rem .9rem;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--ink);
+  font-size: var(--text-sm); font-weight: 500; text-align: left; overflow-wrap: anywhere;
+}
+.pattern-choice.is-on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.pattern-wide { width: 100%; text-align: center; }
+
+.pattern-switch {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2);
+}
+.pattern-switch .pattern-choice { text-align: center; }
+
+.pattern-mode, .pattern-range, .pattern-row { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.pattern-range .pattern-choice, .pattern-mode .pattern-choice { flex: 1 1 auto; text-align: center; }
+
+.pattern-row .pattern-choice { flex: 1 1 auto; }
+.pattern-row .mn-btn { flex: none; align-self: center; }
+
+/* A refused tag in the chips and on the map. */
+.pattern-chip.is-exclude[aria-pressed="true"] { border-color: var(--danger); background: transparent; }
+.pattern-chip-mark { display: inline-block; min-width: .8em; font-weight: 700; }
+.pattern-chip.is-exclude .pattern-chip-mark { color: var(--danger); }
+.pattern-node.is-excluded .pattern-dot { fill: var(--surface); stroke: var(--danger); stroke-dasharray: 3 3; }
+
+.pattern-mark { margin-left: .4em; font-size: var(--text-xs); color: var(--ink-3); }
+.pattern-pick.is-on { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+
+/* --- Comparison ---------------------------------------------- */
+
+.pattern-compare {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.pattern-stat {
+  display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
+  min-height: 4.5rem; padding: .7rem .8rem; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); color: var(--ink);
+}
+.pattern-stat.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.pattern-stat.is-empty { border-style: dashed; color: var(--ink-3); }
+
+.pattern-stat-name { font-size: var(--text-xs); color: var(--ink-2); }
+.pattern-stat-num {
+  font-family: var(--font-read); font-size: var(--text-lg); font-weight: 600;
+  font-variant-numeric: tabular-nums; color: var(--ink); overflow-wrap: anywhere;
+}
+.pattern-stat-sub { font-size: var(--text-xs); line-height: 1.4; color: var(--ink-2); }
+
+.pattern-notes {
+  list-style: none; margin: var(--space-3) 0 0; padding: 0;
+  display: flex; flex-direction: column; gap: var(--space-2);
+}
+.pattern-notes .pattern-note { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--line); }
+
+/* --- Timeline ------------------------------------------------ */
+
+.pattern-trend { display: block; width: 100%; height: auto; margin-top: var(--space-3); }
+.pattern-trend-now { fill: var(--accent); }
+.pattern-trend-prev { fill: var(--ink-3); fill-opacity: .35; }
+.pattern-trend-axis { stroke: var(--line); stroke-width: 1; }
+.pattern-trend-label { font-family: var(--font-ui); font-size: 10px; fill: var(--ink-2); }
+
+.pattern-ticks {
+  list-style: none; margin: var(--space-2) 0 0; padding: 0;
+  font-size: var(--text-xs); line-height: 1.5; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Sources ------------------------------------------------- */
+
+.pattern-sample .entry-meta { color: var(--accent); font-weight: 600; }
+.pattern-source { border-color: var(--accent); }
+
+.empty-sample { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); margin-top: var(--space-5); }
+
+@media (max-width: 360px) {
+  .pattern-card { padding: var(--space-3); }
+  .pattern-stat { padding: .6rem; }
+  .pattern-stat-num { font-size: var(--text-md); }
+}
