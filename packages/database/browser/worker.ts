@@ -3,14 +3,20 @@
  *
  * It takes an exclusive Web Lock for the OPFS-backed Turso database, migrates,
  * advances the ownership generation, then answers one request at a time. The
- * page talks to it through the `journal` facade in index.ts.
+ * page talks to it through the `journal` and `voice` facades.
+ *
+ * Recordings are stored as ciphertext only. Their keys live in IndexedDB here,
+ * so the page never holds one and a removed key cannot be recovered.
  */
 import { connect, type Database } from "@tursodatabase/database-wasm"
 import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Schema } from "effect"
 import { prepareEntry, SaveInputSchema, type Dream } from "../../domain/src/dream.ts"
+import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
-import { JournalRequestSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
+import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as store from "./store.ts"
+import * as voice from "./voiceStore.ts"
+import { openVoiceKeys, type VoiceKeys } from "./voiceKeys.ts"
 
 const WRITER_LOCK = "somna-journal-writer"
 
@@ -22,6 +28,29 @@ interface Opened {
   db: Database
   /** Ownership generation fenced into every write. */
   epoch: number
+}
+
+type JournalVoid = Effect.Effect<void, JournalError>
+type Attempt<A> = Effect.Effect<A, JournalError>
+
+interface VoiceApi {
+  readonly begin: (ownerId: string, start: VoiceStart) => Attempt<VoiceItem>
+  readonly append: (ownerId: string, id: string, sequence: number, data: Uint8Array<ArrayBuffer>, durationMs: number) => Attempt<VoiceItem>
+  readonly update: (ownerId: string, id: string, patch: VoicePatch, expectedRevision: number) => Attempt<VoiceItem>
+  readonly keep: (ownerId: string, id: string, expectedRevision: number) => Attempt<VoiceItem>
+  readonly list: (ownerId: string) => Attempt<VoiceItem[]>
+  readonly get: (ownerId: string, id: string) => Attempt<VoiceItem | null>
+  readonly audio: (ownerId: string, id: string) => Attempt<{ mime: string; data: Uint8Array<ArrayBuffer> }>
+  readonly confirm: (
+    ownerId: string,
+    id: string,
+    expectedRevision: number,
+    operationId: string,
+    text: string,
+    tags: ReadonlyArray<string>,
+    approval: VoiceApproval | undefined,
+  ) => Attempt<Dream>
+  readonly discard: (ownerId: string, id: string, expectedRevision: number) => JournalVoid
 }
 
 type Runtime = ManagedRuntime.ManagedRuntime<JournalStore, JournalError>
@@ -62,10 +91,11 @@ const attempt = <A>(work: () => Promise<A>) => Effect.tryPromise({ try: work, ca
 class JournalStore extends Context.Service<
   JournalStore,
   {
-    readonly probe: Effect.Effect<void, JournalError>
-    readonly list: (ownerId: string) => Effect.Effect<Dream[], JournalError>
-    readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Effect.Effect<Dream, JournalError>
-    readonly lookup: (ownerId: string, operationId: string) => Effect.Effect<Dream | null, JournalError>
+    readonly probe: JournalVoid
+    readonly list: (ownerId: string) => Attempt<Dream[]>
+    readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
+    readonly lookup: (ownerId: string, operationId: string) => Attempt<Dream | null>
+    readonly voice: VoiceApi
   }
 >()("somna/database-browser/JournalStore") {
   static readonly layer = Layer.effect(
@@ -82,6 +112,13 @@ class JournalStore extends Context.Service<
         attempt(() => open()),
         (opened: Opened) => attempt(() => opened.db.close()).pipe(Effect.ignore),
       )
+      // Without a key store the journal still works; recordings report unavailable.
+      const keys: VoiceKeys | null = yield* attempt(() => openVoiceKeys()).pipe(Effect.catch(() => Effect.succeed(null)))
+      if (keys !== null) {
+        yield* attempt(() => voice.reconcileKeys(db, keys)).pipe(Effect.catch(() => Effect.void))
+      }
+      const withKeys = <A>(work: (keys: VoiceKeys) => Promise<A>): Attempt<A> =>
+        keys === null ? Effect.fail(new JournalError("unavailable")) : attempt(() => work(keys))
 
       return JournalStore.of({
         probe: attempt(() => store.probe(db, epoch)),
@@ -95,6 +132,18 @@ class JournalStore extends Context.Service<
         lookup: Effect.fn("JournalStore.lookup")((ownerId: string, operationId: string) =>
           attempt(() => store.lookup(db, ownerId, operationId)),
         ),
+        voice: {
+          begin: (ownerId, start) => withKeys((keys) => voice.begin(db, epoch, keys, ownerId, start)),
+          append: (ownerId, id, sequence, data, durationMs) => withKeys((keys) => voice.append(db, epoch, keys, ownerId, id, sequence, data, durationMs)),
+          update: (ownerId, id, patch, expectedRevision) => attempt(() => voice.update(db, epoch, ownerId, id, patch, expectedRevision)),
+          keep: (ownerId, id, expectedRevision) => attempt(() => voice.keep(db, epoch, ownerId, id, expectedRevision)),
+          list: (ownerId) => attempt(() => voice.list(db, ownerId)),
+          get: (ownerId, id) => attempt(() => voice.get(db, ownerId, id)),
+          audio: (ownerId, id) => withKeys((keys) => voice.audio(db, keys, ownerId, id)),
+          confirm: (ownerId, id, expectedRevision, operationId, text, tags, approval) =>
+            withKeys((keys) => voice.confirm(db, epoch, keys, ownerId, id, expectedRevision, operationId, text, tags, approval)),
+          discard: (ownerId, id, expectedRevision) => withKeys((keys) => voice.discard(db, epoch, keys, ownerId, id, expectedRevision)).pipe(Effect.asVoid),
+        },
       })
     }),
   )
@@ -103,12 +152,24 @@ class JournalStore extends Context.Service<
 const scope: WorkerScope = globalThis as unknown as WorkerScope
 
 interface WorkerScope {
-  postMessage(message: JournalResponse): void
+  postMessage(message: JournalResponse, transfer?: Transferable[]): void
   onmessage: ((event: MessageEvent<unknown>) => void) | null
   close(): void
 }
 
 let runtime: Runtime | null = null
+
+/** The validated patch as the store takes it: plain arrays, only the keys that were sent. */
+const toPatch = (patch: typeof VoicePatchSchema.Type): VoicePatch => ({
+  ...(patch.durationMs === undefined ? {} : { durationMs: patch.durationMs }),
+  ...(patch.interrupted === undefined ? {} : { interrupted: patch.interrupted }),
+  ...(patch.tags === undefined ? {} : { tags: [...patch.tags] }),
+  ...(patch.notes === undefined ? {} : { notes: patch.notes }),
+  ...(patch.transcript === undefined ? {} : { transcript: patch.transcript }),
+  ...(patch.tone === undefined ? {} : { tone: patch.tone }),
+  ...(patch.toneApproved === undefined ? {} : { toneApproved: patch.toneApproved }),
+  ...(patch.analysisUntil === undefined ? {} : { analysisUntil: patch.analysisUntil }),
+})
 
 const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Effect<unknown, JournalError, JournalStore> =>
   Effect.gen(function* () {
@@ -122,6 +183,32 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.save(request.ownerId, request.input)
       case "lookup":
         return yield* journal.lookup(request.ownerId, request.operationId)
+      case "voice-begin":
+        return yield* journal.voice.begin(request.ownerId, { ...request.start, tags: [...request.start.tags] })
+      case "voice-append":
+        return yield* journal.voice.append(request.ownerId, request.recordingId, request.sequence, request.data, request.durationMs)
+      case "voice-update":
+        return yield* journal.voice.update(request.ownerId, request.recordingId, toPatch(request.patch), request.expectedRevision)
+      case "voice-keep":
+        return yield* journal.voice.keep(request.ownerId, request.recordingId, request.expectedRevision)
+      case "voice-list":
+        return yield* journal.voice.list(request.ownerId)
+      case "voice-get":
+        return yield* journal.voice.get(request.ownerId, request.recordingId)
+      case "voice-audio":
+        return yield* journal.voice.audio(request.ownerId, request.recordingId)
+      case "voice-confirm":
+        return yield* journal.voice.confirm(
+          request.ownerId,
+          request.recordingId,
+          request.expectedRevision,
+          request.operationId,
+          request.text,
+          request.tags,
+          request.approval,
+        )
+      case "voice-discard":
+        return yield* journal.voice.discard(request.ownerId, request.recordingId, request.expectedRevision)
     }
   })
 
@@ -150,6 +237,13 @@ async function shutdown(id: number): Promise<void> {
   scope.close()
 }
 
+/** Audio comes back as one buffer the page takes over without a copy. */
+const transferOf = (request: JournalRequest, result: unknown): Transferable[] => {
+  if (request.type !== "voice-audio" || typeof result !== "object" || result === null) return []
+  const buffer = (result as { data: Uint8Array }).data.buffer
+  return buffer instanceof ArrayBuffer ? [buffer] : []
+}
+
 async function handle(raw: unknown): Promise<void> {
   if (!Schema.is(JournalRequestSchema)(raw)) {
     if (typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "number") {
@@ -167,7 +261,7 @@ async function handle(raw: unknown): Promise<void> {
     return
   }
   const exit = await current.runPromiseExit(perform(raw))
-  if (exit._tag === "Success") scope.postMessage({ id: raw.id, ok: true, result: exit.value })
+  if (exit._tag === "Success") scope.postMessage({ id: raw.id, ok: true, result: exit.value }, transferOf(raw, exit.value))
   else scope.postMessage({ id: raw.id, ok: false, code: failureCode(exit) })
 }
 

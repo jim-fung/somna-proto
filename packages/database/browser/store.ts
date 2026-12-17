@@ -69,6 +69,60 @@ export const MIGRATIONS: readonly Migration[] = [
       INSERT INTO meta (key, value) VALUES ('writer_epoch', '0');
     `,
   },
+  {
+    id: 2,
+    name: "voice",
+    sql: `
+      CREATE TABLE recordings (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        chunks INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        interrupted INTEGER NOT NULL,
+        tags TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        transcript TEXT NOT NULL,
+        tone TEXT NOT NULL,
+        tone_approved INTEGER NOT NULL,
+        analysis_until INTEGER
+      );
+      CREATE INDEX recordings_owner ON recordings (owner_id, created_at DESC, id);
+
+      CREATE TABLE voice_chunks (
+        recording_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        bytes INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (recording_id, sequence)
+      );
+
+      CREATE TABLE voice_receipts (
+        owner_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        recording_id TEXT NOT NULL,
+        dream_id TEXT NOT NULL,
+        input TEXT NOT NULL,
+        confirmed_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, operation_id)
+      );
+
+      CREATE TABLE dream_voice (
+        dream_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        transcript TEXT NOT NULL,
+        tone TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX dream_voice_expiry ON dream_voice (owner_id, expires_at);
+    `,
+  },
 ]
 
 interface EntryColumns {
@@ -84,25 +138,26 @@ interface DreamRow extends EntryColumns {
   owner_id: string
 }
 
-interface ReceiptRow extends EntryColumns {
+export interface ReceiptRow extends EntryColumns {
   input: string
 }
 
-interface Executor {
+export interface Executor {
   get(sql: string, ...args: unknown[]): Promise<any>
   run(sql: string, ...args: unknown[]): Promise<{ changes: number }>
 }
 
-type Tx = Parameters<Parameters<Database["transactionAsync"]>[0]>[0]
+export type Tx = Parameters<Parameters<Database["transactionAsync"]>[0]>[0]
 
 const DREAM_COLUMNS = "id, owner_id, text, tags, created_at, updated_at, revision"
 const RECEIPT_COLUMNS = "input, text, tags, created_at, updated_at, revision"
+const VOICE_COLUMNS = "transcript, tone, expires_at"
 
 /** The normalized save intent a receipt answers, in one fixed shape. */
-const canonicalInput = (input: SaveInput): string =>
+export const canonicalInput = (input: SaveInput): string =>
   JSON.stringify([input.id, input.text, input.tags, input.createdAt, input.baseRevision])
 
-function parseTags(json: string): string[] {
+export function parseTags(json: string): string[] {
   const tags: unknown = JSON.parse(json)
   if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) {
     throw new JournalError("storage")
@@ -110,34 +165,57 @@ function parseTags(json: string): string[] {
   return tags
 }
 
-const toDream = (id: string, row: EntryColumns): Dream => ({
+export const toDream = (id: string, row: EntryColumns, voice?: Dream["voice"]): Dream => ({
   id,
   text: row.text,
   tags: parseTags(row.tags),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   revision: row.revision,
+  ...(voice === undefined ? {} : { voice }),
 })
 
 /** The entry exactly as this operation committed it, whatever was edited since. */
-function toReceipt(row: ReceiptRow): Dream {
+export function toReceipt(row: ReceiptRow): Dream {
   const input: unknown = JSON.parse(row.input)
   if (!Array.isArray(input) || typeof input[0] !== "string") throw new JournalError("storage")
   return toDream(input[0], row)
+}
+
+/**
+ * The approved machine-derived fields of one entry while they last. An expired
+ * row is removed as soon as it is read; the personal text and tags are untouched.
+ */
+export async function readDreamVoice(db: Executor, dreamId: string, now: number): Promise<Dream["voice"] | undefined> {
+  const row: { transcript: string; tone: string; expires_at: number } | undefined = await db.get(
+    `SELECT ${VOICE_COLUMNS} FROM dream_voice WHERE dream_id = ?`,
+    dreamId,
+  )
+  if (row === undefined) return undefined
+  if (row.expires_at <= now) {
+    await db.run("DELETE FROM dream_voice WHERE dream_id = ?", dreamId)
+    return undefined
+  }
+  return { transcript: row.transcript, tone: row.tone, expiresAt: row.expires_at }
+}
+
+/** Removes every approved field of this account whose time is up, before a list reads them. */
+async function expireDreamVoice(db: Executor, ownerId: string, now: number): Promise<void> {
+  await db.run("DELETE FROM dream_voice WHERE owner_id = ? AND expires_at <= ?", ownerId, now)
 }
 
 async function readDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
   const row: DreamRow | undefined = await db.get(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
-  return toDream(row.id, row)
+  return toDream(row.id, row, await readDreamVoice(db, id, Date.now()))
 }
 
-async function readReceipt(db: Executor, ownerId: string, operationId: string): Promise<ReceiptRow | undefined> {
+export async function readReceipt(db: Executor, ownerId: string, operationId: string): Promise<ReceiptRow | undefined> {
   return db.get(`SELECT ${RECEIPT_COLUMNS} FROM operations WHERE owner_id = ? AND operation_id = ?`, ownerId, operationId)
 }
 
-async function assertOwner(tx: Executor, epoch: number): Promise<void> {
+export async function assertOwner(tx: Executor, epoch: number): Promise<void> {
   const row: { value: string } | undefined = await tx.get("SELECT value FROM meta WHERE key = 'writer_epoch'")
   if (!row || row.value !== String(epoch)) throw new JournalError("unavailable")
 }
@@ -186,8 +264,16 @@ export async function probe(db: Database, epoch: number): Promise<void> {
 }
 
 export async function list(db: Database, ownerId: string): Promise<Dream[]> {
+  const now = Date.now()
+  await expireDreamVoice(db, ownerId, now)
   const rows: DreamRow[] = await db.all(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
-  return rows.map((row) => toDream(row.id, row))
+  const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number }> = await db.all(
+    `SELECT dream_id, ${VOICE_COLUMNS} FROM dream_voice WHERE owner_id = ? AND expires_at > ?`,
+    ownerId,
+    now,
+  )
+  const byDream = new Map(voice.map((row) => [row.dream_id, { transcript: row.transcript, tone: row.tone, expiresAt: row.expires_at }]))
+  return rows.map((row) => toDream(row.id, row, byDream.get(row.id)))
 }
 
 /**
@@ -196,87 +282,91 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
  * returns that result, with a different input it is refused.
  */
 export async function save(db: Database, epoch: number, ownerId: string, input: SaveInput): Promise<Dream> {
+  return db.transactionAsync((tx: Tx) => applySave(tx, epoch, ownerId, input)).immediate()
+}
+
+/** The save itself, for callers that commit it inside their own transaction. */
+export async function applySave(tx: Tx, epoch: number, ownerId: string, input: SaveInput): Promise<Dream> {
   const canonical = canonicalInput(input)
-  return db
-    .transactionAsync(async (tx: Tx) => {
-      await assertOwner(tx, epoch)
+  await assertOwner(tx, epoch)
 
-      const receipt = await readReceipt(tx, ownerId, input.operationId)
-      if (receipt) {
-        if (receipt.input !== canonical) throw new JournalError("operation_mismatch")
-        return toReceipt(receipt)
-      }
+  const receipt = await readReceipt(tx, ownerId, input.operationId)
+  if (receipt) {
+    if (receipt.input !== canonical) throw new JournalError("operation_mismatch")
+    return toReceipt(receipt)
+  }
 
-      const current = await readDream(tx, ownerId, input.id)
-      const committedAt = Date.now()
-      let dream: Dream
-      let kind: "create" | "edit"
+  const current = await readDream(tx, ownerId, input.id)
+  const committedAt = Date.now()
+  let dream: Dream
+  let kind: "create" | "edit"
 
-      if (input.baseRevision === 0) {
-        if (current) throw new JournalError("conflict")
-        dream = { id: input.id, text: input.text, tags: input.tags, createdAt: input.createdAt, updatedAt: committedAt, revision: 1 }
-        kind = "create"
-        await tx.run(
-          "INSERT INTO dreams (id, owner_id, text, tags, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          dream.id,
-          ownerId,
-          dream.text,
-          JSON.stringify(dream.tags),
-          dream.createdAt,
-          committedAt,
-          1,
-        )
-      } else {
-        if (!current) throw new JournalError("conflict")
-        const result = await tx.run(
-          "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ? AND revision = ?",
-          input.text,
-          JSON.stringify(input.tags),
-          committedAt,
-          input.id,
-          ownerId,
-          input.baseRevision,
-        )
-        if (result.changes !== 1) throw new JournalError("conflict")
-        dream = { ...current, text: input.text, tags: input.tags, updatedAt: committedAt, revision: input.baseRevision + 1 }
-        kind = "edit"
-      }
+  if (input.baseRevision === 0) {
+    if (current) throw new JournalError("conflict")
+    dream = { id: input.id, text: input.text, tags: input.tags, createdAt: input.createdAt, updatedAt: committedAt, revision: 1 }
+    kind = "create"
+    await tx.run(
+      "INSERT INTO dreams (id, owner_id, text, tags, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      dream.id,
+      ownerId,
+      dream.text,
+      JSON.stringify(dream.tags),
+      dream.createdAt,
+      committedAt,
+      1,
+    )
+  } else {
+    if (!current) throw new JournalError("conflict")
+    const result = await tx.run(
+      "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ? AND revision = ?",
+      input.text,
+      JSON.stringify(input.tags),
+      committedAt,
+      input.id,
+      ownerId,
+      input.baseRevision,
+    )
+    if (result.changes !== 1) throw new JournalError("conflict")
+    dream = { ...current, text: input.text, tags: input.tags, updatedAt: committedAt, revision: input.baseRevision + 1 }
+    kind = "edit"
+  }
 
-      const tagJson = JSON.stringify(dream.tags)
-      await tx.run(
-        `INSERT INTO operations (owner_id, operation_id, dream_id, kind, input, text, tags, created_at, updated_at, revision, committed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ownerId,
-        input.operationId,
-        dream.id,
-        kind,
-        canonical,
-        dream.text,
-        tagJson,
-        dream.createdAt,
-        dream.updatedAt,
-        dream.revision,
-        committedAt,
-      )
-      await tx.run(
-        "INSERT INTO outbox (owner_id, operation_id, dream_id, kind, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ownerId,
-        input.operationId,
-        dream.id,
-        kind,
-        dream.revision,
-        committedAt,
-        committedAt,
-      )
-      return dream
-    })
-    .immediate()
+  const tagJson = JSON.stringify(dream.tags)
+  await tx.run(
+    `INSERT INTO operations (owner_id, operation_id, dream_id, kind, input, text, tags, created_at, updated_at, revision, committed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ownerId,
+    input.operationId,
+    dream.id,
+    kind,
+    canonical,
+    dream.text,
+    tagJson,
+    dream.createdAt,
+    dream.updatedAt,
+    dream.revision,
+    committedAt,
+  )
+  await tx.run(
+    "INSERT INTO outbox (owner_id, operation_id, dream_id, kind, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ownerId,
+    input.operationId,
+    dream.id,
+    kind,
+    dream.revision,
+    committedAt,
+    committedAt,
+  )
+  return dream
 }
 
 /** Resolves whether a save intent committed, for when its reply was lost. */
 export async function lookup(db: Database, ownerId: string, operationId: string): Promise<Dream | null> {
   const receipt = await readReceipt(db, ownerId, operationId)
-  return receipt ? toReceipt(receipt) : null
+  if (!receipt) return null
+  const dream = toReceipt(receipt)
+  const voice = await readDreamVoice(db, dream.id, Date.now())
+  return voice === undefined ? dream : { ...dream, voice }
 }
 
 /** Collapses any storage failure to a code; the cause's text never leaves the worker. */

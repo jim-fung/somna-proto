@@ -1,0 +1,375 @@
+import type { Database } from "@tursodatabase/database-wasm"
+import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.ts"
+import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
+import { JournalError } from "./errors.ts"
+import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
+import { generateVoiceKey, openChunk, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
+
+/** One checkpoint is small; these bounds stop a runaway buffer from filling the phone. */
+const MAX_CHUNK_BYTES = 16 * 1024 * 1024
+const MAX_TOTAL_BYTES = 96 * 1024 * 1024
+const DAY_MS = 86_400_000
+
+interface RecordingRow {
+  id: string
+  owner_id: string
+  created_at: number
+  updated_at: number
+  mime: string
+  duration_ms: number
+  chunks: number
+  bytes: number
+  revision: number
+  state: string
+  interrupted: number
+  tags: string
+  notes: string
+  transcript: string
+  tone: string
+  tone_approved: number
+  analysis_until: number | null
+}
+
+const COLUMNS =
+  "id, owner_id, created_at, updated_at, mime, duration_ms, chunks, bytes, revision, state, interrupted, tags, notes, transcript, tone, tone_approved, analysis_until"
+
+const toItem = (row: RecordingRow): VoiceItem => ({
+  id: row.id,
+  createdAt: row.created_at,
+  mime: row.mime,
+  durationMs: row.duration_ms,
+  chunks: row.chunks,
+  bytes: row.bytes,
+  revision: row.revision,
+  state: row.state === "kept" ? "kept" : "draft",
+  interrupted: row.interrupted === 1,
+  tags: JSON.parse(row.tags) as string[],
+  notes: row.notes,
+  transcript: row.transcript,
+  tone: row.tone,
+  toneApproved: row.tone_approved === 1,
+  ...(row.analysis_until === null ? {} : { analysisUntil: row.analysis_until }),
+})
+
+/** The recording when it is this account's. Another account's is indistinguishable from a missing one. */
+async function readOwned(db: Executor, ownerId: string, id: string): Promise<RecordingRow | null> {
+  const row: RecordingRow | undefined = await db.get(`SELECT ${COLUMNS} FROM recordings WHERE id = ?`, id)
+  if (!row) return null
+  if (row.owner_id !== ownerId) throw new JournalError("conflict")
+  return row
+}
+
+/**
+ * Past its analysis deadline a recording keeps its audio, tags and notes, and
+ * loses only what a processor produced. The revision stays: nobody edited it.
+ */
+async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
+  await db.run(
+    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, analysis_until = NULL WHERE owner_id = ? AND analysis_until IS NOT NULL AND analysis_until <= ?",
+    ownerId,
+    Date.now(),
+  )
+}
+
+export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, start: VoiceStart): Promise<VoiceItem> {
+  const existing = await readOwned(db, ownerId, start.id)
+  const name = voiceKeyName(ownerId, start.id)
+  if (existing) {
+    // A repeated begin. A recording with no audio yet can still get its key back.
+    if (existing.chunks === 0 && (await keys.get(name)) === null) await keys.put(name, await generateVoiceKey())
+    return toItem(existing)
+  }
+  // The key is kept first: a key without a recording protects nothing, while a
+  // recording without a key could never be read.
+  await keys.put(name, await generateVoiceKey())
+  try {
+    return await db
+      .transactionAsync(async (tx: Tx) => {
+        await assertOwner(tx, epoch)
+        const now = Date.now()
+        await tx.run(
+          `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          start.id,
+          ownerId,
+          start.createdAt,
+          now,
+          start.mime,
+          0,
+          0,
+          0,
+          1,
+          "draft",
+          1,
+          JSON.stringify(normalizeTags(start.tags)),
+          "",
+          "",
+          "",
+          0,
+          null,
+        )
+        return toItem((await readOwned(tx, ownerId, start.id)) as RecordingRow)
+      })
+      .immediate()
+  } catch (cause) {
+    await keys.remove(name).catch(() => undefined)
+    throw cause
+  }
+}
+
+/** Stores checkpoint `sequence` and answers the recording. A repeated sequence is already stored. */
+export async function append(
+  db: Database,
+  epoch: number,
+  keys: VoiceKeys,
+  ownerId: string,
+  id: string,
+  sequence: number,
+  data: Uint8Array,
+  durationMs: number,
+): Promise<VoiceItem> {
+  const before = await readOwned(db, ownerId, id)
+  if (!before) throw new JournalError("conflict")
+  if (sequence < before.chunks) return toItem(before)
+  if (sequence !== before.chunks) throw new JournalError("invalid")
+  if (before.state !== "draft") throw new JournalError("conflict")
+  if (data.byteLength > MAX_CHUNK_BYTES || before.bytes + data.byteLength > MAX_TOTAL_BYTES) throw new JournalError("quota")
+  const key = await keys.get(voiceKeyName(ownerId, id))
+  if (key === null) throw new JournalError("storage")
+  const sealed = await sealChunk(key, ownerId, id, sequence, toBytes(data))
+  return db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      const row = await readOwned(tx, ownerId, id)
+      if (!row || row.state !== "draft" || row.chunks !== sequence) throw new JournalError("conflict")
+      const now = Date.now()
+      await tx.run("INSERT INTO voice_chunks (recording_id, sequence, data, bytes, created_at) VALUES (?, ?, ?, ?, ?)", id, sequence, sealed, sealed.length, now)
+      await tx.run(
+        "UPDATE recordings SET chunks = ?, bytes = ?, duration_ms = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?",
+        sequence + 1,
+        row.bytes + data.byteLength,
+        Math.max(row.duration_ms, durationMs),
+        now,
+        id,
+        ownerId,
+      )
+      return toItem((await readOwned(tx, ownerId, id)) as RecordingRow)
+    })
+    .immediate()
+}
+
+const PATCH_COLUMNS = {
+  durationMs: "duration_ms",
+  interrupted: "interrupted",
+  tags: "tags",
+  notes: "notes",
+  transcript: "transcript",
+  tone: "tone",
+  toneApproved: "tone_approved",
+  analysisUntil: "analysis_until",
+} as const
+
+/** Edits a draft or a kept recording's details against the revision the caller saw. */
+export async function update(
+  db: Database,
+  epoch: number,
+  ownerId: string,
+  id: string,
+  patch: VoicePatch,
+  expectedRevision: number,
+): Promise<VoiceItem> {
+  const sets: Array<string> = []
+  const values: Array<unknown> = []
+  for (const field of Object.keys(PATCH_COLUMNS) as Array<keyof typeof PATCH_COLUMNS>) {
+    const value = patch[field]
+    if (value === undefined) continue
+    sets.push(`${PATCH_COLUMNS[field]} = ?`)
+    values.push(field === "tags" ? JSON.stringify(normalizeTags(value as readonly string[])) : typeof value === "boolean" ? (value ? 1 : 0) : value)
+  }
+  return db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      await expireGenerated(tx, ownerId)
+      const row = await readOwned(tx, ownerId, id)
+      if (!row) throw new JournalError("conflict")
+      if (sets.length > 0) {
+        const result = await tx.run(
+          `UPDATE recordings SET ${sets.join(", ")}, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND revision = ?`,
+          ...values,
+          Date.now(),
+          id,
+          ownerId,
+          expectedRevision,
+        )
+        if (result.changes !== 1) throw new JournalError("conflict")
+      }
+      return toItem((await readOwned(tx, ownerId, id)) as RecordingRow)
+    })
+    .immediate()
+}
+
+/** The explicit Keep: from here the audio waits for review instead of counting as an interrupted take. */
+export async function keep(db: Database, epoch: number, ownerId: string, id: string, expectedRevision: number): Promise<VoiceItem> {
+  return db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      await expireGenerated(tx, ownerId)
+      const result = await tx.run(
+        "UPDATE recordings SET state = 'kept', interrupted = 0, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND revision = ?",
+        Date.now(),
+        id,
+        ownerId,
+        expectedRevision,
+      )
+      if (result.changes !== 1) throw new JournalError("conflict")
+      return toItem((await readOwned(tx, ownerId, id)) as RecordingRow)
+    })
+    .immediate()
+}
+
+export async function list(db: Database, ownerId: string): Promise<VoiceItem[]> {
+  await expireGenerated(db, ownerId)
+  const rows: RecordingRow[] = await db.all(`SELECT ${COLUMNS} FROM recordings WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
+  return rows.map(toItem)
+}
+
+export async function get(db: Database, ownerId: string, id: string): Promise<VoiceItem | null> {
+  await expireGenerated(db, ownerId)
+  const row = await readOwned(db, ownerId, id)
+  return row ? toItem(row) : null
+}
+
+/** The contiguous prefix that is stored and readable, in order. */
+export async function audio(db: Database, keys: VoiceKeys, ownerId: string, id: string): Promise<{ mime: string; data: Uint8Array<ArrayBuffer> }> {
+  const row = await readOwned(db, ownerId, id)
+  if (!row) throw new JournalError("conflict")
+  const key = await keys.get(voiceKeyName(ownerId, id))
+  if (key === null) throw new JournalError("storage")
+  const chunks: Array<{ sequence: number; data: unknown }> = await db.all(
+    "SELECT sequence, data FROM voice_chunks WHERE recording_id = ? ORDER BY sequence",
+    id,
+  )
+  const parts: Array<Uint8Array> = []
+  let expected = 0
+  for (const chunk of chunks) {
+    if (chunk.sequence !== expected) break
+    parts.push(await openChunk(key, ownerId, id, expected, toBytes(chunk.data)))
+    expected += 1
+  }
+  const data = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
+  let offset = 0
+  for (const part of parts) {
+    data.set(part, offset)
+    offset += part.length
+  }
+  return { mime: row.mime, data }
+}
+
+/**
+ * One transaction commits the approved words and tags, the approved machine
+ * fields with their own deadline, and the removal of the audio. If the entry
+ * cannot be saved nothing is removed. A repeated operation id answers with the
+ * original result; the same id with other input is refused.
+ */
+export async function confirm(
+  db: Database,
+  epoch: number,
+  keys: VoiceKeys,
+  ownerId: string,
+  id: string,
+  expectedRevision: number,
+  operationId: string,
+  text: string,
+  tags: ReadonlyArray<string>,
+  approval: VoiceApproval | undefined,
+): Promise<Dream> {
+  const prepared = prepareEntry({ text, tags })
+  // Words, tags, or approved machine fields: an approval alone is an entry.
+  if (prepared === null && approval === undefined) throw new JournalError("invalid")
+  const entry = { text: prepared?.text ?? "", tags: prepared?.tags ?? [] }
+  // The receipt holds no generated content, only how long it was approved for.
+  const canonical = JSON.stringify([id, entry.text, entry.tags, approval === undefined ? null : approval.days])
+  let wiped = false
+  const dream = await db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      const prior: { input: string } | undefined = await tx.get(
+        "SELECT input FROM voice_receipts WHERE owner_id = ? AND operation_id = ?",
+        ownerId,
+        operationId,
+      )
+      const receipt = await readReceipt(tx, ownerId, operationId)
+      if (prior) {
+        if (prior.input !== canonical || !receipt) throw new JournalError("operation_mismatch")
+        const original = toReceipt(receipt)
+        const voice = await readDreamVoice(tx, original.id, Date.now())
+        return voice === undefined ? original : { ...original, voice }
+      }
+      // A plain journal save already used this operation id.
+      if (receipt) throw new JournalError("operation_mismatch")
+      const row = await readOwned(tx, ownerId, id)
+      if (!row || row.revision !== expectedRevision) throw new JournalError("conflict")
+
+      const saved = await applySave(tx, epoch, ownerId, {
+        operationId,
+        id: row.id,
+        text: entry.text,
+        tags: entry.tags,
+        createdAt: row.created_at,
+        baseRevision: 0,
+      })
+      const committedAt = Date.now()
+      let voice: Dream["voice"] | undefined
+      if (approval !== undefined) {
+        voice = { transcript: approval.transcript, tone: approval.tone, expiresAt: committedAt + approval.days * DAY_MS }
+        await tx.run(
+          "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
+          saved.id,
+          ownerId,
+          voice.transcript,
+          voice.tone,
+          voice.expiresAt,
+        )
+      }
+      await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
+      await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
+      await tx.run(
+        "INSERT INTO voice_receipts (owner_id, operation_id, recording_id, dream_id, input, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)",
+        ownerId,
+        operationId,
+        id,
+        saved.id,
+        canonical,
+        committedAt,
+      )
+      wiped = true
+      return voice === undefined ? saved : { ...saved, voice }
+    })
+    .immediate()
+  if (wiped) await keys.remove(voiceKeyName(ownerId, id)).catch(() => undefined)
+  return dream
+}
+
+/** Removes the audio and its key. A recording that is already gone leaves nothing to do. */
+export async function discard(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, id: string, expectedRevision: number): Promise<void> {
+  await db
+    .transactionAsync(async (tx: Tx) => {
+      await assertOwner(tx, epoch)
+      const row = await readOwned(tx, ownerId, id)
+      if (!row) return
+      if (row.revision !== expectedRevision) throw new JournalError("conflict")
+      await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
+      await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
+    })
+    .immediate()
+  await keys.remove(voiceKeyName(ownerId, id)).catch(() => undefined)
+}
+
+/** A key outliving its recording protects nothing, so it is dropped. */
+export async function reconcileKeys(db: Database, keys: VoiceKeys): Promise<void> {
+  for (const name of await keys.names()) {
+    const parsed: unknown = JSON.parse(name)
+    const id = Array.isArray(parsed) ? parsed[1] : undefined
+    const row = typeof id === "string" ? await db.get("SELECT 1 AS kept FROM recordings WHERE id = ?", id) : undefined
+    if (!row) await keys.remove(name)
+  }
+}

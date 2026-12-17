@@ -1,9 +1,36 @@
 import { Schema } from "effect"
-import { OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
+import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
+import { VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
 
 const RequestId = Schema.Int
 const OperationId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, 64)))
+const RecordingId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength)))
+const NonNegative = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
+const VoiceText = Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.textMaxLength)))
+const VoiceTag = Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.tagMaxLength)))
+const VoiceTags = Schema.Array(VoiceTag).pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.maxTags)))
+const VoiceMime = Schema.declare(
+  (value): value is string => typeof value === "string" && value.startsWith("audio/") && value.length <= 128,
+)
+
+export const VoiceStartSchema = Schema.Struct({
+  id: RecordingId,
+  createdAt: NonNegative,
+  mime: VoiceMime,
+  tags: VoiceTags,
+})
+
+export const VoicePatchSchema = Schema.Struct({
+  durationMs: Schema.optionalKey(NonNegative),
+  interrupted: Schema.optionalKey(Schema.Boolean),
+  tags: Schema.optionalKey(VoiceTags),
+  notes: Schema.optionalKey(VoiceText),
+  transcript: Schema.optionalKey(VoiceText),
+  tone: Schema.optionalKey(Schema.String.pipe(Schema.check(Schema.isMaxLength(240)))),
+  toneApproved: Schema.optionalKey(Schema.Boolean),
+  analysisUntil: Schema.optionalKey(NonNegative),
+})
 
 /** Everything the page may ask the database worker to do. Decoded again in the worker. */
 export const JournalRequestSchema = Schema.Union([
@@ -12,6 +39,40 @@ export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ id: RequestId, type: Schema.Literal("save"), ownerId: OwnerIdSchema, input: SaveInputSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("lookup"), ownerId: OwnerIdSchema, operationId: OperationId }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("close") }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-begin"), ownerId: OwnerIdSchema, start: VoiceStartSchema }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("voice-append"),
+    ownerId: OwnerIdSchema,
+    recordingId: RecordingId,
+    sequence: NonNegative,
+    data: Schema.instanceOf(Uint8Array),
+    durationMs: NonNegative,
+  }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("voice-update"),
+    ownerId: OwnerIdSchema,
+    recordingId: RecordingId,
+    patch: VoicePatchSchema,
+    expectedRevision: NonNegative,
+  }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-keep"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-list"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-get"), ownerId: OwnerIdSchema, recordingId: RecordingId }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-audio"), ownerId: OwnerIdSchema, recordingId: RecordingId }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("voice-confirm"),
+    ownerId: OwnerIdSchema,
+    recordingId: RecordingId,
+    expectedRevision: NonNegative,
+    operationId: OperationId,
+    text: VoiceText,
+    tags: VoiceTags,
+    approval: Schema.optionalKey(VoiceApproval),
+  }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-discard"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type
