@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Somna",
   "short_name": "Somna",
-  "description": "A quiet dream journal that stays on this device.",
+  "description": "A quiet dream journal with offline capture and sync across your devices.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

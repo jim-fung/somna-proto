@@ -9,8 +9,8 @@ export { DreamNotFound, GetDream, ListDreams, ProbeJournal, journalLayers } from
 
 const sessionText = {
   Verified: "Signed in · Offline storage available",
-  Ended: "Session ended · entries stay on this device",
-  Unreachable: "Offline · entries stay on this device"
+  Ended: "Session ended · sign in again to sync",
+  Unreachable: "Offline · changes saved on this device"
 } as const
 
 export type SessionKind = keyof typeof sessionText

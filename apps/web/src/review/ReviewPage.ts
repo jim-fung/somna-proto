@@ -114,7 +114,7 @@ export const ReviewPage = Html.component({
     NoResult: ($, { serial, reason }) => $.model.request?.serial !== serial ? $.model :
       $.evolve({ request: null, error: reason }),
     CancelRequest: ($) => $.evolve({
-      request: null, info: "Request stopped. Any audio already sent may have reached the local server."
+      request: null, info: "Request stopped. Any audio already sent may have reached the Somna server."
     }),
     UseSuggestion: ($) => !$.model.suggestion ? $.model :
       applyResult($.model, $.model.suggestion.purpose, $.model.suggestion.value),

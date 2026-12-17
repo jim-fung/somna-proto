@@ -44,10 +44,11 @@ export const HelpPage = Html.component({
           Button(h, { variant: "tonal", onPress: HelpMessage.RequestedInstall() }).children(Icon(h, Smartphone), "Add to your home screen")
         ),
         steps("What stays where", [
-          "Your account uses the local development server. Use a sample email and a unique password.",
-          "Use fictional dreams. Audio is encrypted here. Text and tags are unencrypted. This preview has no backup or sync.",
+          "Use a sample account, a unique password and fictional dreams. Audio is encrypted here. Local text and tags are readable in this browser profile.",
+          "Sign in to the same account on each device. Kept dreams and recordings sync when Somna is open and connected. Drafts stay on the recording device.",
+          "Settings → Sync shows progress and conflicting edits. Audio downloads are manual by default. Choose Last 7 days or Everything for automatic downloads on this phone.",
           "An expired session keeps the journal available here. Signing out locks it until you sign in again.",
-          "Clearing site data or removing the app can permanently erase your journal."
+          "Clearing site data can erase drafts and unsent changes. This preview has no backup."
         ])(h),
         steps("Night capture", [
           "During your sleep hours Somna opens dim, with Capture first.",
@@ -56,9 +57,9 @@ export const HelpPage = Html.component({
           "Tap Stop to listen. Check Awaiting review in the Logbook for local drafts and kept recordings."
         ])(h),
         steps("Voice and privacy", [
-          "Recording works offline. Starting live transcription sends short clips to the local server before you save. Live text may miss words.",
+          "Recording works offline. Starting live transcription sends short clips to the Somna server before you save. Live text may miss words.",
           "After Keep recording, you can separately allow transcription and vocal tone detection. Check the words and confirm a tone only if it fits.",
-          "Review & Wipe shows what stays. Saving removes audio from this browser. Discarding removes the recording without saving a dream."
+          "Review & Wipe saves the chosen entry. Discard removes the recording without creating a dream. Both remove audio from your account when synced. Offline devices remove their copies when they reconnect."
         ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {

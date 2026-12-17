@@ -361,8 +361,8 @@ export const RecordPage = Html.component({
         h.p.class("vc-sub").children(
           phase._tag === "Stopping" ? "Saving your draft on this device."
             : phase._tag === "Recording"
-            ? model.live ? "Live transcription · Sending short clips to the local server."
-              : model.notice || "Audio stays on this device until you choose to send it."
+            ? model.live ? "Live transcription · Sending short clips to the Somna server."
+              : model.notice || "Audio stays here until you choose Keep recording."
             : phase._tag === "Requesting"
             ? "Allow the microphone to record. Nothing is captured yet."
             : "Speak, then stop. A few words are enough."
@@ -432,7 +432,7 @@ export const RecordPage = Html.component({
       model.consent ? Sheet(h, {
         open: true,
         title: "Transcribe as you speak?",
-        description: "For this recording only, Somna will send short audio clips to Whisper on the local server while you speak, before you save. Tone detection stays off.",
+        description: "For this recording only, Somna will send short audio clips to Whisper on the Somna server while you speak, before you save. Tone detection stays off.",
         onRequestClose: () => RecordPageMessage.LiveConsent({ open: false }),
         children: [
           h.p.class("vr-note").children("Text appears about every six seconds and may miss words. The preview stays with the draft. If live text stops, recording continues locally."),

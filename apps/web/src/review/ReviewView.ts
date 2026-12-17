@@ -23,8 +23,8 @@ const consent = (h: H, purpose: Purpose, online: boolean) => {
     open: true,
     title: words ? "Allow transcription?" : "Allow vocal tone detection?",
     description: words
-      ? "Somna will send this saved recording to the local development server. Whisper will turn speech into text. Tone detection stays off."
-      : "Somna will send this saved recording to the local development server to measure pauses and volume. This request produces no transcript.",
+      ? "Somna will send this saved recording to the Somna server. Whisper will turn speech into text. Tone detection stays off."
+      : "Somna will send this saved recording to the Somna server to measure pauses and volume. This request produces no transcript.",
     onRequestClose: () => M.CloseDialog(),
     children: [
       h.p.class("vr-note").children("This is separate from syncing your recording. No outside provider receives audio. MP4 decoding may use a temporary file."),
@@ -204,7 +204,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             : "Kept until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
         model.liveSummary ? h.p.class("vr-note").children(model.liveSummary) :
         !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(
-          "Live text was enabled. Short clips may have reached the local server. ",
+          "Live text was enabled. Short clips may have reached the Somna server. ",
           item.transcript ? "Check the partial transcript after keeping this recording. It may miss the last few seconds." : "No preview was captured."
         )
       ),
