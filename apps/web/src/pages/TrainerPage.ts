@@ -7,9 +7,11 @@ import { Frequency, Technique, techniques, type TrainingItem } from "../../../..
 import { ListDreams } from "../journal/Status.ts"
 import { ListTraining, SaveTraining } from "../trainer/Data.ts"
 import { History } from "../trainer/History.ts"
+import { Sessions } from "../trainer/Sessions.ts"
+import { PreferencesProvider } from "../settings/Preferences.ts"
 import { book, chapters, edition, library, wbtbStudy } from "../trainer/Lessons.ts"
 
-const panels = ["Library", "History"] as const
+const panels = ["Library", "History", "Sleep"] as const
 const Panel = Schema.Literals(panels)
 const Message = UiSchema.TaggedEnum({
   Open: { panel: Panel }, Read: { technique: Schema.NullOr(Technique) },
@@ -29,6 +31,7 @@ export const TrainerPage = Html.component({
     selected: Schema.NullOr(Technique), panel: Panel, busy: Schema.Boolean, status: Schema.String, attempt: Schema.Number
   }),
   message: Message, restore: false,
+  reads: { preferences: PreferencesProvider },
   queries: {
     journal: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) },
     training: { query: ListTraining, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) }
@@ -62,6 +65,9 @@ export const TrainerPage = Html.component({
       const conflicts = records.filter(r => r.conflict).length
       const routine = (t: Technique) => records.find(r => !r.conflict && !r.item.deleted && r.item.id === "routine:" + t)?.item
       if (m.panel === "History") return History(h, { key: "history", props: common })
+      if (m.panel === "Sleep") return Sessions(h, {
+        key: "sleep", props: { ...common, hours: h.reads.preferences.prefs.sleep }
+      })
       const selected = m.selected
       if (!selected) return h.div.class("tr-stack").children(
         conflicts > 0 && Button(h, { onPress: Message.Open({ panel: "History" }) }).children("Review competing changes · ", String(conflicts)),
