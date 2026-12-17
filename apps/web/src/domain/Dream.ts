@@ -2,7 +2,7 @@ import { Query } from "effect/ui"
 import { DREAM_LIMITS, DreamSchema, normalizeTags, prepareEntry, SaveInputSchema } from "../../../../packages/domain/src/dream.ts"
 
 // The storage contract's schema, limits and tag rule, reused as they are so the UI can't drift.
-export { DREAM_LIMITS, normalizeTags }
+export { DREAM_LIMITS, DreamSchema, SaveInputSchema, normalizeTags }
 export const SaveInput = SaveInputSchema
 export type SaveInput = typeof SaveInput.Type
 

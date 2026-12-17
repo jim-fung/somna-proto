@@ -6,7 +6,7 @@
  * palette's CSS variables, so the same markup serves Midnight, Daylight and
  * Indigo.
  */
-import type { View } from "effect/ui"
+import type { Renderer, View } from "effect/ui"
 import type { Html } from "effect/ui/html"
 import { X } from "lucide"
 import { Button as KitButton, Dialog, Field, Input, RadioGroup, ToggleGroup } from "effect/ui/kit"
@@ -16,7 +16,8 @@ export type ButtonVariant = "primary" | "tonal" | "ghost" | "quiet" | "danger"
 export type ButtonSize = "md" | "lg" | "sm"
 
 export interface ButtonOptions<M> {
-  readonly onPress: M
+  /** Left out on a submit button: the form's own submission is the press. */
+  readonly onPress?: M | undefined
   readonly disabled?: boolean | undefined
   readonly focusableWhenDisabled?: boolean | undefined
   readonly variant?: ButtonVariant | undefined
@@ -70,6 +71,7 @@ export interface TextFieldOptions<M> {
   readonly inputmode?: "text" | "email" | "search" | "numeric" | undefined
   readonly autocapitalize?: "none" | "sentences" | "off" | undefined
   readonly spellcheck?: boolean | undefined
+  readonly maxlength?: number | undefined
   readonly disabled?: boolean | undefined
 }
 
@@ -93,7 +95,8 @@ export const TextField = <M>(h: Html.H<M>, options: TextFieldOptions<M>) =>
             placeholder: options.placeholder,
             inputmode: options.inputmode,
             autocapitalize: options.autocapitalize,
-            spellcheck: options.spellcheck === undefined ? undefined : `${options.spellcheck}`
+            spellcheck: options.spellcheck === undefined ? undefined : `${options.spellcheck}`,
+            maxlength: options.maxlength === undefined ? undefined : String(options.maxlength)
           }),
           props: { value: options.value, disabled: options.disabled },
           onUpdate: ({ value }) => options.onUpdate(value)
@@ -113,6 +116,8 @@ export interface TextAreaOptions<M> {
   readonly name?: string | undefined
   readonly maxlength?: number | undefined
   readonly disabled?: boolean | undefined
+  /** Names the `<textarea>` so a Command can focus it once drawn. */
+  readonly textareaRef?: Renderer.Ref<HTMLTextAreaElement> | undefined
 }
 
 /** A labelled multi-line field whose value lives in the caller's Model. */
@@ -127,7 +132,7 @@ export const TextArea = <M>(h: Html.H<M>, options: TextAreaOptions<M>) =>
     view: (field) =>
       field.root(h.div.class("mn-field", "mn-field-area")).children(
         field.label(h.label.class("mn-label")).children(options.label),
-        field.control(h.textarea.class("mn-input", "mn-textarea"))
+        field.control((options.textareaRef === undefined ? h.textarea : h.textarea.ref(options.textareaRef)).class("mn-input", "mn-textarea"))
           .attrs({
             rows: options.rows === undefined ? undefined : String(options.rows),
             placeholder: options.placeholder,
