@@ -4,6 +4,7 @@ import { Html } from "effect/ui/html"
 import { Button, Landscape, Notice, Reflection, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import { Access, AccessMessage } from "../account/Access.ts"
 import { Account, Auth, AuthReason, AuthUnreachable } from "../account/Auth.ts"
+import { AppRoute } from "../routes.ts"
 
 const Mode = Schema.Literals(["signIn", "signUp"])
 export type Mode = typeof Mode.Type
@@ -197,7 +198,8 @@ export const AuthPage = Html.component({
             )
           ),
           h.p.class("auth-fine").children(
-            "This preview saves dreams only in this browser. Use a sample account and fictional entries."
+            "This preview saves dreams only in this browser. Use a sample account and fictional entries. ",
+            h.a.attr("href", AppRoute.Help.href()).children("Privacy and install help")
           )
         )
       )
