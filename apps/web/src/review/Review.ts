@@ -33,13 +33,15 @@ export const ReviewModel = Schema.Struct({
   permanent: Schema.Boolean,
   days: Days,
   previewAt: Schema.Number,
-  uncertain: Schema.Boolean
+  uncertain: Schema.Boolean,
+  cleanup: Schema.NullOr(Schema.Literals(["confirm", "discard"]))
 })
 export type ReviewModel = typeof ReviewModel.Type
 
 export const Message = UiSchema.TaggedEnum({
   Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean },
   Failed: { reason: Schema.String, uncertain: Schema.Boolean },
+  CleanupPending: { action: Schema.Literals(["confirm", "discard"]) },
   Reload: {},
   Network: { online: Schema.Boolean },
   ClickedAction: { action: Action },
@@ -74,7 +76,7 @@ export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, online: false, language: "auto",
   permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
-  edited: false, permanent: false, days: 30, previewAt: 0, uncertain: false
+  edited: false, permanent: false, days: 30, previewAt: 0, uncertain: false, cleanup: null
 }
 
 export const finalContent = (model: ReviewModel, item: VoiceItem) => {
@@ -134,9 +136,6 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
             await voice.discard(ownerId, id, revision)
             return Message.Saved({ action, item: null, dreamId: null })
           case "confirm": {
-            if (item.analysisUntil && item.analysisUntil <= Date.now() && (tone || transcript)) {
-              throw new AnalysisIssue("These suggestions expired. Reopen this recording to keep your notes.")
-            }
             const operationId = "review-" + id + "-" + revision
             const dream = await voice.confirm(ownerId, id, revision, operationId, text, normalizeTags(tags), approval ?? undefined)
             return Message.Saved({ action, item: null, dreamId: dream.id })
@@ -149,8 +148,11 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
         }
       },
       catch: (error) => error
-    }).pipe(Effect.catch((error) => {
+    }).pipe(Effect.catch((error): Effect.Effect<Message> => {
       const code = error && typeof error === "object" && "code" in error ? error.code : ""
+      if (code === "cleanup_pending" && (action === "confirm" || action === "discard")) {
+        return Effect.succeed(Message.CleanupPending({ action }))
+      }
       const uncertain = action === "confirm" && !(error instanceof AnalysisIssue) &&
         !["conflict", "invalid", "quota", "operation_mismatch"].includes(String(code))
       return Effect.succeed(Message.Failed({ reason: uncertain

@@ -32,6 +32,9 @@ export const ReviewPage = Html.component({
     Failed: ($, { reason, uncertain }) => $.evolve({
       error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
     }),
+    CleanupPending: ($, { action }) => $.evolve({
+      cleanup: action, dirty: false, saving: null, uncertain: false, dialog: null
+    }),
     Network: ($, { online }) => $.evolve({ online }),
     UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
     UpdatedTags: ($, { tags }) => edit($.model, { tags }),
@@ -90,12 +93,12 @@ export const ReviewPage = Html.component({
     ClickedAction: ($, { action }) => {
       const item = $.model.item
       if (!item || $.model.saving || $.model.request || $.model.loading) return $.model
-      if (action === "discard" && $.model.dialog !== "discard") return $.model
+      if (action === "discard" && $.model.dialog !== "discard" && $.model.cleanup !== action) return $.model
       if ($.model.uncertain && action !== "confirm") return $.model
       const content = finalContent($.model, item)
       if (action === "confirm") {
         if (!content.valid) return $.model
-        if ($.model.dialog !== "confirm" && !$.model.uncertain) return $.run(OpenPreview.make())
+        if ($.model.dialog !== "confirm" && !$.model.uncertain && !$.model.cleanup) return $.run(OpenPreview.make())
       }
       return $.evolve({ saving: action, dialog: null, error: null, info: null }).run(StoreReview.make({
         ownerId: $.props.ownerId, action, item, text: content.text, approval: content.approval ?? null

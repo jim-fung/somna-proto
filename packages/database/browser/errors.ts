@@ -11,6 +11,7 @@ export type JournalErrorCode =
   | "quota"
   | "unresponsive"
   | "closed"
+  | "cleanup_pending"
   | "storage"
 
 const MESSAGES: Record<JournalErrorCode, string> = {
@@ -22,6 +23,7 @@ const MESSAGES: Record<JournalErrorCode, string> = {
   quota: "On-device storage is full.",
   unresponsive: "Storage did not answer in time.",
   closed: "Storage was closed before the entry was saved.",
+  cleanup_pending: "The recording was removed but key deletion could not be verified.",
   storage: "On-device storage failed.",
 }
 

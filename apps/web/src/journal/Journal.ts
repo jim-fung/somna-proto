@@ -15,6 +15,7 @@ export const JournalCode = Schema.Literals([
   "quota",
   "unresponsive",
   "closed",
+  "cleanup_pending",
   "storage"
 ])
 export type JournalCode = typeof JournalCode.Type

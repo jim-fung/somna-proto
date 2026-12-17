@@ -167,6 +167,12 @@ const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").at
 export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>) => {
   const item = model.item
   if (model.outcome) return finished(h, model)
+  if (model.cleanup) return h.div.class("empty vr-result").attr("role", "alert").children(
+    h.h1.class("empty-title").children(model.cleanup === "confirm" ? "Dream saved · Cleanup pending" : "Cleanup pending"),
+    h.p.class("empty-text").children("The recording was removed. Somna couldn't verify deletion of its local encryption key. Retry now or reopen the journal."),
+    Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.ClickedAction({ action: model.cleanup }) })
+      .children(model.saving ? "Checking…" : "Retry key removal")
+  )
   if (!item) return h.div.class("page").children(
     h.header.class("page-head").children(back(h)),
     h.div.class("empty").children(

@@ -61,11 +61,11 @@ async function readOwned(db: Executor, ownerId: string, id: string): Promise<Rec
 
 /**
  * Past its analysis deadline a recording keeps its audio, tags and notes, and
- * loses only what a processor produced. The revision stays: nobody edited it.
+ * loses only what a processor produced. Invalidate editors with stale suggestions.
  */
 async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
   await db.run(
-    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, analysis_until = NULL WHERE owner_id = ? AND analysis_until IS NOT NULL AND analysis_until <= ?",
+    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, analysis_until = NULL, revision = revision + 1 WHERE owner_id = ? AND analysis_until IS NOT NULL AND analysis_until <= ?",
     ownerId,
     Date.now(),
   )
@@ -288,7 +288,6 @@ export async function confirm(
   const entry = { text: prepared?.text ?? "", tags: prepared?.tags ?? [] }
   // The receipt holds no generated content, only how long it was approved for.
   const canonical = JSON.stringify([id, entry.text, entry.tags, approval === undefined ? null : approval.days])
-  let wiped = false
   const dream = await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
@@ -308,6 +307,7 @@ export async function confirm(
       if (receipt) throw new JournalError("operation_mismatch")
       const row = await readOwned(tx, ownerId, id)
       if (!row || row.revision !== expectedRevision) throw new JournalError("conflict")
+      if (approval && (!row.analysis_until || row.analysis_until <= Date.now())) throw new JournalError("conflict")
 
       const saved = await applySave(tx, epoch, ownerId, {
         operationId,
@@ -341,12 +341,22 @@ export async function confirm(
         canonical,
         committedAt,
       )
-      wiped = true
       return voice === undefined ? saved : { ...saved, voice }
     })
     .immediate()
-  if (wiped) await keys.remove(voiceKeyName(ownerId, id)).catch(() => undefined)
+  // Repeat on receipt replay too. The SQL commit and IndexedDB cannot be atomic.
+  await finishRemoval(keys, ownerId, id)
   return dream
+}
+
+async function finishRemoval(keys: VoiceKeys, ownerId: string, id: string): Promise<void> {
+  const name = voiceKeyName(ownerId, id)
+  try {
+    await keys.remove(name)
+    if (await keys.get(name)) throw new JournalError("cleanup_pending")
+  } catch {
+    throw new JournalError("cleanup_pending")
+  }
 }
 
 /** Removes the audio and its key. A recording that is already gone leaves nothing to do. */
@@ -361,7 +371,7 @@ export async function discard(db: Database, epoch: number, keys: VoiceKeys, owne
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
     })
     .immediate()
-  await keys.remove(voiceKeyName(ownerId, id)).catch(() => undefined)
+  await finishRemoval(keys, ownerId, id)
 }
 
 /** A key outliving its recording protects nothing, so it is dropped. */
