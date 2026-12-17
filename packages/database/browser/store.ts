@@ -1,6 +1,7 @@
 import { SqliteError, type Database } from "@tursodatabase/database-wasm"
 import type { Dream, SaveInput } from "../../domain/src/dream.ts"
 import { JournalError } from "./errors.ts"
+import * as replicaQueue from "./replicaQueue.ts"
 
 /**
  * One OPFS-backed Turso database holds every local account. Each write checks the
@@ -12,6 +13,8 @@ export interface Migration {
   readonly id: number
   readonly name: string
   readonly sql: string
+  /** Runs inside the same transaction as the SQL, once the tables exist. */
+  readonly after?: (tx: Tx) => Promise<void>
 }
 
 /** Append-only. A migration that has shipped is never edited. */
@@ -123,6 +126,49 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX dream_voice_expiry ON dream_voice (owner_id, expires_at);
     `,
   },
+  {
+    id: 3,
+    name: "replica",
+    sql: `
+      CREATE TABLE replica_entities (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        wiped INTEGER NOT NULL,
+        ready INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_outbox (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        base INTEGER NOT NULL,
+        resolve INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_media (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        original INTEGER NOT NULL,
+        excluded INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_conflicts (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE TABLE replica_cursor (
+        owner_id TEXT PRIMARY KEY,
+        cursor INTEGER NOT NULL
+      );
+    `,
+    after: (tx) => replicaQueue.backfill(tx),
+  },
 ]
 
 interface EntryColumns {
@@ -144,6 +190,7 @@ export interface ReceiptRow extends EntryColumns {
 
 export interface Executor {
   get(sql: string, ...args: unknown[]): Promise<any>
+  all(sql: string, ...args: unknown[]): Promise<any[]>
   run(sql: string, ...args: unknown[]): Promise<{ changes: number }>
 }
 
@@ -175,6 +222,16 @@ export const toDream = (id: string, row: EntryColumns, voice?: Dream["voice"]): 
   ...(voice === undefined ? {} : { voice }),
 })
 
+/** An entry as it arrives from the server: the same fields, immutable. */
+export interface RemoteDream {
+  readonly id: string
+  readonly text: string
+  readonly tags: ReadonlyArray<string>
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly voice?: { readonly transcript: string; readonly tone: string; readonly expiresAt: number }
+}
+
 /** The entry exactly as this operation committed it, whatever was edited since. */
 export function toReceipt(row: ReceiptRow): Dream {
   const input: unknown = JSON.parse(row.input)
@@ -204,7 +261,7 @@ async function expireDreamVoice(db: Executor, ownerId: string, now: number): Pro
   await db.run("DELETE FROM dream_voice WHERE owner_id = ? AND expires_at <= ?", ownerId, now)
 }
 
-async function readDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
+export async function readDream(db: Executor, ownerId: string, id: string): Promise<Dream | null> {
   const row: DreamRow | undefined = await db.get(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
@@ -233,6 +290,7 @@ export async function migrate(db: Database): Promise<void> {
     await db
       .transactionAsync(async (tx: Tx) => {
         await tx.exec(migration.sql)
+        if (migration.after) await migration.after(tx)
         await tx.run("INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)", migration.id, migration.name, Date.now())
       })
       .immediate()
@@ -357,7 +415,49 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
     committedAt,
     committedAt,
   )
+  // Committed with the entry: this save is what the replica will publish.
+  await replicaQueue.enqueue(tx, ownerId, dream.id, input.operationId)
   return dream
+}
+
+/** An entry as the server has it. A local unsent edit is never passed here: callers keep it aside. */
+export async function applyRemoteDream(tx: Executor, ownerId: string, dream: RemoteDream): Promise<void> {
+  const row: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE id = ?", dream.id)
+  if (row && row.owner_id !== ownerId) throw new JournalError("conflict")
+  const tags = JSON.stringify(dream.tags)
+  if (row) {
+    await tx.run(
+      "UPDATE dreams SET text = ?, tags = ?, updated_at = ?, revision = revision + 1 WHERE id = ? AND owner_id = ?",
+      dream.text,
+      tags,
+      dream.updatedAt,
+      dream.id,
+      ownerId,
+    )
+  } else {
+    await tx.run(
+      "INSERT INTO dreams (id, owner_id, text, tags, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, 1)",
+      dream.id,
+      ownerId,
+      dream.text,
+      tags,
+      dream.createdAt,
+      dream.updatedAt,
+    )
+  }
+  // An approved suggestion keeps the deadline it was approved with.
+  await tx.run("DELETE FROM dream_voice WHERE dream_id = ?", dream.id)
+  const voice = dream.voice
+  if (voice !== undefined && voice.expiresAt > Date.now()) {
+    await tx.run(
+      "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
+      dream.id,
+      ownerId,
+      voice.transcript,
+      voice.tone,
+      voice.expiresAt,
+    )
+  }
 }
 
 /** Resolves whether a save intent committed, for when its reply was lost. */

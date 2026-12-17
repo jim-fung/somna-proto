@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
+import { ChangePage, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
 
@@ -74,6 +75,25 @@ export const JournalRequestSchema = Schema.Union([
     approval: Schema.optionalKey(VoiceApproval),
   }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-discard"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-state"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-receive"), ownerId: OwnerIdSchema, page: ChangePage }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-ack"), ownerId: OwnerIdSchema, operationId: OperationId, record: SyncRecord }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("replica-download"),
+    ownerId: OwnerIdSchema,
+    recordingId: RecordingId,
+    data: Schema.instanceOf(Uint8Array),
+  }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-evict"), ownerId: OwnerIdSchema, recordingId: RecordingId }),
+  Schema.Struct({
+    id: RequestId,
+    type: Schema.Literal("replica-resolve"),
+    ownerId: OwnerIdSchema,
+    recordingId: RecordingId,
+    version: NonNegative,
+    value: SyncValue,
+  }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type

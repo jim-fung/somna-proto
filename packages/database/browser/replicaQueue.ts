@@ -1,0 +1,125 @@
+/**
+ * The local outbox of the replica: one durable intent per entry or recording,
+ * written in the same transaction as the local change that publishes it.
+ *
+ * An intent holds no content. The words, tags and recording details are read
+ * from the local rows when the page asks what to send, so nothing is copied.
+ */
+
+interface Executor {
+  get(sql: string, ...args: unknown[]): Promise<any>
+  all(sql: string, ...args: unknown[]): Promise<any[]>
+  run(sql: string, ...args: unknown[]): Promise<{ changes: number }>
+}
+
+interface EntityPatch {
+  readonly version?: number
+  readonly wiped?: boolean
+  readonly ready?: boolean
+}
+
+/** What the server last said about `id`, created on first mention. Fields left out keep their value. */
+export async function setEntity(tx: Executor, ownerId: string, id: string, patch: EntityPatch = {}): Promise<void> {
+  const sets: Array<string> = []
+  const values: Array<unknown> = []
+  if (patch.version !== undefined) {
+    sets.push("version = ?")
+    values.push(patch.version)
+  }
+  if (patch.wiped !== undefined) {
+    sets.push("wiped = ?")
+    values.push(patch.wiped ? 1 : 0)
+  }
+  if (patch.ready !== undefined) {
+    sets.push("ready = ?")
+    values.push(patch.ready ? 1 : 0)
+  }
+  let changed = 0
+  if (sets.length > 0) {
+    changed = (await tx.run(`UPDATE replica_entities SET ${sets.join(", ")} WHERE owner_id = ? AND id = ?`, ...values, ownerId, id)).changes
+  }
+  if (changed === 0) {
+    await tx.run(
+      "INSERT INTO replica_entities (owner_id, id, version, wiped, ready) VALUES (?, ?, ?, ?, ?)",
+      ownerId,
+      id,
+      patch.version ?? 0,
+      patch.wiped === true ? 1 : 0,
+      patch.ready === true ? 1 : 0,
+    )
+  }
+}
+
+/**
+ * Queues `id` for upload, replacing any earlier unsent intent for it. The
+ * operation id stays the same across retries until the local content changes.
+ * `base` is the server version the intent is built on; without it the version
+ * last heard from the server, which is zero for something it has never seen.
+ */
+export async function enqueue(tx: Executor, ownerId: string, id: string, operationId: string, base?: number, resolve = false): Promise<void> {
+  await setEntity(tx, ownerId, id)
+  const row: { version: number } = await tx.get("SELECT version FROM replica_entities WHERE owner_id = ? AND id = ?", ownerId, id)
+  const now = Date.now()
+  await tx.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, id)
+  await tx.run(
+    "INSERT INTO replica_outbox (owner_id, id, operation_id, base, resolve, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ownerId,
+    id,
+    operationId,
+    base ?? row.version,
+    resolve ? 1 : 0,
+    now,
+    now,
+  )
+}
+
+/** The audio of `id` is gone for good. Later edits of its entry keep this flag. */
+export async function markWiped(tx: Executor, ownerId: string, id: string): Promise<void> {
+  await setEntity(tx, ownerId, id, { wiped: true, ready: false })
+}
+
+/** Where a kept recording's audio came from: captured here, or fetched from another device. */
+export async function noteMedia(tx: Executor, ownerId: string, id: string, original: boolean): Promise<void> {
+  const row: { original: number } | undefined = await tx.get("SELECT original FROM replica_media WHERE owner_id = ? AND id = ?", ownerId, id)
+  // A row that exists already says where the audio really came from.
+  if (row === undefined) {
+    await tx.run("INSERT INTO replica_media (owner_id, id, original, excluded) VALUES (?, ?, ?, 0)", ownerId, id, original ? 1 : 0)
+  }
+}
+
+export async function dropMedia(tx: Executor, ownerId: string, id: string): Promise<void> {
+  await tx.run("DELETE FROM replica_media WHERE owner_id = ? AND id = ?", ownerId, id)
+}
+
+/**
+ * Run once, when the replica tables are created. Nothing saved before could
+ * reach a server, so every entry and kept recording already here is unsent.
+ */
+export async function backfill(tx: Executor): Promise<void> {
+  // The tables were made in this same transaction, so nothing is there yet.
+  await tx.run("INSERT INTO replica_entities (owner_id, id, version, wiped, ready) SELECT owner_id, id, 0, 0, 0 FROM dreams")
+  await tx.run(
+    "UPDATE replica_entities SET wiped = 1 WHERE EXISTS (SELECT 1 FROM voice_receipts r WHERE r.owner_id = replica_entities.owner_id AND r.dream_id = replica_entities.id)",
+  )
+  // The latest pending journal operation of each entry already names its intent.
+  const latest: Array<{ owner_id: string; id: string; operation_id: string }> = await tx.all(
+    `SELECT o.owner_id, o.dream_id AS id, o.operation_id FROM outbox o
+     WHERE o.state = 'pending' AND o.updated_at = (SELECT MAX(x.updated_at) FROM outbox x WHERE x.owner_id = o.owner_id AND x.dream_id = o.dream_id)
+     GROUP BY o.owner_id, o.dream_id, o.operation_id`,
+  )
+  const seen = new Set<string>()
+  for (const row of latest) {
+    if (seen.has(`${row.owner_id}\u0000${row.id}`)) continue
+    seen.add(`${row.owner_id}\u0000${row.id}`)
+    await enqueue(tx, row.owner_id, row.id, row.operation_id, 0)
+  }
+  const unsent: Array<{ owner_id: string; id: string }> = await tx.all(
+    "SELECT d.owner_id, d.id FROM dreams d WHERE NOT EXISTS (SELECT 1 FROM replica_outbox q WHERE q.owner_id = d.owner_id AND q.id = d.id)",
+  )
+  for (const row of unsent) await enqueue(tx, row.owner_id, row.id, crypto.randomUUID(), 0)
+  const kept: Array<{ owner_id: string; id: string }> = await tx.all("SELECT owner_id, id FROM recordings WHERE state = 'kept'")
+  for (const row of kept) {
+    await enqueue(tx, row.owner_id, row.id, crypto.randomUUID(), 0)
+    await noteMedia(tx, row.owner_id, row.id, true)
+  }
+}

@@ -11,9 +11,11 @@
 import { connect, type Database } from "@tursodatabase/database-wasm"
 import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Schema } from "effect"
 import { prepareEntry, SaveInputSchema, type Dream } from "../../domain/src/dream.ts"
+import type { ChangePage, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
+import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
 import * as voice from "./voiceStore.ts"
 import { openVoiceKeys, type VoiceKeys } from "./voiceKeys.ts"
@@ -51,6 +53,15 @@ interface VoiceApi {
     approval: VoiceApproval | undefined,
   ) => Attempt<Dream>
   readonly discard: (ownerId: string, id: string, expectedRevision: number) => JournalVoid
+}
+
+interface ReplicaApi {
+  readonly state: (ownerId: string) => Attempt<ReplicaState>
+  readonly receive: (ownerId: string, page: ChangePage) => JournalVoid
+  readonly ack: (ownerId: string, operationId: string, record: SyncRecord) => JournalVoid
+  readonly download: (ownerId: string, id: string, data: Uint8Array<ArrayBuffer>) => JournalVoid
+  readonly evict: (ownerId: string, id: string) => JournalVoid
+  readonly resolve: (ownerId: string, id: string, version: number, value: SyncValue) => JournalVoid
 }
 
 type Runtime = ManagedRuntime.ManagedRuntime<JournalStore, JournalError>
@@ -96,6 +107,7 @@ class JournalStore extends Context.Service<
     readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
     readonly lookup: (ownerId: string, operationId: string) => Attempt<Dream | null>
     readonly voice: VoiceApi
+    readonly replica: ReplicaApi
   }
 >()("somna/database-browser/JournalStore") {
   static readonly layer = Layer.effect(
@@ -143,6 +155,14 @@ class JournalStore extends Context.Service<
           confirm: (ownerId, id, expectedRevision, operationId, text, tags, approval) =>
             withKeys((keys) => voice.confirm(db, epoch, keys, ownerId, id, expectedRevision, operationId, text, tags, approval)),
           discard: (ownerId, id, expectedRevision) => withKeys((keys) => voice.discard(db, epoch, keys, ownerId, id, expectedRevision)).pipe(Effect.asVoid),
+        },
+        replica: {
+          state: (ownerId) => attempt(() => replica.state(db, ownerId)),
+          receive: (ownerId, page) => withKeys((keys) => replica.receive(db, epoch, keys, ownerId, page)).pipe(Effect.asVoid),
+          ack: (ownerId, operationId, record) => withKeys((keys) => replica.ack(db, epoch, keys, ownerId, operationId, record)).pipe(Effect.asVoid),
+          download: (ownerId, id, data) => withKeys((keys) => replica.download(db, epoch, keys, ownerId, id, data)).pipe(Effect.asVoid),
+          evict: (ownerId, id) => withKeys((keys) => replica.evict(db, epoch, keys, ownerId, id)).pipe(Effect.asVoid),
+          resolve: (ownerId, id, version, value) => withKeys((keys) => replica.resolve(db, epoch, keys, ownerId, id, version, value)).pipe(Effect.asVoid),
         },
       })
     }),
@@ -209,6 +229,18 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         )
       case "voice-discard":
         return yield* journal.voice.discard(request.ownerId, request.recordingId, request.expectedRevision)
+      case "replica-state":
+        return yield* journal.replica.state(request.ownerId)
+      case "replica-receive":
+        return yield* journal.replica.receive(request.ownerId, request.page)
+      case "replica-ack":
+        return yield* journal.replica.ack(request.ownerId, request.operationId, request.record)
+      case "replica-download":
+        return yield* journal.replica.download(request.ownerId, request.recordingId, request.data)
+      case "replica-evict":
+        return yield* journal.replica.evict(request.ownerId, request.recordingId)
+      case "replica-resolve":
+        return yield* journal.replica.resolve(request.ownerId, request.recordingId, request.version, request.value)
     }
   })
 

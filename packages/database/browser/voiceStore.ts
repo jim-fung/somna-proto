@@ -2,6 +2,7 @@ import type { Database } from "@tursodatabase/database-wasm"
 import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
+import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
 import { generateVoiceKey, openChunk, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
 
@@ -50,6 +51,12 @@ const toItem = (row: RecordingRow): VoiceItem => ({
   toneApproved: row.tone_approved === 1,
   ...(row.analysis_until === null ? {} : { analysisUntil: row.analysis_until }),
 })
+
+/** A kept recording as it arrives from the server: the same fields, immutable. */
+export type RemoteRecording = Readonly<Omit<VoiceItem, "tags" | "analysisUntil">> & {
+  readonly tags: ReadonlyArray<string>
+  readonly analysisUntil?: number
+}
 
 /** The recording when it is this account's. Another account's is indistinguishable from a missing one. */
 async function readOwned(db: Executor, ownerId: string, id: string): Promise<RecordingRow | null> {
@@ -205,6 +212,8 @@ export async function update(
           expectedRevision,
         )
         if (result.changes !== 1) throw new JournalError("conflict")
+        // A change to a kept recording is published; a draft stays on this phone.
+        if (row.state === "kept") await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
       }
       return toItem((await readOwned(tx, ownerId, id)) as RecordingRow)
     })
@@ -225,10 +234,86 @@ export async function keep(db: Database, epoch: number, ownerId: string, id: str
         expectedRevision,
       )
       if (result.changes !== 1) throw new JournalError("conflict")
+      // Committed with the Keep: this recording is what the replica will publish.
+      await replicaQueue.noteMedia(tx, ownerId, id, true)
+      await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
       return toItem((await readOwned(tx, ownerId, id)) as RecordingRow)
     })
     .immediate()
 }
+
+/**
+ * A kept recording as another device made it. Its details arrive now and the
+ * audio only when it is downloaded. Local audio stays as it is, and so does a
+ * local draft, which is this phone's alone.
+ */
+export async function installRemote(tx: Executor, ownerId: string, item: RemoteRecording): Promise<void> {
+  const row = await readOwned(tx, ownerId, item.id)
+  const tags = JSON.stringify(normalizeTags(item.tags))
+  if (!row) {
+    await tx.run(
+      `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      item.id,
+      ownerId,
+      item.createdAt,
+      Date.now(),
+      item.mime,
+      item.durationMs,
+      0,
+      item.bytes,
+      1,
+      "kept",
+      0,
+      tags,
+      item.notes,
+      item.transcript,
+      item.tone,
+      item.toneApproved ? 1 : 0,
+      item.analysisUntil ?? null,
+    )
+    await replicaQueue.noteMedia(tx, ownerId, item.id, false)
+    return
+  }
+  if (row.state !== "kept") return
+  const now = Date.now()
+  if (row.chunks > 0) {
+    // The audio here is the truth about size and length; only the details follow the server.
+    await tx.run(
+      `UPDATE recordings SET tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?,
+         revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
+      tags,
+      item.notes,
+      item.transcript,
+      item.tone,
+      item.toneApproved ? 1 : 0,
+      item.analysisUntil ?? null,
+      now,
+      item.id,
+      ownerId,
+    )
+    return
+  }
+  await tx.run(
+    `UPDATE recordings SET mime = ?, duration_ms = ?, bytes = ?, tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?,
+       revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
+    item.mime,
+    item.durationMs,
+    item.bytes,
+    tags,
+    item.notes,
+    item.transcript,
+    item.tone,
+    item.toneApproved ? 1 : 0,
+    item.analysisUntil ?? null,
+    now,
+    item.id,
+    ownerId,
+  )
+}
+
+/** The recording as stored right now, inside or outside a transaction. No expiry pass. */
+export const current = (db: Executor, ownerId: string, id: string): Promise<VoiceItem | null> =>
+  readOwned(db, ownerId, id).then((row) => (row ? toItem(row) : null))
 
 export async function list(db: Database, ownerId: string): Promise<VoiceItem[]> {
   await expireGenerated(db, ownerId)
@@ -336,6 +421,9 @@ export async function confirm(
       }
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
+      // The audio is gone for good here, and the entry just saved tells the server so.
+      await replicaQueue.markWiped(tx, ownerId, id)
+      await replicaQueue.dropMedia(tx, ownerId, id)
       await tx.run(
         "INSERT INTO voice_receipts (owner_id, operation_id, recording_id, dream_id, input, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)",
         ownerId,
@@ -353,7 +441,7 @@ export async function confirm(
   return dream
 }
 
-async function finishRemoval(keys: VoiceKeys, ownerId: string, id: string): Promise<void> {
+export async function finishRemoval(keys: VoiceKeys, ownerId: string, id: string): Promise<void> {
   const name = voiceKeyName(ownerId, id)
   try {
     await keys.remove(name)
@@ -373,6 +461,13 @@ export async function discard(db: Database, epoch: number, keys: VoiceKeys, owne
       if (row.revision !== expectedRevision) throw new JournalError("conflict")
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
+      await replicaQueue.dropMedia(tx, ownerId, id)
+      // A kept recording may have reached the server. Its removal is published
+      // and takes the place of any upload still queued. A discarded draft never left.
+      if (row.state === "kept") {
+        await replicaQueue.markWiped(tx, ownerId, id)
+        await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
+      }
     })
     .immediate()
   await finishRemoval(keys, ownerId, id)
