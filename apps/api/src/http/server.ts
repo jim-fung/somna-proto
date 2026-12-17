@@ -1,12 +1,28 @@
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Exit, Layer, Schema } from "effect"
 import { ApiConfig } from "../config.ts"
 import { isolationHeaders } from "./headers.ts"
 import { HttpRouter } from "./router.ts"
 
-export class HttpListenError extends Schema.TaggedError<HttpListenError>()("somna.api.HttpListenError", {
+export class HttpListenError extends Schema.TaggedError<HttpListenError>()("HttpListenError", {
   port: Schema.Number,
   cause: Schema.Defect()
 }) {}
+
+const internalError = (): Response =>
+  new Response("Internal server error", {
+    status: 500,
+    headers: { ...isolationHeaders, "Content-Type": "text/plain; charset=utf-8" }
+  })
+
+/**
+ * Runs one request in its own fiber. When the client goes away the fiber is
+ * interrupted, which stops any tool the request started instead of letting it
+ * run on for a reply nobody will read.
+ */
+const respond = async (router: HttpRouter["Service"], request: Request): Promise<Response> => {
+  const exit = await Effect.runPromiseExit(router.handle(request), { signal: request.signal })
+  return Exit.isSuccess(exit) ? exit.value : internalError()
+}
 
 /**
  * The Bun HTTP server on loopback. Each request runs through the router; the
@@ -25,12 +41,8 @@ export const HttpServerLive = Layer.effectDiscard(
             port,
             // Voice analysis can hold a request for minutes; an idle connection is otherwise closed sooner.
             idleTimeout: 255,
-            fetch: (request) => Effect.runPromise(router.handle(request)),
-            error: () =>
-              new Response("Internal server error", {
-                status: 500,
-                headers: { ...isolationHeaders, "Content-Type": "text/plain; charset=utf-8" }
-              })
+            fetch: (request) => respond(router, request),
+            error: internalError
           }),
         catch: (cause) => new HttpListenError({ port, cause })
       }),

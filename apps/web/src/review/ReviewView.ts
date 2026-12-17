@@ -26,7 +26,7 @@ const consent = (h: H, purpose: Purpose, online: boolean) => {
       : "Somna will send this saved recording to the local development server to measure pauses and volume. This request produces no transcript.",
     onRequestClose: () => M.CloseDialog(),
     children: [
-      h.p.class("vr-note").children("The server processes audio in memory. It sends nothing to an outside provider. You decide what to keep."),
+      h.p.class("vr-note").children("No outside provider receives audio. The local server may use a temporary file to decode MP4 audio. It keeps no audio library."),
       !online && h.p.class("vr-note").children("Offline now. Stay on this screen to send when you reconnect, or review later."),
       h.p.class("vr-note").children("Remembering skips this question for this tool on this account. Each recording still needs your tap."),
       Button(h, { variant: "primary", onPress: M.Allow({ purpose, persist: false }) }).children("Allow once"),

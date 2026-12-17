@@ -185,7 +185,7 @@ export const processing = (ownerId: string, item: VoiceItem, request: typeof Req
       try: (signal) => analyze(voice, { ownerId, item, purpose: request.purpose, language: request.language }, signal),
       catch: (error) => error
     }).pipe(
-      Effect.timeout("150 seconds"),
+      Effect.timeout("255 seconds"),
       Effect.match({
         onSuccess: (value) => Message.Result({ serial: request.serial, purpose: request.purpose, value }),
         onFailure: (error) => Message.NoResult({

@@ -69,8 +69,8 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
         staticDirectory: join(repository, "dist"),
         authSecret,
         origin: `http://localhost:${port}`,
-        ffmpeg: "/opt/homebrew/bin/ffmpeg",
-        whisper: "/opt/homebrew/bin/whisper-cli",
+        ffmpeg: Bun.which("ffmpeg") ?? "/opt/homebrew/bin/ffmpeg",
+        whisper: Bun.which("whisper-cli") ?? "/opt/homebrew/bin/whisper-cli",
         whisperModel
       })
     })

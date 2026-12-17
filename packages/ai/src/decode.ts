@@ -50,9 +50,8 @@ export interface AudioDecoderService {
 
 /**
  * Turns uploaded audio into mono 16 kHz PCM with the installed ffmpeg. The
- * bytes only ever travel through pipes, the demuxer is named instead of
- * probed, and only the pipe protocol is allowed, so the input can refer to no
- * file, address or nested playlist. Output is bounded at the duration cap.
+ * demuxer is selected explicitly. Only stdin and the MP4 seek cache are
+ * available, never arbitrary file paths or network protocols.
  */
 export class AudioDecoder extends Context.Service<AudioDecoder, AudioDecoderService>()("@somna/ai/AudioDecoder") {
   static readonly layer = (options: { readonly ffmpeg: string }) =>
@@ -62,11 +61,14 @@ export class AudioDecoder extends Context.Service<AudioDecoder, AudioDecoderServ
         if (demuxer === null) return yield* new AudioFailure({ reason: "unsupported" })
         if (!(yield* isExecutable(options.ffmpeg))) return yield* new AudioFailure({ reason: "unavailable", tool: "ffmpeg" })
 
+        // MP4 can put its index at the end. FFmpeg uses temporary scratch
+        // storage to seek backwards. Other formats stream straight from stdin.
+        const seekable = demuxer === "mov"
         const bytes = yield* runTool({
           command: [
             options.ffmpeg, "-hide_banner", "-loglevel", "error",
-            "-protocol_whitelist", "pipe",
-            "-f", demuxer, "-i", "pipe:0",
+            "-protocol_whitelist", seekable ? "pipe,cache" : "pipe",
+            "-f", demuxer, "-i", seekable ? "cache:pipe:0" : "pipe:0",
             "-map", "0:a:0", "-vn", "-sn", "-dn",
             "-ac", "1", "-ar", String(SAMPLE_RATE), "-sample_fmt", "s16",
             // One second past the cap tells an over-long recording from one exactly at it.
@@ -81,6 +83,8 @@ export class AudioDecoder extends Context.Service<AudioDecoder, AudioDecoderServ
             new AudioFailure({ reason: failure.reason === "timeout" ? "timeout" : "undecodable", tool: "ffmpeg" })
           )
         )
+        // ffmpeg can exit cleanly after a demuxing error; silence is not a result.
+        if (bytes.byteLength === 0) return yield* new AudioFailure({ reason: "undecodable", tool: "ffmpeg" })
         if (bytes.byteLength > MAX_PCM_BYTES) return yield* new AudioFailure({ reason: "too_long", tool: "ffmpeg" })
         return pcmFromBytes(bytes)
       })
