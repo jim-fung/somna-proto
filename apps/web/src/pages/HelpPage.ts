@@ -45,14 +45,20 @@ export const HelpPage = Html.component({
         ),
         steps("What stays where", [
           "Your account uses the local development server. Use a sample email and a unique password.",
-          "Dreams stay in this browser. This preview has no application-level encryption, backups or sync. Use fictional entries.",
+          "Use fictional dreams. Audio is encrypted here. Text and tags are unencrypted. This preview has no backup or sync.",
           "An expired session keeps the journal available here. Signing out locks it until you sign in again.",
           "Clearing site data or removing the app can permanently erase your journal."
         ])(h),
         steps("Night capture", [
           "During your sleep hours Somna opens dim, with Capture first.",
           "Type a word or tap a tag, then Keep. A tag on its own is enough.",
-          "Voice recording comes in a later update. Somna never asks for your microphone here."
+          "Choose Record voice and tap Start recording. Leave Somna open while you speak. You can tap tags as you go.",
+          "Tap Stop to listen. Check Awaiting review in the Logbook for local drafts and kept recordings."
+        ])(h),
+        steps("Voice and privacy", [
+          "Recording works offline. Starting live transcription sends short clips to the local server before you save. Live text may miss words.",
+          "After Keep recording, you can separately allow transcription and vocal tone detection. Check the words and confirm a tone only if it fits.",
+          "Review & Wipe shows what stays. Saving removes audio from this browser. Discarding removes the recording without saving a dream."
         ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {
