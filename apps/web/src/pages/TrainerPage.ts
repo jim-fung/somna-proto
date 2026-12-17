@@ -8,10 +8,11 @@ import { ListDreams } from "../journal/Status.ts"
 import { ListTraining, SaveTraining } from "../trainer/Data.ts"
 import { History } from "../trainer/History.ts"
 import { Sessions } from "../trainer/Sessions.ts"
+import { Timing } from "../trainer/Timing.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { book, chapters, edition, library, wbtbStudy } from "../trainer/Lessons.ts"
 
-const panels = ["Library", "History", "Sleep"] as const
+const panels = ["Library", "History", "Sleep", "Timing"] as const
 const Panel = Schema.Literals(panels)
 const Message = UiSchema.TaggedEnum({
   Open: { panel: Panel }, Read: { technique: Schema.NullOr(Technique) },
@@ -65,6 +66,7 @@ export const TrainerPage = Html.component({
       const conflicts = records.filter(r => r.conflict).length
       const routine = (t: Technique) => records.find(r => !r.conflict && !r.item.deleted && r.item.id === "routine:" + t)?.item
       if (m.panel === "History") return History(h, { key: "history", props: common })
+      if (m.panel === "Timing") return Timing(h, { key: "timing", props: { ownerId, records } })
       if (m.panel === "Sleep") return Sessions(h, {
         key: "sleep", props: { ...common, hours: h.reads.preferences.prefs.sleep }
       })

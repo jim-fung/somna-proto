@@ -1,5 +1,6 @@
 import { BookOpen, ChartNoAxesColumn, MoonStar, Pencil, Settings } from "lucide"
 import { TrainerPage } from "./pages/TrainerPage.ts"
+import { Cues } from "./trainer/Timing.ts"
 import { ListTraining, SaveTraining } from "./trainer/Data.ts"
 import { Effect, Schedule, Schema, Stream } from "effect"
 import type { IconNode } from "lucide"
@@ -69,6 +70,7 @@ const AccountGate = Html.component({
     const path = AppRoute.printPath(h.props.route)
     const journalProps = { ownerId, account, session, theme }
     return h.div.class("account").children(
+      Cues(h, { key: "cues", props: { ownerId } }),
       AppRoute.match(h.props.route, {
         // Home is Capture during sleep hours and the Logbook the rest of the time.
         Home: () =>
