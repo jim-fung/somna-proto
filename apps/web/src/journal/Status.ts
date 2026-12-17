@@ -8,7 +8,7 @@ export { describeCode }
 export { DreamNotFound, GetDream, ListDreams, ProbeJournal, journalLayers } from "./Queries.ts"
 
 const sessionText = {
-  Verified: "Signed in · entries are kept on this device",
+  Verified: "Signed in · Offline storage available",
   Ended: "Session ended · entries stay on this device",
   Unreachable: "Offline · entries stay on this device"
 } as const

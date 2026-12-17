@@ -234,7 +234,7 @@ export const CapturePage = Html.component({
     const sub = save !== null && save._tag === "Saved"
       ? formatStamp(save.dream.createdAt)
       : inProgress || composing
-      ? "Your words stay on this device."
+      ? "Kept dreams sync when connected."
       : "A few words or a tag are enough."
 
     const homeView = () =>

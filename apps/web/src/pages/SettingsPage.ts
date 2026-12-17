@@ -10,6 +10,7 @@ import { AppRoute } from "../routes.ts"
 import { Access, AccessMessage, SessionState } from "../account/Access.ts"
 import { Account } from "../account/Auth.ts"
 import { OfflineStatus } from "../install/OfflineStatus.ts"
+import { SyncPanel } from "../sync/Views.ts"
 import { PreferencesMessage, PreferencesProvider, type ThemeOverride } from "../settings/Preferences.ts"
 
 const SettingsMessage = UiSchema.TaggedEnum({
@@ -143,10 +144,11 @@ export const SettingsPage = Html.component({
           h.h2.class("settings-title").children("This phone"),
           h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),
           h.p.class("settings-help").children(
-            "Entries are kept only in this browser. Clearing site data or removing the app can erase them."
+            "Dreams and kept recordings sync to your account. Clearing site data can erase local drafts and changes that haven’t synced."
           ),
           h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Help.href()).children(Icon(h, Smartphone), "Install help")
         ),
+        SyncPanel(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
         OfflineStatus(h, {}),
         h.section.class("settings-group").children(
           h.h2.class("settings-title").children("Account"),

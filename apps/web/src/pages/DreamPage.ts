@@ -21,6 +21,7 @@ import { Journal, JournalCode, certainlyNotCommitted, describeCode } from "../jo
 import { GetDream, failureText } from "../journal/Status.ts"
 import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
+import { Versions } from "../sync/Views.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 
 const Mode = UiSchema.TaggedEnum({ Reading: {}, Editing: {} })
@@ -270,7 +271,7 @@ export const DreamPage = Html.component({
           onSuccess: ({ value: dream }) =>
             model.mode._tag === "Editing"
                 ? editor(h, model, dream, h.reads.preferences.prefs.pins)
-                : reading(h, model, dream)
+                : reading(h, model, dream, h.props.ownerId)
         })
       )
     )
@@ -278,7 +279,7 @@ export const DreamPage = Html.component({
   Component.provide(Layer.mergeAll(SaveEdit.layer, CheckEdit.layer).pipe(Layer.provide(Journal.layer)))
 )
 
-const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream) => {
+const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string) => {
   const { title, body } = parseDream(dream.text)
   const text = paragraphs(title === "" ? dream.text : body)
   const edited = new Date(dream.createdAt).toDateString() === new Date(dream.updatedAt).toDateString()
@@ -306,7 +307,8 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
     h.div.class("reading-actions").children(
       Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() })
         .children(Icon(h, Pencil), dream.voice ? "Edit notes and tags" : "Edit")
-    )
+    ),
+    Versions(h, { key: dream.id, props: { ownerId, id: dream.id } })
   )
 }
 

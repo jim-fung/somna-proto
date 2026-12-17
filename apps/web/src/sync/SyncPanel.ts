@@ -1,0 +1,260 @@
+import { Schema } from "effect"
+import { Component, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Button, ChoiceGroup, Notice, TagGroup, TextArea } from "../../../../packages/ui/src/index.ts"
+import {
+  DownloadPolicy,
+  SyncStatus,
+  type DownloadPolicy as DownloadPolicyName,
+  type SyncRecord,
+  type SyncValue
+} from "../../../../packages/domain/src/sync.ts"
+import { firstLine, normalizeTags } from "../domain/Dream.ts"
+import {
+  countConflicts,
+  DownloadMedia,
+  EvictMedia,
+  describeDetail,
+  describeMedia,
+  describePhase,
+  formatBytes,
+  formatWhen,
+  kindOf,
+  syncCommandLayers,
+  syncStates,
+  tagsOf,
+  textOf,
+  valueOf,
+  ResolveSync,
+  RetrySync,
+  SetDownloadPolicy,
+  withoutResurrecting
+} from "./Shared.ts"
+
+// The commands need only their arguments here; naming them keeps each update short.
+const Retry = (ownerId: string) => RetrySync.make({ ownerId })
+const Policy = (ownerId: string, policy: DownloadPolicyName) => SetDownloadPolicy.make({ ownerId, policy })
+const Download = (ownerId: string, id: string) => DownloadMedia.make({ ownerId, id })
+const Evict = (ownerId: string, id: string) => EvictMedia.make({ ownerId, id })
+const Resolve = (ownerId: string, record: SyncRecord, version: number, value: SyncValue) =>
+  ResolveSync.make({ ownerId, id: record.id, version, value })
+
+const Combined = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  tags: Schema.Array(Schema.String)
+})
+
+const SyncPanelModel = Schema.Struct({
+  status: Schema.NullOr(SyncStatus),
+  combined: Schema.NullOr(Combined)
+})
+
+export const SyncPanelMessage = UiSchema.TaggedEnum({
+  Changed: { state: SyncStatus },
+  ClickedRetry: {},
+  PickedPolicy: { policy: DownloadPolicy },
+  ClickedDownload: { id: Schema.String },
+  ClickedRemoveCopy: { id: Schema.String },
+  ClickedKeepCurrent: { id: Schema.String },
+  ClickedUseAlternative: { id: Schema.String, index: Schema.Number },
+  ClickedCombine: { id: Schema.String },
+  UpdatedCombinedText: { text: Schema.String },
+  ToggledCombinedTags: { value: Schema.Array(Schema.String) },
+  ClickedSaveCombined: {},
+  CancelledCombine: {}
+})
+
+const policyItems: ReadonlyArray<{ readonly value: string; readonly label: string }> = [
+  { value: "manual", label: "Manual" },
+  { value: "recent", label: "Last 7 days" },
+  { value: "all", label: "Everything" }
+]
+
+const conflictIn = (status: SyncStatus | null, id: string): SyncRecord | null =>
+  status === null ? null : (status.conflicts.find((record) => record.id === id) ?? null)
+
+/** Every tag seen in a conflict, so a combined version can keep any of them. */
+const unionTags = (record: SyncRecord): ReadonlyArray<string> =>
+  normalizeTags([record, ...record.conflicts].flatMap((value) => [...tagsOf(value)]))
+
+/** The combined version, written onto the current value. A wipe is preserved; a recording never returns after one. */
+const combinedValue = (record: SyncRecord, text: string, tags: ReadonlyArray<string>): SyncValue => {
+  const base = valueOf(record)
+  if (record.dream !== null) return { ...base, dream: { ...record.dream, text, tags: [...tags] } }
+  if (record.recording !== null) return { ...base, recording: { ...record.recording, notes: text, tags: [...tags] } }
+  return base
+}
+
+const canSave = (text: string, tags: ReadonlyArray<string>): boolean => text.trim() !== "" || tags.length > 0
+
+/** One side of a conflict, in a few lines. */
+const side = (h: Html.H<typeof SyncPanelMessage.Type>, title: string, value: SyncValue) => {
+  const kind = kindOf(value)
+  const text = textOf(value)
+  const tags = tagsOf(value)
+  return h.div.class("sy-side").children(
+    h.h4.class("sy-side-title").children(title),
+    h.p.class("sy-side-text").children(
+      kind === "none" ? "No words in this version." : text.trim() === "" ? "No words in this version." : firstLine(text, 240)
+    ),
+    tags.length > 0 && h.div.class("sy-side-tags").children(tags.map((tag) => h.span.class("mn-tag").children(tag)))
+  )
+}
+
+/**
+ * Sync for one account on this phone, as a Settings block: where it stands,
+ * what is waiting, which recordings this phone keeps, and the changes that
+ * need a decision. It claims only what the runtime reports.
+ */
+export const SyncPanel = Html.component({
+  name: "SyncPanel",
+  props: Schema.Struct({ ownerId: Schema.String }),
+  model: SyncPanelModel,
+  message: SyncPanelMessage,
+  restore: false
+}).make({
+  init: () => ({ status: null, combined: null }),
+  update: {
+    Changed: ($, { state }) => $.evolve({ status: state }),
+    ClickedRetry: ($) => $.run(Retry($.props.ownerId)),
+    PickedPolicy: ($, { policy }) => $.run(Policy($.props.ownerId, policy)),
+    ClickedDownload: ($, { id }) => $.run(Download($.props.ownerId, id)),
+    ClickedRemoveCopy: ($, { id }) => $.run(Evict($.props.ownerId, id)),
+    ClickedKeepCurrent: ($, { id }) => {
+      const record = conflictIn($.model.status, id)
+      return record === null ? $.model : $.evolve({ combined: null }).run(Resolve($.props.ownerId, record, record.version, valueOf(record)))
+    },
+    ClickedUseAlternative: ($, { id, index }) => {
+      const record = conflictIn($.model.status, id)
+      const alternative = record?.conflicts[index]
+      if (record === null || alternative === undefined) return $.model
+      return $.evolve({ combined: null }).run(
+        Resolve($.props.ownerId, record, record.version, withoutResurrecting(alternative, record.wiped || alternative.wiped))
+      )
+    },
+    ClickedCombine: ($, { id }) => {
+      const record = conflictIn($.model.status, id)
+      return record === null
+        ? $.model
+        : $.set({ ...$.model, combined: { id, text: textOf(valueOf(record)), tags: [...unionTags(record)] } })
+    },
+    UpdatedCombinedText: ($, { text }) =>
+      $.model.combined === null ? $.model : { ...$.model, combined: { ...$.model.combined, text } },
+    ToggledCombinedTags: ($, { value }) =>
+      $.model.combined === null ? $.model : { ...$.model, combined: { ...$.model.combined, tags: value } },
+    ClickedSaveCombined: ($) => {
+      const combined = $.model.combined
+      const record = conflictIn($.model.status, combined?.id ?? "")
+      if (combined === null || record === null || !canSave(combined.text, combined.tags)) return $.model
+      return $.set({ ...$.model, combined: null }).run(
+        Resolve($.props.ownerId, record, record.version, combinedValue(record, combined.text.trim(), normalizeTags(combined.tags)))
+      )
+    },
+    CancelledCombine: ($) => ({ ...$.model, combined: null })
+  },
+  subscriptions: ({ props }) => [syncStates(props.ownerId, (state) => SyncPanelMessage.Changed({ state }))],
+  view: (h, model) => {
+    const status = model.status
+    const phase = status === null ? { tone: "wait" as const, text: "Checking sync…" } : describePhase(status)
+    const conflicts = status?.conflicts ?? []
+    const media = status?.media ?? []
+    const combined = model.combined
+    return h.section.class("settings-group", "sy-panel").attr("aria-live", "polite").children(
+      h.h2.class("settings-title").children("Sync"),
+      h.p.class("status-row", phase.tone !== "ok" && "is-offline").children(h.span.class("dot"), phase.text),
+      status !== null && h.p.class("settings-help").children(describeDetail(status)),
+      status !== null && status.phase !== "current" && h.div.class("settings-row").children(
+        Button(h, {
+          variant: "tonal",
+          size: "sm",
+          disabled: status.phase === "checking",
+          onPress: SyncPanelMessage.ClickedRetry()
+        }).children("Retry")
+      ),
+      h.h3.class("sy-heading").children("Offline recordings"),
+      h.p.class("settings-help").children(
+        "Choose what downloads to this device. Recent covers the last seven days. Removing a download keeps the original."
+      ),
+      ChoiceGroup(h, {
+        key: "policy",
+        value: status?.policy ?? "manual",
+        items: policyItems,
+        label: "Automatic download",
+        onPicked: (value) => SyncPanelMessage.PickedPolicy({ policy: value as DownloadPolicyName })
+      }),
+      media.length > 0 && h.ul.class("sy-media").attr("aria-label", "Recordings").children(
+        media.map((item) => {
+          const view = describeMedia(item, status?.transferring ?? "")
+          return h.li.key(item.id).class("sy-media-row").children(
+            h.div.class("sy-media-text").children(
+              h.span.class("sy-media-time").children(formatWhen(item.createdAt)),
+              h.span.class("sy-media-size").children(formatBytes(item.bytes)),
+              h.span.class("sy-media-state").children(view.text)
+            ),
+            (view.canDownload || view.canRemove) && h.div.class("sy-media-actions").children(
+              view.canDownload && Button(h, { variant: "tonal", size: "sm", onPress: SyncPanelMessage.ClickedDownload({ id: item.id }) }).children("Download"),
+              view.canRemove && Button(h, { variant: "quiet", size: "sm", onPress: SyncPanelMessage.ClickedRemoveCopy({ id: item.id }) }).children("Remove this copy")
+            )
+          )
+        })
+      ),
+      conflicts.length > 0 && h.h3.class("sy-heading").children(countConflicts(conflicts.length)),
+      conflicts.length > 0 && h.p.class("settings-help").children(
+        "Two devices changed the same entry. Choose which words to keep, or combine them."
+      ),
+      conflicts.map((record) => {
+        const open = combined !== null && combined.id === record.id
+        const kind = kindOf(valueOf(record))
+        return h.article.key(record.id).class("sy-conflict").children(
+          h.p.class("sy-conflict-kind").children(kind === "dream" ? "Dream" : "Recording notes"),
+          side(h, "Current", valueOf(record)),
+          record.conflicts.map((alternative, index) => side(h, `Alternative ${index + 1}`, alternative)),
+          h.div.class("sy-media-actions").children(
+            Button(h, { variant: "tonal", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedKeepCurrent({ id: record.id }) }).children("Keep current"),
+            record.conflicts.map((_, index) =>
+              Button(h, {
+                variant: "ghost",
+                size: "sm",
+                disabled: open,
+                onPress: SyncPanelMessage.ClickedUseAlternative({ id: record.id, index })
+              }).children(index === 0 ? "Use alternative" : `Use alternative ${index + 1}`)
+            ),
+            Button(h, { variant: "quiet", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedCombine({ id: record.id }) }).children("Combine")
+          ),
+          open && h.div.class("sy-combine").children(
+            TextArea(h, {
+              key: "combined",
+              label: kind === "dream" ? "Combined dream" : "Combined notes",
+              value: combined.text,
+              error: null,
+              rows: 6,
+              onUpdate: (text) => SyncPanelMessage.UpdatedCombinedText({ text })
+            }),
+            TagGroup(h, {
+              key: "combined-tags",
+              value: combined.tags,
+              items: unionTags(record),
+              label: "Tags for the combined version",
+              onToggle: (value) => SyncPanelMessage.ToggledCombinedTags({ value })
+            }),
+            !canSave(combined.text, combined.tags) && Notice(h, {
+              tone: "error",
+              alert: true,
+              children: ["Write something or choose a tag before saving."]
+            }),
+            h.div.class("sy-media-actions").children(
+              Button(h, { variant: "ghost", size: "sm", onPress: SyncPanelMessage.CancelledCombine() }).children("Cancel"),
+              Button(h, {
+                variant: "primary",
+                size: "sm",
+                disabled: !canSave(combined.text, combined.tags),
+                onPress: SyncPanelMessage.ClickedSaveCombined()
+              }).children("Save combined")
+            )
+          )
+        )
+      })
+    )
+  }
+}).pipe(Component.provide(syncCommandLayers))

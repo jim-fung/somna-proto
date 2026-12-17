@@ -10,6 +10,7 @@ import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/
 import { failureText, ListDreams, localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
 import { Recordings } from "../review/Recordings.ts"
+import { SyncBadge } from "../sync/Views.ts"
 
 const LogbookMessage = UiSchema.TaggedEnum({ ClickedRetry: {} })
 
@@ -64,11 +65,12 @@ export const LogbookPage = Html.component({
         Landscape(h, h.props.theme),
         h.div.class("hero-body").children(
           h.h1.class("hero-title").children("Logbook"),
-          h.p.class("hero-sub").children("Everything you keep on this phone.")
+          h.p.class("hero-sub").children("Your dreams across devices.")
         )
       ),
       h.div.class("page-body").children(
-        h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),
+        status.offline && h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
+        SyncBadge(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
         Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
         AsyncResult.match(h.queries.dreams, {
           onInitial: () =>

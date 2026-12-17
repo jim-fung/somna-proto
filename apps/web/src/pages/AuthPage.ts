@@ -198,7 +198,7 @@ export const AuthPage = Html.component({
             )
           ),
           h.p.class("auth-fine").children(
-            "This preview saves dreams only in this browser. Use a sample account and fictional entries. ",
+            "Dreams and kept recordings sync across devices on this server. Use a sample account and fictional entries. ",
             h.a.attr("href", AppRoute.Help.href()).children("Privacy and install help")
           )
         )

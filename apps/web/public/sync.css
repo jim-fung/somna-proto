@@ -1,0 +1,148 @@
+/*
+ * Somna · sync UI. Classes are prefixed sy-.
+ * Colours come from the palette tokens in styles.css; buttons, fields and
+ * tags use the Moonlight classes. Wired by the app shell.
+ */
+
+/* Section headings inside the Settings block, below its title. */
+.sy-heading {
+  margin-top: var(--space-3);
+  font-family: var(--font-read); font-weight: 600;
+  font-size: 1.05rem; color: var(--ink);
+}
+
+/* --- Recordings on this phone ---------------------------------------------- */
+
+.sy-media {
+  list-style: none;
+  margin: 0; padding: 0;
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+}
+.sy-media-row {
+  display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sy-media-text {
+  display: flex; flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+  font-size: var(--text-sm); color: var(--ink-2);
+}
+.sy-media-time { font-weight: 500; color: var(--ink); }
+.sy-media-size { font-variant-numeric: tabular-nums; }
+
+.sy-media-actions {
+  display: flex; flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* --- Conflicts: current, alternatives, and the combined version ----------- */
+
+.sy-conflict {
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sy-conflict-kind {
+  font-size: var(--text-sm); font-weight: 600; color: var(--ink-2);
+}
+.sy-side {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.sy-side-title {
+  font-size: var(--text-xs); font-weight: 600;
+  letter-spacing: .04em; text-transform: uppercase;
+  color: var(--ink-3);
+}
+.sy-side-text {
+  font-family: var(--font-read); font-size: var(--text-base); line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap; overflow-wrap: break-word;
+}
+.sy-side-tags {
+  display: flex; flex-wrap: wrap; gap: .4rem;
+  margin-top: var(--space-2);
+}
+.sy-combine {
+  display: flex; flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+/* --- The Logbook line ------------------------------------------------------ */
+
+.sy-badge { flex-wrap: wrap; }
+.sy-badge-text { flex: 1 1 auto; min-width: 0; }
+.sy-badge-link {
+  display: inline-flex; align-items: center;
+  min-height: 2.25rem;
+  color: var(--link); font-weight: 500;
+  text-underline-offset: .15em;
+}
+
+/* --- A recording's audio --------------------------------------------------- */
+
+.sy-audio { display: flex; flex-direction: column; gap: var(--space-2); }
+
+/* --- Version history ------------------------------------------------------- */
+
+.sy-versions {
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
+}
+.sy-history {
+  list-style: none;
+  margin: 0; padding: 0;
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+}
+.sy-version {
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.sy-version-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm); color: var(--ink-2);
+  cursor: pointer;
+}
+.sy-version-summary:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+.sy-version-v { font-weight: 600; color: var(--ink); }
+.sy-version-time { font-variant-numeric: tabular-nums; }
+.sy-version-title {
+  max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-read); font-size: var(--text-base); color: var(--ink);
+}
+.sy-version-body {
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-3) var(--space-3);
+}
+.sy-chip {
+  align-self: flex-start;
+  padding: .2rem .6rem; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 500;
+  background: var(--surface-3); color: var(--ink-2);
+}
+
+@media (prefers-contrast: more) {
+  .sy-media-row, .sy-conflict, .sy-side, .sy-version { border-width: 2px; }
+}
