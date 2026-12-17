@@ -1,23 +1,16 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { AUTH_BASE_PATH, Auth, AuthUnavailable } from "../../../../packages/auth/src/index.ts"
 import { Accounts, AccountView, ServiceUnavailable, StatusReport } from "../accounts.ts"
-import { cacheControl, isolationHeaders } from "./headers.ts"
+import { VoiceApi, VoiceRejection } from "../voice.ts"
+import { cacheControl, isolationHeaders, jsonResponse } from "./headers.ts"
 import { StaticFiles } from "./static.ts"
 
 /** Upper bound for one request. Sign-up and sign-in hash passwords, so it is generous. */
 const requestDeadline = "20 seconds"
+/** A whole recording can take minutes to transcribe; the server keeps the connection open just as long. */
+const analyzeDeadline = "250 seconds"
 
 const isApi = (pathname: string): boolean => pathname === "/api" || pathname.startsWith("/api/")
-
-const jsonResponse = (body: unknown, status: number): Response =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...isolationHeaders,
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": cacheControl.private
-    }
-  })
 
 /** Applies isolation to every response and keeps everything under /api out of caches. */
 const finalise = (pathname: string, response: Response): Response => {
@@ -50,11 +43,13 @@ export class HttpRouter extends Context.Service<HttpRouter, {
       const auth = yield* Auth
       const accounts = yield* Accounts
       const files = yield* StaticFiles
+      const voice = yield* VoiceApi
 
-      const route = (request: Request, pathname: string): Effect.Effect<Response, AuthUnavailable | ServiceUnavailable> => {
+      const route = (request: Request, pathname: string): Effect.Effect<Response, AuthUnavailable | ServiceUnavailable | VoiceRejection> => {
         if (pathname === AUTH_BASE_PATH || pathname.startsWith(`${AUTH_BASE_PATH}/`)) {
           return auth.handle(request)
         }
+        if (pathname === "/api/voice/analyze" || pathname === "/api/voice/status") return voice.handle(request, pathname)
         if (pathname === "/api/status") {
           return Effect.gen(function* () {
             if (request.method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405)
@@ -87,9 +82,10 @@ export class HttpRouter extends Context.Service<HttpRouter, {
         handle: (request) => {
           const pathname = new URL(request.url).pathname
           return route(request, pathname).pipe(
-            Effect.timeout(requestDeadline),
+            Effect.timeout(pathname === "/api/voice/analyze" ? analyzeDeadline : requestDeadline),
             Effect.map((response) => finalise(pathname, response)),
             Effect.catchTags({
+              VoiceRejection: (error) => Effect.succeed(jsonResponse({ error: error.code }, error.status)),
               TimeoutError: () => failed("deadline_exceeded", 504, "deadline"),
               AuthUnavailable: (error) => failed("unavailable", 503, `auth ${error.operation}`),
               ServiceUnavailable: (error) => failed("unavailable", 503, `service ${error.service}`)

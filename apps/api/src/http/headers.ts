@@ -51,3 +51,14 @@ export const cacheControl = {
   /** Anything under /api, above all sessions and account traffic. */
   private: "no-store"
 } as const
+
+/** A JSON answer under /api: isolated like every response and never cached. */
+export const jsonResponse = (body: unknown, status: number): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...isolationHeaders,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": cacheControl.private
+    }
+  })

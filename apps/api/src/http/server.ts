@@ -23,6 +23,8 @@ export const HttpServerLive = Layer.effectDiscard(
           Bun.serve({
             hostname: host,
             port,
+            // Voice analysis can hold a request for minutes; an idle connection is otherwise closed sooner.
+            idleTimeout: 255,
             fetch: (request) => Effect.runPromise(router.handle(request)),
             error: () =>
               new Response("Internal server error", {

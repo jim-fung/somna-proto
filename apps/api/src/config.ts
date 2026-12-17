@@ -23,6 +23,12 @@ export interface ApiConfigService {
   /** The built client, served for everything outside /api. */
   readonly staticDirectory: string
   readonly authSecret: Redacted.Redacted<string>
+  /** The one origin a browser request may come from. */
+  readonly origin: string
+  /** Local tools for voice analysis: the decoder, the speech recogniser and its model file. */
+  readonly ffmpeg: string
+  readonly whisper: string
+  readonly whisperModel: string
 }
 
 /**
@@ -30,6 +36,8 @@ export interface ApiConfigService {
  *   PORT                 listening port, default 4173
  *   SOMNA_DATA_DIR       where local state lives, default <repo>/.somna
  *   BETTER_AUTH_SECRET   session secret; generated and kept in the data directory when unset
+ *   SOMNA_WHISPER_MODEL  whisper model file, default <repo>/.somna/models/ggml-small.bin;
+ *                        a relative path is taken from the repository root
  */
 export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@somna/api/Config") {
   static readonly layer = Layer.effect(
@@ -47,6 +55,11 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
         ? fromEnvironment.value
         : yield* developmentSecret(dataDirectory)
 
+      const whisperModel = resolve(
+        repository,
+        yield* Config.String("SOMNA_WHISPER_MODEL").pipe(Config.withDefault(join(".somna", "models", "ggml-small.bin")))
+      )
+
       return ApiConfig.of({
         port,
         host: "127.0.0.1",
@@ -54,7 +67,11 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
         dataDirectory,
         journalPath: join(dataDirectory, "journal.db"),
         staticDirectory: join(repository, "dist"),
-        authSecret
+        authSecret,
+        origin: `http://localhost:${port}`,
+        ffmpeg: "/opt/homebrew/bin/ffmpeg",
+        whisper: "/opt/homebrew/bin/whisper-cli",
+        whisperModel
       })
     })
   )

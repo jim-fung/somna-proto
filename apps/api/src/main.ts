@@ -1,10 +1,12 @@
 import { Cause, Effect, Exit, Layer } from "effect"
+import { VoiceAnalysis } from "../../../packages/ai/src/index.ts"
 import { Auth } from "../../../packages/auth/src/index.ts"
 import { Database } from "../../../packages/database/server/index.ts"
 import { Accounts } from "./accounts.ts"
 import { ApiConfig } from "./config.ts"
 import { HttpServerLive } from "./http/server.ts"
 import { StaticFiles } from "./http/static.ts"
+import { VoiceApi } from "./voice.ts"
 
 export const MainLive = Layer.unwrap(
   Effect.gen(function* () {
@@ -17,7 +19,15 @@ export const MainLive = Layer.unwrap(
         )
       )
     )
-    return HttpServerLive.pipe(Layer.provide(accounts), Layer.provide(StaticFiles.layer(config.staticDirectory)))
+    const voice = VoiceApi.layer.pipe(
+      Layer.provide(accounts),
+      Layer.provide(VoiceAnalysis.layer({ ffmpeg: config.ffmpeg, whisper: config.whisper, model: config.whisperModel }))
+    )
+    return HttpServerLive.pipe(
+      Layer.provide(accounts),
+      Layer.provide(voice),
+      Layer.provide(StaticFiles.layer(config.staticDirectory))
+    )
   })
 )
 
