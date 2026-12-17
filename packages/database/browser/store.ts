@@ -315,6 +315,7 @@ export async function readDreamVoice(db: Executor, dreamId: string, now: number)
     transcript: row.transcript,
     tone: row.tone,
     expiresAt: row.expires_at,
+    ...(row.expired === 1 || row.expires_at <= now ? { localOnly: true } : {}),
     ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
     ...(row.scope === null ? {} : { scope: row.scope === "all" ? "all" : "cloud" }),
   }
@@ -328,7 +329,8 @@ async function expireDreamVoice(db: Executor, ownerId: string, now: number): Pro
     now,
   )
   await db.run(
-    "UPDATE dream_voice_life SET expired = 1 WHERE scope = 'cloud' AND expired = 0 AND dream_id IN (SELECT dream_id FROM dream_voice WHERE expires_at <= ?)",
+    "UPDATE dream_voice_life SET expired = 1 WHERE owner_id = ? AND scope = 'cloud' AND expired = 0 AND dream_id IN (SELECT dream_id FROM dream_voice WHERE expires_at <= ?)",
+    ownerId,
     now,
   )
 }
@@ -413,9 +415,9 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
      ORDER BY d.created_at DESC, d.id`,
     ownerId,
   )
-  const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null }> =
+  const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null; expired: number }> =
     await db.all(
-      `SELECT v.dream_id, v.transcript, v.tone, v.expires_at, l.approved_at, l.scope
+      `SELECT v.dream_id, v.transcript, v.tone, v.expires_at, l.approved_at, l.scope, l.expired
        FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id
        WHERE v.owner_id = ? AND (v.expires_at > ? OR l.scope IS NULL OR l.scope = 'cloud')`,
       ownerId,
@@ -428,6 +430,7 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
         transcript: row.transcript,
         tone: row.tone,
         expiresAt: row.expires_at,
+        ...(row.expired === 1 ? { localOnly: true } : {}),
         ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
         ...(row.scope === null ? {} : { scope: row.scope === "all" ? ("all" as const) : ("cloud" as const) }),
       },

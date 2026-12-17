@@ -299,8 +299,11 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       dream.voice.transcript && h.p.class("vr-words").children(dream.voice.transcript),
       dream.voice.tone && h.h2.class("vr-label").children("Vocal tone"),
       dream.voice.tone && h.p.children(dream.voice.tone),
-      h.p.class("vr-note").children("Approved suggestions expire on this device on ",
-        new Date(dream.voice.expiresAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }), " local time.")
+      h.p.class("vr-note").children(dream.voice.localOnly
+        ? "Cloud copy expired. These suggestions are private to this device."
+        : (dream.voice.scope === "cloud" ? "Cloud copy expires " : "Suggestions expire everywhere ") +
+          new Date(dream.voice.expiresAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "long" }) +
+          (dream.voice.scope === "cloud" ? ". This device keeps a private copy." : "."))
     ),
     dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
     model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),

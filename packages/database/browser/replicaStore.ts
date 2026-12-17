@@ -83,7 +83,7 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   const stored = await readStoredDream(db, ownerId, id)
   if (stored) {
     // An approved field that expired in the cloud alone, or by this phone's own clock, stays here as private and is never sent again.
-    const expired = (life !== undefined && life.ai_expired === 1) || (stored.voice !== undefined && stored.voice.expiresAt <= Date.now())
+    const expired = life?.ai_expired === 1 || stored.voice?.localOnly || (stored.voice !== undefined && stored.voice.expiresAt <= Date.now())
     return { dream: expired ? withoutVoice(stored) : stored, recording: null, wiped }
   }
   const recording = await current(db, ownerId, id)

@@ -37,7 +37,7 @@ function operation(data: Uint8Array): SyncOperation {
   } catch { throw new TransferError(422) }
   const { dream, recording, wiped } = op.value
   if (!isId(op.id) || !isId(op.operationId) || (dream && recording) || (!dream && !recording && !wiped) ||
-    (dream && (dream.id !== op.id || (dream.voice && dream.voice.tone.length > 240)))) throw new TransferError(422)
+    (dream && (dream.id !== op.id || dream.voice?.localOnly || (dream.voice && dream.voice.tone.length > 240)))) throw new TransferError(422)
   if (recording && (wiped || recording.id !== op.id || recording.state !== "kept" || recording.interrupted ||
     !Number.isSafeInteger(recording.bytes) || recording.bytes <= 0 || recording.bytes > MAX_VOICE_BYTES ||
     !Number.isSafeInteger(recording.durationMs) || recording.durationMs < 0 || !demuxerFor(recording.mime) ||
