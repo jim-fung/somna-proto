@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
 import { SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict } from "./journalCrypto.ts"
 
@@ -49,10 +50,10 @@ export const journalAccepts = (op: SyncOperation): boolean => {
 }
 
 /** One field against the version both sides started from. */
-const threeWay = <A>(base: A | null, head: A, offer: A): { readonly value: A; readonly conflict: boolean } =>
-  same(head, offer) || (base !== null && same(offer, base))
+const threeWay = <A>(base: A | undefined, head: A, offer: A): { readonly value: A; readonly conflict: boolean } =>
+  same(head, offer) || (base !== undefined && same(offer, base))
     ? { value: head, conflict: false }
-    : base !== null && same(head, base)
+    : base !== undefined && same(head, base)
       ? { value: offer, conflict: false }
       : { value: head, conflict: true }
 
@@ -71,41 +72,42 @@ const mergeDream = (
   head: DreamValue,
   offer: DreamValue
 ): { readonly dream: DreamValue; readonly conflict: boolean } => {
-  const text = threeWay(base?.text ?? null, head.text, offer.text)
-  const createdAt = threeWay(base?.createdAt ?? null, head.createdAt, offer.createdAt)
-  const voice = threeWay(base?.voice ?? null, head.voice ?? null, offer.voice ?? null)
+  const text = threeWay(base?.text, head.text, offer.text)
+  const createdAt = threeWay(base?.createdAt, head.createdAt, offer.createdAt)
+  const voice = threeWay(base ? base.voice ?? null : undefined, head.voice ?? null, offer.voice ?? null)
+  const tags = mergeTags(base?.tags ?? [], head.tags, offer.tags)
+  const overflow = tags.length > DREAM_LIMITS.maxTags
   const kept = {
     ...head,
     text: text.value,
-    tags: mergeTags(base?.tags ?? [], head.tags, offer.tags),
+    tags: overflow ? head.tags : tags,
     createdAt: createdAt.value,
     updatedAt: Math.max(head.updatedAt, offer.updatedAt),
     revision: Math.max(head.revision, offer.revision)
   }
-  const dream: DreamValue = voice.value === null ? kept : { ...kept, voice: voice.value }
-  return { dream, conflict: text.conflict || createdAt.conflict || voice.conflict }
+  const dream: DreamValue = voice.value === null ? withoutVoice(kept) : { ...kept, voice: voice.value }
+  return { dream, conflict: overflow || text.conflict || createdAt.conflict || voice.conflict }
 }
 
-const RECORDING_FIELDS = [
-  "mime", "durationMs", "chunks", "bytes", "revision", "state", "interrupted", "notes", "transcript", "tone",
-  "toneApproved", "analysisUntil"
-] as const
+const toneChoice = ({ tone, toneApproved }: RecordingValue) => ({ tone, toneApproved })
 
 const mergeRecording = (
   base: RecordingValue | null,
   head: RecordingValue,
   offer: RecordingValue
 ): { readonly recording: RecordingValue; readonly conflict: boolean } => {
-  const merged: Record<string, unknown> = { ...head }
-  let conflict = false
-  for (const field of RECORDING_FIELDS) {
-    const outcome = threeWay<unknown>(base ? base[field] ?? null : null, head[field] ?? null, offer[field] ?? null)
-    if (outcome.conflict) conflict = true
-    if (outcome.value === null) delete merged[field]
-    else merged[field] = outcome.value
+  const notes = threeWay(base?.notes, head.notes, offer.notes)
+  const transcript = threeWay(base?.transcript, head.transcript, offer.transcript)
+  // An approval belongs to the exact suggestion the person heard and reviewed.
+  const tone = threeWay(base ? toneChoice(base) : undefined, toneChoice(head), toneChoice(offer))
+  const tags = mergeTags(base?.tags ?? [], head.tags, offer.tags)
+  const overflow = tags.length > DREAM_LIMITS.maxTags
+  const until = Math.min(head.analysisUntil ?? Infinity, offer.analysisUntil ?? Infinity)
+  const recording = {
+    ...head, notes: notes.value, transcript: transcript.value, ...tone.value,
+    tags: overflow ? head.tags : tags, ...(Number.isFinite(until) ? { analysisUntil: until } : {})
   }
-  merged.tags = mergeTags(base?.tags ?? [], head.tags, offer.tags)
-  return { recording: merged as unknown as RecordingValue, conflict }
+  return { recording, conflict: overflow || notes.conflict || transcript.conflict || tone.conflict }
 }
 
 /** The tags an earlier version carried, whichever kind of value it was. */
@@ -139,8 +141,15 @@ export const journalMerge = (head: JournalHead | null, base: SyncValue | null, o
   }
   if (op.base > head.version) throw journalConflict()
   const current = journalCurrent(head.value, now)
+  if (base) base = journalCurrent(base, now)
   let offer = journalCurrent(op.value, now)
   let wiped = current.wiped
+  if (current.recording && offer.recording) {
+    const a = current.recording, b = offer.recording
+    if (a.mime !== b.mime || a.bytes !== b.bytes || a.createdAt !== b.createdAt || a.durationMs !== b.durationMs) {
+      throw journalConflict()
+    }
+  }
 
   // A removal or a confirmation ends the audio. Both win over whatever was
   // still in flight for the recording, whatever version it was based on.
@@ -150,27 +159,27 @@ export const journalMerge = (head: JournalHead | null, base: SyncValue | null, o
   // An entry typed without audio never gains a recording afterwards.
   if (current.dream !== null && !current.wiped && offer.recording !== null) offer = current
 
-  if (op.resolve) {
-    // A resolution speaks for the entry as it is now; an older view cannot settle it.
-    if (op.base !== head.version) throw journalConflict()
+  // An older resolution must merge like any offline edit. It cannot settle newer conflicts.
+  if (op.resolve && op.base === head.version) {
     const value = withWipe(offer, wiped)
     return { value, conflicts: [], wipe: wiped && !current.wiped, unchanged: same(value, current) && head.conflicts.length === 0 }
   }
 
   let value: SyncValue
-  let conflicts: Array<SyncValue> = [...head.conflicts]
+  let conflicts: ReadonlyArray<SyncValue> = head.conflicts.map((item) => journalCurrent(item, now))
   if (offer.dream === null && offer.recording === null) {
     // The audio fence: what was typed survives, the recording does not.
     value = { dream: current.dream, recording: null, wiped: true }
   } else if (same(offer, current)) {
     value = current
-  } else if (op.base === head.version) {
+  } else if (op.base === head.version || (current.wiped && !current.dream && offer.dream)) {
+    // An offline confirmation can race a discard. Keep the intentional entry, never the audio.
     value = offer
   } else if (current.recording !== null && offer.dream !== null) {
     // Confirmation over a recording another device had annotated: the approved words
     // stand, the tags combine, and nothing of the recording survives.
     const tags = mergeTags(tagsOf(base), current.recording.tags, offer.dream.tags)
-    value = { dream: { ...offer.dream, tags }, recording: null, wiped: true }
+    value = { dream: tags.length > DREAM_LIMITS.maxTags ? offer.dream : { ...offer.dream, tags }, recording: null, wiped: true }
   } else if (current.dream !== null && offer.dream !== null) {
     const merged = mergeDream(base?.dream ?? null, current.dream, offer.dream)
     if (merged.conflict) conflicts = propose(conflicts, offer)
@@ -183,6 +192,7 @@ export const journalMerge = (head: JournalHead | null, base: SyncValue | null, o
     throw journalConflict()
   }
   value = withWipe(value, wiped)
+  if (wiped) conflicts = journalPurgedConflicts(conflicts)
   const unchanged = same(value, current) && same(conflicts, head.conflicts)
   return { value, conflicts, wipe: wiped && !current.wiped, unchanged }
 }
