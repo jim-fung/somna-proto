@@ -1,0 +1,121 @@
+import { Layer, Schema } from "effect"
+import { Command, Component, Head, Router } from "effect/ui"
+import { Html, HtmlSubscription } from "effect/ui/html"
+import { Theme } from "../../../../packages/ui/src/index.ts"
+import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
+import { PreferencesProvider } from "../settings/Preferences.ts"
+import { Load, Message, OpenPreview, Permission, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { reviewView } from "./ReviewView.ts"
+
+const edit = (model: ReviewModel, changes: Partial<VoiceItem>): ReviewModel => {
+  if (!model.item || model.saving || model.uncertain || model.loading) return model
+  return { ...model, item: { ...model.item, ...changes }, dirty: true, error: null, info: null }
+}
+
+const applyResult = (model: ReviewModel, purpose: "tone" | "transcribe", value: string): ReviewModel =>
+  purpose === "tone"
+    ? { ...edit(model, { tone: value, toneApproved: false }), suggestion: null }
+    : { ...edit(model, { transcript: value }), suggestion: null, permanent: false, edited: false }
+
+export const ReviewPage = Html.component({
+  name: "ReviewPage",
+  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, theme: Theme }),
+  model: ReviewModel,
+  message: Message,
+  restore: false,
+  reads: { preferences: PreferencesProvider }
+}).make({
+  init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
+  update: {
+    Loaded: ($, { item, permissions, online }) => ({ ...initial, item, permissions, online, loading: false }),
+    Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
+    Failed: ($, { reason, uncertain }) => $.evolve({
+      error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
+    }),
+    Network: ($, { online }) => $.evolve({ online }),
+    UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
+    UpdatedTags: ($, { tags }) => edit($.model, { tags }),
+    UpdatedTranscript: ($, { text }) => ({
+      ...edit($.model, { transcript: text }), edited: !!text.trim(), permanent: false
+    }),
+    UpdatedTone: ($, { text }) => edit($.model, { tone: text, toneApproved: false }),
+    ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
+    TogglePermanent: ($) => $.evolve({ permanent: $.model.edited && !$.model.permanent }),
+    UpdatedDays: ($, { days }) => $.evolve({ days }),
+    UpdatedLanguage: ($, { language }) => $.evolve({ language }),
+    Ask: ($, { purpose }) => {
+      const item = $.model.item
+      if (!item || item.state !== "kept" || $.model.request || $.model.saving || $.model.loading) return $.model
+      if (!$.model.permissions[purpose]) return $.evolve({ dialog: purpose, info: null, error: null })
+      return $.evolve({ loading: true, error: null, info: null }).run(
+        Permission.make({ ownerId: $.props.ownerId, item, purpose, choice: "once" }))
+    },
+    Allow: ($, { purpose, persist }) => {
+      const item = $.model.item
+      if (!item || $.model.dialog !== purpose || $.model.loading || $.model.saving) return $.model
+      return $.evolve({ loading: true, dialog: null }).run(Permission.make({
+        ownerId: $.props.ownerId, item, purpose, choice: persist ? "remember" : "once"
+      }))
+    },
+    Forget: ($, { purpose }) => !$.model.item ? $.model :
+      $.evolve({ request: null, info: null }).run(Permission.make({
+        ownerId: $.props.ownerId, item: $.model.item, purpose, choice: "forget"
+      })),
+    Preferences: ($, { permissions }) => $.evolve({ permissions, info: "Permission removed. You'll be asked again." }),
+    Prepared: ($, { item, purpose, permissions }) => {
+      const serial = $.model.serial + 1
+      return $.evolve({
+        item: { ...item, ...$.model.item, revision: item.revision, analysisUntil: item.analysisUntil ?? 0 },
+        permissions, loading: false, serial, suggestion: null,
+        request: { purpose, serial, language: $.model.language }
+      })
+    },
+    Result: ($, { serial, purpose, value }) => {
+      if ($.model.request?.serial !== serial || !$.model.item) return $.model
+      const model = { ...$.model, request: null }
+      const existing = purpose === "tone" ? $.model.item.tone : $.model.item.transcript
+      return existing.trim() ? { ...model, suggestion: { purpose, value } } : applyResult(model, purpose, value)
+    },
+    NoResult: ($, { serial, reason }) => $.model.request?.serial !== serial ? $.model :
+      $.evolve({ request: null, error: reason }),
+    CancelRequest: ($) => $.evolve({
+      request: null, info: "Request stopped. Any audio already sent may have reached the local server."
+    }),
+    UseSuggestion: ($) => !$.model.suggestion ? $.model :
+      applyResult($.model, $.model.suggestion.purpose, $.model.suggestion.value),
+    DismissSuggestion: ($) => $.evolve({ suggestion: null }),
+    CloseDialog: ($) => $.evolve({ dialog: null, leaving: null }),
+    Preview: ($, { at }) => $.evolve({ dialog: "confirm", previewAt: at }),
+    ShowDiscard: ($) => $.evolve({ dialog: "discard" }),
+    ClickedAction: ($, { action }) => {
+      const item = $.model.item
+      if (!item || $.model.saving || $.model.request || $.model.loading) return $.model
+      if (action === "discard" && $.model.dialog !== "discard") return $.model
+      if ($.model.uncertain && action !== "confirm") return $.model
+      const content = finalContent($.model, item)
+      if (action === "confirm") {
+        if (!content.valid) return $.model
+        if ($.model.dialog !== "confirm" && !$.model.uncertain) return $.run(OpenPreview.make())
+      }
+      return $.evolve({ saving: action, dialog: null, error: null, info: null }).run(StoreReview.make({
+        ownerId: $.props.ownerId, action, item, text: content.text, approval: content.approval ?? null
+      }))
+    },
+    Saved: ($, { action, item, dreamId }) => action === "keep"
+      ? $.evolve({ item, saving: null, dirty: false, info: "Recording saved on this device." })
+      : { ...initial, loading: false, outcome: action, dreamId },
+    TryLeave: ($, { attempt }) => $.evolve({ dialog: "leave", leaving: attempt }),
+    Leave: ($) => $.model.leaving === null ? $.model : $.set({ ...initial, loading: false }).run(
+      Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
+  },
+  subscriptions: ({ props, model }) => [
+    HtmlSubscription.onConnectivity((online) => Message.Network({ online })),
+    model.item !== null && model.request !== null && model.online &&
+      processing(props.ownerId, model.item, model.request),
+    model.saving !== null && Router.blocked("review-commit"),
+    !model.saving && (model.dirty || model.request !== null) &&
+      Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
+  ],
+  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],
+  view: (h, model) => reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins)
+}).pipe(Component.provide(Layer.mergeAll(Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer)))

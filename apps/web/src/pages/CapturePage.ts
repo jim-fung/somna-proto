@@ -240,9 +240,11 @@ export const CapturePage = Html.component({
     const homeView = () =>
       h.div.class("capture-home").children(
         h.div.class("record").children(
-          h.button.class("record-btn").attrs({ type: "button", disabled: "", "aria-label": "Voice recording coming later" }).children(Icon(h, Mic)),
-          h.span.class("record-label").children("Record voice"),
-          h.span.class("record-note").children("Voice comes in a later update")
+          h.a.class("record-link").attr("href", AppRoute.Record.href()).children(
+            h.span.class("record-btn").children(Icon(h, Mic)),
+            h.span.class("record-label").children("Record voice")
+          ),
+          h.span.class("record-note").children("Record offline · Review when you're ready")
         ),
         h.div.class("capture-actions").children(
           Button(h, { variant: "tonal", size: "lg", class: "mn-capture-action", onPress: CapturePageMessage.RequestedComposer({ focus: true }) }).children(Icon(h, Pencil), "Type"),

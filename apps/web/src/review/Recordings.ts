@@ -1,0 +1,133 @@
+import { Effect, Queue, Schema, Stream } from "effect"
+import { Head, Subscription, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { ArrowLeft, ChevronRight, Mic, AudioLines } from "lucide"
+import { voice } from "../../../../packages/database/browser/voice.ts"
+import { VoiceItem } from "../../../../packages/domain/src/voice.ts"
+import { Icon, Notice, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
+import { formatStamp } from "../domain/Dream.ts"
+import { AppRoute } from "../routes.ts"
+
+export function duration(ms: number) {
+  const total = Math.floor(ms / 1000)
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0")
+}
+
+const ListMessage = UiSchema.TaggedEnum({
+  Read: { items: Schema.Array(VoiceItem) }, Failed: {}, Retry: {}
+})
+
+/** Read fresh on mount, including after an interruption or a return from review. */
+export const Recordings = Html.component({
+  name: "Recordings",
+  props: Schema.Struct({ ownerId: Schema.String, compact: Schema.Boolean, theme: Theme }),
+  model: Schema.Struct({
+    rows: Schema.NullOr(Schema.Array(VoiceItem)), failed: Schema.Boolean, attempt: Schema.Number
+  }),
+  message: ListMessage,
+  restore: false
+}).make({
+  init: () => ({ rows: null, failed: false, attempt: 0 }),
+  update: {
+    Read: ($, { items }) => $.evolve({ rows: items, failed: false }),
+    Failed: ($) => $.evolve({ failed: true }),
+    Retry: ($) => $.evolve({ attempt: (n) => n + 1, failed: false })
+  },
+  subscriptions: ({ props, model }) => [
+    Subscription.make("recordings", [props.ownerId, model.attempt] as const, ([ownerId]) =>
+      Stream.fromEffect(Effect.tryPromise(() => voice.list(ownerId)).pipe(Effect.match({
+        onFailure: () => ListMessage.Failed(),
+        onSuccess: (items) => ListMessage.Read({ items })
+      }))))
+  ],
+  head: ({ props }) => props.compact ? [] : [Head.title(props.theme === "midnight" ? "Somna" : "Awaiting review")],
+  view: (h, model) => {
+    const rows = model.rows
+    const drafts = rows?.filter((row) => row.state === "draft") ?? []
+    const kept = rows?.filter((row) => row.state === "kept") ?? []
+    const list = (title: string, items: ReadonlyArray<VoiceItem>) => items.length > 0 &&
+      h.section.class("vr-section").children(
+        h.h2.class("vr-label").children(title, " · ", String(items.length)),
+        items.map((item) =>
+          h.a.class("vr-row").key(item.id).attr("href", AppRoute.Review.href({ params: { id: item.id } })).children(
+            Icon(h, AudioLines),
+            h.div.children(
+              h.strong.children(formatStamp(item.createdAt)),
+              h.span.children(item.bytes === 0 ? "No audio stored" :
+                duration(item.durationMs) + (item.interrupted ? " · Interrupted" : " · On this device")),
+              item.tags.length > 0 && h.span.children(item.tags.join(" · "))
+            ),
+            Icon(h, ChevronRight)
+          )
+        )
+      )
+    const content = model.failed
+      ? Notice(h, { tone: "error", children: [
+          "Recordings couldn't be read.",
+          h.button.class("quiet-link").on("click", ListMessage.Retry()).children("Try again")
+        ] })
+      : rows === null
+      ? (h.props.compact ? null : h.p.class("status-row").children(Spinner(h), "Reading recordings…"))
+      : h.props.compact
+      ? rows.length > 0 && h.a.class("vr-row vr-summary").attr("href", AppRoute.ReviewQueue.href()).children(
+          Icon(h, Mic), h.div.children(
+            h.strong.children("Awaiting review · " + kept.length),
+            drafts.length > 0 && h.span.children(drafts.length + (drafts.length === 1 ? " local draft" : " local drafts"))
+          ), Icon(h, ChevronRight))
+      : rows.length === 0
+      ? h.div.class("empty").children(
+          h.h2.class("empty-title").children("All caught up"),
+          h.p.class("empty-text").children("Your drafts and saved recordings will appear here."),
+          h.a.class("mn-btn mn-btn-tonal").attr("href", AppRoute.Capture.href()).children("Capture a dream"))
+      : h.div.class("vr-stack").children(list("Drafts", drafts), list("Saved recordings", kept))
+    return h.props.compact ? h.div.class("vr-compact").children(content) :
+      h.div.class("page").children(
+        h.header.class("page-head").children(
+          h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook"),
+          h.h1.class("page-title").children("Awaiting review"),
+          h.p.class("vr-note").children("Review at your own pace. Audio stays in this browser until you confirm or discard it.")
+        ),
+        h.div.class("page-body").children(content)
+      )
+  }
+})
+
+const Playback = UiSchema.TaggedEnum({ Ready: { url: Schema.String }, Failed: {} })
+
+/** The URL lives for exactly one mounted player. No audio bytes go into UI state or history. */
+export const Player = Html.component({
+  name: "ReviewPlayer",
+  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String }),
+  model: Schema.Struct({ url: Schema.NullOr(Schema.String), failed: Schema.Boolean }),
+  message: Playback,
+  restore: false
+}).make({
+  init: () => ({ url: null, failed: false }),
+  update: {
+    Ready: ($, { url }) => $.evolve({ url }),
+    Failed: ($) => $.evolve({ failed: true, url: null })
+  },
+  subscriptions: ({ props, model }) => [
+    !model.failed && Subscription.make("playback", [props.ownerId, props.id] as const, ([ownerId, id]) =>
+      Stream.callback<typeof Playback.Type>(Effect.fnUntraced(function*(queue) {
+        const blob = yield* Effect.tryPromise(() => voice.audio(ownerId, id)).pipe(Effect.orElseSucceed(() => null))
+        if (blob === null || !blob.size) {
+          Queue.offerUnsafe(queue, Playback.Failed())
+          return
+        }
+        const url = yield* Effect.acquireRelease(
+          Effect.sync(() => URL.createObjectURL(blob)),
+          (value) => Effect.sync(() => URL.revokeObjectURL(value))
+        )
+        Queue.offerUnsafe(queue, Playback.Ready({ url }))
+        yield* Effect.never
+      })))
+  ],
+  view: (h, model) => model.failed
+    ? h.p.class("vr-note").attr("role", "alert").children("This recording could not be played here. You can still keep notes and tags.")
+    : model.url === null
+    ? h.p.class("status-row").children(Spinner(h), "Opening audio…")
+    : h.audio.class("vr-audio").attrs({
+        src: model.url, controls: "", preload: "metadata", controlslist: "nodownload", "aria-label": "Play this recording"
+      }).on("error", Playback.Failed())
+})

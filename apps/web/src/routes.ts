@@ -8,6 +8,9 @@ import { Schema } from "effect"
 export const AppRoute = Route.union({
   Home: Route.make("/"),
   Capture: Route.make("/capture"),
+  Record: Route.make("/record"),
+  ReviewQueue: Route.make("/review"),
+  Review: Route.make("/review/:id", { params: { id: Schema.String } }),
   Logbook: Route.make("/logbook"),
   Dream: Route.make("/dreams/:id", { params: { id: Schema.String } }),
   Patterns: Route.make("/patterns"),

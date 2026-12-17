@@ -1,0 +1,417 @@
+import { CircleStop, Mic, Square } from "lucide"
+import { Effect, Layer, Schema } from "effect"
+import { Command, Component, Head, Router, UiSchema } from "effect/ui"
+import { Html, HtmlSubscription } from "effect/ui/html"
+import { Button, Icon, Notice, Sheet, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
+import {
+  CaptureFailureReason,
+  DraftSummarySchema,
+  InterruptionReason,
+  MAX_DURATION_MS,
+  VoiceCaptureService,
+  captureClock,
+  captureEvents,
+  formatDuration,
+  type CaptureEvent,
+  type CaptureFailure,
+  type Interruption
+} from "../../../../packages/audio/browser/index.ts"
+import { normalizeTags } from "../domain/Dream.ts"
+import { TagPicker, TagPickerEvents } from "../journal/TagPicker.ts"
+import { AppRoute } from "../routes.ts"
+import { PreferencesProvider } from "../settings/Preferences.ts"
+
+const Navigation = Router.navigable(AppRoute)
+
+const Phase = UiSchema.TaggedEnum({
+  Idle: {},
+  /** The permission prompt is open. Nothing is recorded. */
+  Requesting: {},
+  Recording: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number },
+  /** Stop was asked for; the last chunks are being written. */
+  Stopping: { id: Schema.String }
+})
+
+const StopReason = Schema.Union([InterruptionReason, Schema.Literal("user")])
+type StopReason = typeof StopReason.Type
+
+export const RecordPageMessage = UiSchema.TaggedEnum({
+  RequestedStart: {},
+  CancelledRequest: {},
+  Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number },
+  StartFailed: { reason: CaptureFailureReason },
+  RequestedStop: {},
+  Stopped: { draft: Schema.NullOr(DraftSummarySchema), reason: StopReason },
+  Checkpointed: {
+    sequence: Schema.Number,
+    durationMs: Schema.Number,
+    confirmedChunks: Schema.Number,
+    failedChunks: Schema.Number,
+    bytes: Schema.Number,
+    revision: Schema.Number
+  },
+  Interrupted: { reason: InterruptionReason, draft: DraftSummarySchema },
+  Ended: { reason: CaptureFailureReason },
+  Ticked: { elapsedMs: Schema.Number },
+  ToggledTags: { value: Schema.Array(Schema.String) },
+  WentHidden: {},
+  AttemptedLeave: { attempt: Router.Attempt },
+  ConfirmedLeave: {},
+  CancelledLeave: {},
+  ClickedDismissNotice: {}
+})
+
+class StartCapture extends Command.Service<StartCapture>()("somna/record/Start", {
+  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String) },
+  success: RecordPageMessage
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const capture = yield* VoiceCaptureService
+    return ({ ownerId, tags }) =>
+      capture.start(ownerId, tags).pipe(
+        Effect.match({
+          onSuccess: (started) =>
+            RecordPageMessage.Started({ id: started.id, mime: started.mime, startedAt: started.startedAt }),
+          onFailure: (error) => RecordPageMessage.StartFailed({ reason: error.reason })
+        })
+      )
+  }))
+}
+
+/** Stops and waits for every chunk. The reason says whether the draft is left interrupted. */
+class StopCapture extends Command.Service<StopCapture>()("somna/record/Stop", {
+  args: { reason: StopReason },
+  success: RecordPageMessage
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const capture = yield* VoiceCaptureService
+    return ({ reason }) => Effect.map(capture.stop(reason), (draft) => RecordPageMessage.Stopped({ draft, reason }))
+  }))
+}
+
+/** Live pins. Silent: a change is confirmed by the next checkpoint, never claimed here. */
+class SetTags extends Command.Service<SetTags>()("somna/record/SetTags", {
+  args: { tags: Schema.Array(Schema.String) }
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const capture = yield* VoiceCaptureService
+    return ({ tags }) => capture.setTags(tags)
+  }))
+}
+
+class CancelRequest extends Command.Service<CancelRequest>()("somna/record/Cancel", {}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const capture = yield* VoiceCaptureService
+    return () => capture.cancelRequest
+  }))
+}
+
+const eventToMessage = (event: CaptureEvent): typeof RecordPageMessage.Type => {
+  switch (event._tag) {
+    case "Checkpointed":
+      return RecordPageMessage.Checkpointed({
+        sequence: event.sequence,
+        durationMs: event.durationMs,
+        confirmedChunks: event.confirmedChunks,
+        failedChunks: event.failedChunks,
+        bytes: event.bytes,
+        revision: event.revision
+      })
+    case "Interrupted":
+      return RecordPageMessage.Interrupted({ reason: event.reason, draft: event.draft })
+    default:
+      return RecordPageMessage.Ended({ reason: event.reason })
+  }
+}
+
+const home = {
+  phase: Phase.Idle(),
+  tags: [] as Array<string>,
+  elapsedMs: 0,
+  confirmedChunks: 0,
+  failedChunks: 0,
+  bytes: 0,
+  lastError: null,
+  draft: null,
+  leaving: null,
+  leaveOpen: false
+}
+
+const RecordPageModel = Schema.Struct({
+  phase: Phase,
+  tags: Schema.Array(Schema.String),
+  elapsedMs: Schema.Number,
+  confirmedChunks: Schema.Number,
+  failedChunks: Schema.Number,
+  bytes: Schema.Number,
+  lastError: Schema.NullOr(CaptureFailureReason),
+  draft: Schema.NullOr(Schema.Struct({
+    id: Schema.String,
+    reason: InterruptionReason,
+    durationMs: Schema.Number,
+    complete: Schema.Boolean
+  })),
+  leaving: Schema.NullOr(Router.Attempt),
+  leaveOpen: Schema.Boolean
+})
+type RecordPageModel = typeof RecordPageModel.Type
+
+const describeFailure = (reason: CaptureFailure): string => {
+  switch (reason) {
+    case "denied":
+      return "Microphone access was declined. Allow it in your browser, or type your dream instead."
+    case "unavailable":
+      return "No microphone was found on this phone."
+    case "unsupported":
+      return "This browser can't record audio. Type your dream instead."
+    case "busy":
+      return "The microphone is in use by another app. Close it and try again."
+    case "storage":
+      return "On-device storage didn't answer, so nothing was recorded."
+    default:
+      return "Recording couldn't start. Try again."
+  }
+}
+
+const describeInterruption = (reason: Interruption): string => {
+  switch (reason) {
+    case "hidden":
+      return "you left Somna"
+    case "track-lost":
+      return "the microphone disconnected"
+    case "limit":
+      return "it reached ten minutes"
+    case "left":
+      return "you left this screen"
+    case "unmounted":
+      return "the screen closed"
+    case "recorder-error":
+      return "the recorder stopped"
+    default:
+      return "storage stopped answering"
+  }
+}
+
+/**
+ * Foreground voice capture. Nothing records until Start is pressed, and no
+ * stop ever keeps a recording: a deliberate Stop opens the draft in Review
+ * for an explicit keep or discard, and an interrupted one waits there.
+ */
+export const RecordPage = Html.component({
+  name: "RecordPage",
+  props: Schema.Struct({ ownerId: Schema.String, theme: Theme }),
+  model: RecordPageModel,
+  message: RecordPageMessage,
+  reads: { preferences: PreferencesProvider },
+  restore: false
+}).make({
+  init: () => home,
+  update: {
+    RequestedStart: ($) =>
+      $.model.phase._tag !== "Idle"
+        ? $.model
+        : $.set({ ...home, phase: Phase.Requesting(), tags: $.model.tags }).run(
+            StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags) })
+          ),
+    CancelledRequest: ($) =>
+      $.model.phase._tag === "Requesting"
+        ? $.set({ ...$.model, phase: Phase.Idle() }).run(CancelRequest.make())
+        : $.model,
+    Started: ($, { id, mime, startedAt }) =>
+      $.set({
+        ...$.model,
+        phase: Phase.Recording({ id, mime, startedAt }),
+        elapsedMs: 0,
+        confirmedChunks: 0,
+        failedChunks: 0,
+        bytes: 0,
+        lastError: null,
+        draft: null
+      }),
+    StartFailed: ($, { reason }) => $.set({ ...home, tags: $.model.tags, lastError: reason }),
+    RequestedStop: ($) => {
+      const phase = $.model.phase
+      return phase._tag !== "Recording"
+        ? $.model
+        : $.evolve({ phase: Phase.Stopping({ id: phase.id }) }).run(StopCapture.make({ reason: "user" }))
+    },
+    Stopped: ($, { draft, reason }) => {
+      // Leaving was approved: the draft stays on this device and the navigation goes on.
+      if ($.model.leaving !== null) {
+        return $.set(home).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
+      }
+      if (draft === null) return $.set({ ...home, tags: $.model.tags })
+      // An interrupted capture is never kept. Its draft waits for Review.
+      if (reason !== "user") {
+        return $.set({
+          ...home,
+          tags: $.model.tags,
+          draft: { id: draft.id, reason, durationMs: draft.durationMs, complete: draft.complete }
+        })
+      }
+      return $.set(home).run(Navigation.Review.push({ params: { id: draft.id } }).pipe(Command.asNoop))
+    },
+    Checkpointed: ($, { durationMs, confirmedChunks, failedChunks, bytes }) =>
+      $.model.phase._tag !== "Recording" && $.model.phase._tag !== "Stopping"
+        ? $.model
+        : $.evolve({ elapsedMs: durationMs, confirmedChunks, failedChunks, bytes }),
+    Interrupted: ($, { reason, draft }) =>
+      $.model.phase._tag === "Idle"
+        ? $.model
+        : $.set({
+            ...home,
+            tags: $.model.tags,
+            draft: { id: draft.id, reason, durationMs: draft.durationMs, complete: draft.complete }
+          }),
+    Ended: ($, { reason }) => $.set({ ...home, tags: $.model.tags, lastError: reason }),
+    Ticked: ($, { elapsedMs }) => ($.model.phase._tag === "Recording" ? $.evolve({ elapsedMs }) : $.model),
+    ToggledTags: ($, { value }) => $.evolve({ tags: value }).run(SetTags.make({ tags: value })),
+    // Hidden: stop at once and leave the draft interrupted. Return never restarts the microphone.
+    WentHidden: ($) => {
+      const phase = $.model.phase
+      if (phase._tag === "Requesting") return $.set({ ...$.model, phase: Phase.Idle() }).run(CancelRequest.make())
+      return phase._tag !== "Recording"
+        ? $.model
+        : $.evolve({ phase: Phase.Stopping({ id: phase.id }) }).run(StopCapture.make({ reason: "hidden" }))
+    },
+    AttemptedLeave: ($, { attempt }) =>
+      $.model.phase._tag === "Idle" ? $.model : $.evolve({ leaveOpen: true, leaving: attempt }),
+    ConfirmedLeave: ($) => {
+      if ($.model.leaving === null || $.model.phase._tag !== "Recording") return $.model
+      return $.evolve({ leaveOpen: false }).run(StopCapture.make({ reason: "left" }))
+    },
+    CancelledLeave: ($) => $.evolve({ leaveOpen: false, leaving: null }),
+    ClickedDismissNotice: ($) => ({ ...$.model, draft: null, lastError: null })
+  },
+  subscriptions: ({ model }) => [
+    captureEvents(eventToMessage),
+    model.phase._tag === "Recording" && captureClock((elapsedMs) => RecordPageMessage.Ticked({ elapsedMs })),
+    HtmlSubscription.onVisibility((visible) => (visible ? undefined : RecordPageMessage.WentHidden())),
+    // While audio is being captured, leaving always asks first.
+    model.phase._tag === "Recording" && Router.blocked("record", (attempt) => RecordPageMessage.AttemptedLeave({ attempt }))
+  ],
+  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Record")],
+  view: (h, model) => {
+    const phase = model.phase
+    const tags = TagPicker(h, {
+      key: "tags",
+      props: { selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
+      onEmit: { Toggled: ({ value }) => RecordPageMessage.ToggledTags({ value }) }
+    })
+    const back = h.a.class("quiet-link").attr("href", AppRoute.Capture.href()).children("Type or tag instead")
+    const notice = model.draft !== null
+      ? Notice(h, {
+          tone: "offline",
+          children: [
+            `Recording stopped early because ${describeInterruption(model.draft.reason)}. Open the draft to check how much was saved.`,
+            h.div.class("vc-notice-actions").children(
+              h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Review.href({ params: { id: model.draft.id } })).children("Review now"),
+              Button(h, { variant: "quiet", size: "sm", onPress: RecordPageMessage.ClickedDismissNotice() }).children("Later")
+            )
+          ]
+        })
+      : model.lastError !== null
+      ? Notice(h, {
+          tone: "error",
+          alert: true,
+          children: [
+            describeFailure(model.lastError),
+            h.div.class("vc-notice-actions").children(back)
+          ]
+        })
+      : null
+
+    return h.div.class("page vc-page").children(
+      h.section.class("vc-stage").children(
+        h.h1.class("vc-title").children(
+          phase._tag === "Idle"
+            ? model.draft === null ? "Record your dream" : "Recording stopped early"
+            : phase._tag === "Requesting"
+            ? "Waiting for the microphone"
+            : phase._tag === "Recording"
+            ? "Listening"
+            : "Saving the last seconds"
+        ),
+        h.p.class("vc-sub").children(
+          phase._tag === "Recording" || phase._tag === "Stopping"
+            ? "Audio stays on this phone until you choose to send it."
+            : phase._tag === "Requesting"
+            ? "Allow the microphone to record. Nothing is captured yet."
+            : "Speak, then stop. A few words are enough."
+        ),
+        h.div.class("vc-timer").attrs({ role: "timer", "aria-label": `Recording time ${formatDuration(model.elapsedMs)}` }).children(
+          formatDuration(model.elapsedMs)
+        ),
+        h.progress.class("vc-progress").attrs({
+          max: String(MAX_DURATION_MS),
+          value: String(Math.min(model.elapsedMs, MAX_DURATION_MS)),
+          "aria-hidden": "true"
+        }),
+        h.div.class("vc-orb-row").children(
+          phase._tag === "Idle"
+            ? h.button.attrs({ type: "button", class: "vc-orb", "aria-label": "Start recording" }).on(
+                "click",
+                RecordPageMessage.RequestedStart()
+              ).children(Icon(h, Mic))
+            : phase._tag === "Requesting"
+            ? h.div.class("vc-orb is-waiting").attr("role", "status").children(Spinner(h))
+            : h.button
+                .attrs({
+                  type: "button",
+                  class: "vc-orb",
+                  ...(phase._tag === "Recording" ? { "data-live": "" } : { "data-stopping": "" }),
+                  "aria-label": "Stop recording"
+                })
+                .disabled(phase._tag === "Stopping")
+                .on("click", () => (phase._tag === "Recording" ? RecordPageMessage.RequestedStop() : undefined))
+                .children(Icon(h, phase._tag === "Recording" ? Square : CircleStop))
+        ),
+        h.p.class("vc-orb-label").children(
+          phase._tag === "Idle"
+            ? "Start recording"
+            : phase._tag === "Requesting"
+            ? "Waiting…"
+            : phase._tag === "Recording"
+            ? "Stop"
+            : "Saving…"
+        ),
+        h.p.class("vc-status").attr("role", "status").children(
+          phase._tag === "Recording"
+            ? model.failedChunks === 0
+              ? model.confirmedChunks ? "Draft saved on this device" : "Starting local recording…"
+              : `Some audio couldn't be saved (${model.failedChunks} chunks). Stop to keep the rest.`
+            : phase._tag === "Stopping"
+            ? "Writing the last seconds to this phone…"
+            : phase._tag === "Requesting"
+            ? "The microphone is off until you allow it."
+            : "The microphone is off."
+        ),
+        phase._tag === "Requesting" &&
+          Button(h, { variant: "ghost", onPress: RecordPageMessage.CancelledRequest() }).children("Cancel")
+      ),
+      h.section.class("vc-tags").children(h.h2.class("vc-tags-title").children("Tags"), tags),
+      notice,
+      phase._tag === "Idle" && model.draft === null && h.section.class("vc-quiet").children(back),
+      Sheet(h, {
+        open: model.leaveOpen,
+        title: "Leave while recording?",
+        description: "Your recording stops here and is kept as a draft on this device. Review it to keep or discard it.",
+        onRequestClose: () => RecordPageMessage.CancelledLeave(),
+        children: [
+          h.div.class("composer-actions").children(
+            Button(h, { variant: "tonal", class: "mn-wide", onPress: RecordPageMessage.CancelledLeave() }).children("Keep recording"),
+            Button(h, { variant: "danger", class: "mn-wide", onPress: RecordPageMessage.ConfirmedLeave() }).children("Stop and leave")
+          )
+        ]
+      })
+    )
+  }
+}).pipe(
+  // One capture per screen: its scope ends with the screen, releasing the microphone.
+  Component.provide(
+    Layer.mergeAll(StartCapture.layer, StopCapture.layer, SetTags.layer, CancelRequest.layer).pipe(
+      Layer.provideMerge(VoiceCaptureService.layer)
+    ),
+    { local: true }
+  )
+)

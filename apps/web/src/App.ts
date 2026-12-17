@@ -10,6 +10,9 @@ import { Account } from "./account/Auth.ts"
 import { journalLayers } from "./journal/Queries.ts"
 import { AuthPage } from "./pages/AuthPage.ts"
 import { CapturePage } from "./pages/CapturePage.ts"
+import { RecordPage } from "./capture/RecordPage.ts"
+import { Recordings } from "./review/Recordings.ts"
+import { ReviewPage } from "./review/ReviewPage.ts"
 import { DreamPage } from "./pages/DreamPage.ts"
 import { HelpPage } from "./pages/HelpPage.ts"
 import { LogbookPage } from "./pages/LogbookPage.ts"
@@ -69,6 +72,9 @@ const AccountGate = Html.component({
             ? CapturePage(h, { key: "home", props: { ownerId, theme } })
             : LogbookPage(h, { key: "home", props: journalProps }),
         Capture: () => CapturePage(h, { key: path, props: { ownerId, theme } }),
+        Record: () => RecordPage(h, { key: path, props: { ownerId, theme } }),
+        ReviewQueue: () => Recordings(h, { key: path, props: { ownerId, theme, compact: false } }),
+        Review: (route) => ReviewPage(h, { key: path, props: { ownerId, theme, id: route.params.id } }),
         Logbook: () => LogbookPage(h, { key: path, props: journalProps }),
         Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
@@ -100,8 +106,8 @@ const TabBar = (h: Html.H<typeof AppMessage.Type>, route: AppRoute, sleep: boole
       )
   const at = (tag: AppRoute["_tag"]) => route._tag === tag
   return h.nav.class("tabbar").attr("aria-label", "Somna").children(
-    link(AppRoute.Logbook.href(), "Logbook", at("Logbook") || at("Dream") || at("SignIn") || (at("Home") && !sleep), BookOpen),
-    link(AppRoute.Capture.href(), "Capture", at("Capture") || (at("Home") && sleep), Pencil, true),
+    link(AppRoute.Logbook.href(), "Logbook", at("Logbook") || at("Dream") || at("SignIn") || at("Review") || at("ReviewQueue") || (at("Home") && !sleep), BookOpen),
+    link(AppRoute.Capture.href(), "Capture", at("Capture") || at("Record") || (at("Home") && sleep), Pencil, true),
     link(AppRoute.Patterns.href(), "Patterns", at("Patterns"), ChartNoAxesColumn),
     link(AppRoute.Settings.href(), "Settings", at("Settings"), Settings)
   )
@@ -163,7 +169,7 @@ export const App = Html.component({
     const prefs = h.reads.preferences
     const access = h.reads.access
     const sleep = model.openedAt !== null && inSleepHours(prefs.prefs.sleep, model.openedAt)
-    const capture = model.route._tag === "Capture" || (model.route._tag === "Home" && sleep)
+    const capture = model.route._tag === "Capture" || model.route._tag === "Record" || (model.route._tag === "Home" && sleep)
     const theme = resolveTheme({
       override: prefs.prefs.theme,
       systemDark: model.dark,
@@ -185,6 +191,9 @@ export const App = Html.component({
       NotFound: () => NotFoundPage(h),
       Home: () => null,
       Capture: () => null,
+      Record: () => null,
+      ReviewQueue: () => null,
+      Review: () => null,
       Logbook: () => null,
       Dream: () => null,
       Patterns: () => null,

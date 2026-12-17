@@ -9,6 +9,7 @@ import { SessionState } from "../account/Access.ts"
 import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
 import { failureText, ListDreams, localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
+import { Recordings } from "../review/Recordings.ts"
 
 const LogbookMessage = UiSchema.TaggedEnum({ ClickedRetry: {} })
 
@@ -54,7 +55,7 @@ export const LogbookPage = Html.component({
           h.h3.class("entry-title").children(headingOf(dream)),
           excerpt !== null && h.p.class("entry-text").children(excerpt)
         ),
-        dream.text.trim() !== "" && dream.tags.length > 0 &&
+        (dream.text.trim() !== "" || !!dream.voice) && dream.tags.length > 0 &&
           h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag)))
       )
     }
@@ -68,6 +69,7 @@ export const LogbookPage = Html.component({
       ),
       h.div.class("page-body").children(
         h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),
+        Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
         AsyncResult.match(h.queries.dreams, {
           onInitial: () =>
             h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the journal").children(
@@ -86,8 +88,8 @@ export const LogbookPage = Html.component({
             value.length === 0
               ? h.div.class("empty").children(
                   Reflection(h, { class: "empty-mark" }),
-                  h.h2.class("empty-title").children("Nothing kept yet"),
-                  h.p.class("empty-text").children("A word or a tag is enough for a first dream."),
+                  h.h2.class("empty-title").children("No written entries yet"),
+                  h.p.class("empty-text").children("Keep a few words, a tag or a reviewed recording to start your journal."),
                   h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream")
                 )
               : groupByDay(value).map((group) =>

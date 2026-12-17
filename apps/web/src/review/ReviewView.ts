@@ -1,0 +1,240 @@
+import type { Html } from "effect/ui/html"
+import { ArrowLeft, AudioLines, Check, ChevronRight, Clock3, Mic, NotebookPen, Trash2 } from "lucide"
+import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
+import { Button, ChoiceGroup, Icon, Notice, Sheet, Spinner, TextArea, TextField } from "../../../../packages/ui/src/index.ts"
+import { formatStamp, DREAM_LIMITS } from "../domain/Dream.ts"
+import { TagPicker } from "../journal/TagPicker.ts"
+import { AppRoute } from "../routes.ts"
+import { DAY, type Purpose } from "./Analysis.ts"
+import { Player, duration } from "./Recordings.ts"
+import { Message as M, finalContent, type ReviewModel } from "./Review.ts"
+
+type H = Html.H<M>
+const fullDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" })
+const expires = (value: number) => fullDate.format(value)
+
+const back = (h: H) => h.a.class("back-link").attr("href", AppRoute.ReviewQueue.href())
+  .children(Icon(h, ArrowLeft), "Awaiting review")
+
+const consent = (h: H, purpose: Purpose, online: boolean) => {
+  const words = purpose === "transcribe"
+  return Sheet(h, {
+    open: true,
+    title: words ? "Allow transcription?" : "Allow vocal tone detection?",
+    description: words
+      ? "Somna will send this saved recording to the local development server. Whisper will turn speech into text. Tone detection stays off."
+      : "Somna will send this saved recording to the local development server to measure pauses and volume. This request produces no transcript.",
+    onRequestClose: () => M.CloseDialog(),
+    children: [
+      h.p.class("vr-note").children("The server processes audio in memory. It sends nothing to an outside provider. You decide what to keep."),
+      !online && h.p.class("vr-note").children("Offline now. Stay on this screen to send when you reconnect, or review later."),
+      h.p.class("vr-note").children("Remembering skips this question for this tool on this account. Each recording still needs your tap."),
+      Button(h, { variant: "primary", onPress: M.Allow({ purpose, persist: false }) }).children("Allow once"),
+      Button(h, { variant: "tonal", onPress: M.Allow({ purpose, persist: true }) }).children("Allow and remember"),
+      Button(h, { variant: "quiet", onPress: M.CloseDialog() }).children("No thanks")
+    ]
+  })
+}
+
+const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
+  const close = () => M.CloseDialog()
+  switch (model.dialog) {
+    case null: return null
+    case "tone":
+    case "transcribe": return consent(h, model.dialog, model.online)
+    case "leave": return Sheet(h, {
+      open: true, title: "Leave this review?",
+      description: "The recording stays here. Unsaved changes and pending requests will be lost.",
+      onRequestClose: close, children: [
+        Button(h, { variant: "primary", onPress: M.CloseDialog() }).children("Keep reviewing"),
+        Button(h, { variant: "ghost", onPress: M.Leave() }).children("Leave without changes")
+      ]
+    })
+    case "discard": return Sheet(h, {
+      open: true, title: "Discard this recording?",
+      description: "This permanently removes the audio, notes, tags and suggestions from this recording on this device. No journal entry will be created.",
+      onRequestClose: close, children: [
+        h.p.class("vr-note").children(formatStamp(item.createdAt), " · ", duration(item.durationMs)),
+        Button(h, { variant: "tonal", onPress: M.CloseDialog() }).children("Keep recording"),
+        Button(h, { variant: "danger", onPress: M.ClickedAction({ action: "discard" }) }).children("Discard permanently")
+      ]
+    })
+    case "confirm": {
+      const { text, tags, approval, valid } = finalContent(model, item)
+      return Sheet(h, {
+        open: true, title: "Review & Wipe",
+        description: "Check exactly what will be saved. Once the entry is saved, the audio on this device will be removed. You can't undo this.",
+        onRequestClose: close, children: [
+          h.div.class("vr-preview").children(
+            h.span.class("vr-label").children(formatStamp(item.createdAt)),
+            text && h.p.class("vr-words").children(text),
+            tags.length > 0 && h.div.class("entry-tags").children(tags.map((tag) => h.span.class("mn-tag").children(tag))),
+            approval && h.div.class("vr-derived").children(
+              approval.transcript && h.p.class("vr-words").children(approval.transcript),
+              approval.tone && h.p.children("Vocal tone · ", approval.tone),
+              h.p.class("vr-note").children("These suggestions expire on this device around ",
+                expires(model.previewAt + approval.days * DAY), " local time."),
+              !text && !tags.length && h.p.class("vr-note").children("No words or tags will remain when the suggestions expire.")
+            ),
+            item.tone && !item.toneApproved && h.p.class("vr-note").children("Unconfirmed voice tone will be left out.")
+          ),
+          h.p.class("vr-note").children("There are no synced copies in this preview. Audio removal applies to this browser."),
+          Button(h, { variant: "primary", disabled: !valid, onPress: M.ClickedAction({ action: "confirm" }) })
+            .children("Save and wipe audio"),
+          Button(h, { variant: "ghost", onPress: M.CloseDialog() }).children("Back to editing")
+        ]
+      })
+    }
+  }
+}
+
+const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
+  const pending = model.request
+  const suggestion = model.suggestion
+  return h.section.class("vr-section").children(
+    h.h2.class("vr-heading").children("Listen for details"),
+    h.p.class("vr-note").children("Choose either tool or write your own notes. Each tool uses the saved audio independently."),
+    pending ? h.div.class("vr-tool").attr("role", "status").children(
+      h.p.class("status-row").children(Spinner(h), model.online
+        ? pending.purpose === "tone" ? "Measuring pauses and volume…" : "Transcribing…"
+        : "Waiting for a connection. Leaving cancels this request."),
+      Button(h, { variant: "ghost", onPress: M.CancelRequest() }).children("Cancel request")
+    ) : h.div.class("vr-tools").children(
+      h.div.class("vr-language").children(
+        h.span.class("mn-label").children("Spoken language"),
+        ChoiceGroup(h, {
+          key: "language", label: "Spoken language", value: model.language,
+          items: [{ value: "auto", label: "Auto" }, { value: "en", label: "English" }, { value: "nl", label: "Dutch" }],
+          onPicked: (value) => M.UpdatedLanguage({ language: value === "en" || value === "nl" ? value : "auto" })
+        })
+      ),
+      h.div.class("vr-actions").children(
+        Button(h, { variant: "tonal", onPress: M.Ask({ purpose: "transcribe" }) })
+          .children(Icon(h, NotebookPen), item.transcript ? "Transcribe again" : "Transcribe"),
+        Button(h, { variant: "tonal", onPress: M.Ask({ purpose: "tone" }) })
+          .children(Icon(h, AudioLines), item.tone ? "Check tone again" : "Detect tone")
+      ),
+      (["transcribe", "tone"] as const).map((purpose) => model.permissions[purpose] &&
+        Button(h, { variant: "quiet", size: "sm", onPress: M.Forget({ purpose }) })
+          .children(purpose === "transcribe" ? "Forget transcription permission" : "Forget tone permission"))
+    ),
+    suggestion && h.div.class("vr-tool").children(
+      h.strong.children("New suggestion"),
+      h.p.class("vr-words").children(suggestion.value),
+      h.div.class("vr-actions").children(
+        Button(h, { onPress: M.UseSuggestion() }).children("Use new version"),
+        Button(h, { variant: "quiet", onPress: M.DismissSuggestion() }).children("Keep current")
+      )
+    ),
+    item.transcript && h.div.class("vr-tool").children(
+      TextArea(h, {
+        key: "transcript", label: "Transcript", value: item.transcript, error: null, rows: 5,
+        maxlength: DREAM_LIMITS.textMaxLength, onUpdate: (text) => M.UpdatedTranscript({ text })
+      }),
+      h.p.class("vr-note").children("Check the words, especially where the language changes. Editing alone keeps the expiry date."),
+      model.edited && h.button.class("vr-switch").attrs({ type: "button", "aria-pressed": model.permanent ? "true" : "false" })
+        .on("click", M.TogglePermanent()).children(
+          h.span.class("vr-box").children(model.permanent && Icon(h, Check)), "Keep as journal text"),
+      model.permanent && h.p.class("vr-note").children("Your edited version will stay with your own notes without an expiry date."),
+      Button(h, { variant: "quiet", size: "sm", onPress: M.UpdatedTranscript({ text: "" }) }).children("Remove transcript")
+    ),
+    item.tone && h.div.class("vr-tool").children(
+      TextField(h, { key: "tone", label: "Vocal tone", value: item.tone, error: null, maxlength: 240,
+        onUpdate: (text) => M.UpdatedTone({ text }) }),
+      h.p.class("vr-note").children("This describes the sound of the recording. Only you know how the dream felt."),
+      h.div.class("vr-actions").children(
+        Button(h, { variant: item.toneApproved ? "tonal" : "primary", disabled: !item.tone.trim(), onPress: M.ApprovedTone() })
+          .children(item.toneApproved ? "Undo confirmation" : "Confirm tone"),
+        Button(h, { variant: "quiet", onPress: M.UpdatedTone({ text: "" }) }).children("Dismiss tone")
+      ),
+      item.toneApproved && h.p.class("vr-note").children("Confirmed · included in your review")
+    )
+  )
+}
+
+const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").attr("role", "status").children(
+  Icon(h, model.outcome === "later" ? Clock3 : Check),
+  h.h1.class("empty-title").children(model.outcome === "later" ? "Ready for later"
+    : model.outcome === "confirm" ? "Dream saved" : "Recording discarded"),
+  h.p.class("empty-text").children(model.outcome === "later"
+    ? "You'll find this recording under Awaiting review in your Logbook."
+    : "The recording is no longer available in this browser."),
+  model.dreamId && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Dream.href({ params: { id: model.dreamId } }))
+    .children("Open dream", Icon(h, ChevronRight)),
+  h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.Logbook.href()).children("Back to Logbook")
+)
+
+export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>) => {
+  const item = model.item
+  if (model.outcome) return finished(h, model)
+  if (!item) return h.div.class("page").children(
+    h.header.class("page-head").children(back(h)),
+    h.div.class("empty").children(
+      model.loading ? Spinner(h) : h.h1.class("empty-title").children(model.error ? "Couldn't open recording" : "Recording unavailable"),
+      !model.loading && h.p.class("empty-text").children(model.error ?? "This recording is no longer in this journal."),
+      model.error && Button(h, { onPress: M.Reload() }).children("Try again")
+    )
+  )
+  const kept = item.state === "kept"
+  const content = finalContent(model, item)
+  const busy = model.saving !== null || model.loading
+  const rescue = item.bytes === 0
+  return h.div.class("page page-review").children(
+    h.header.class("page-head").children(
+      back(h),
+      h.h1.class("page-title").children(kept ? "Review & Wipe" : item.interrupted ? "Interrupted recording" : "Your recording")
+    ),
+    h.div.class("page-body vr-stack").children(
+      h.section.class("vr-player").children(
+        h.div.class("vr-meta").children(Icon(h, Mic), formatStamp(item.createdAt), " · ", duration(item.durationMs)),
+        !rescue && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
+        h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
+          : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
+          : kept ? "Saved on this device · Audio stays until you confirm or discard." : "Local draft · Nothing has been sent.")
+      ),
+      model.error && Notice(h, { tone: "error", alert: true, children: [model.error] }),
+      model.info && h.p.class("vr-note").attr("role", "status").children(model.info),
+      busy && h.p.class("status-row").attr("role", "status").children(Spinner(h),
+        model.saving === "confirm" ? "Saving before removing audio…" : "Updating recording…"),
+      model.uncertain && Button(h, { variant: "primary", disabled: busy, onPress: M.ClickedAction({ action: "confirm" }) })
+        .children("Check this save"),
+      h.div.class("vr-stack").attr("inert", busy || model.uncertain ? "" : undefined).children(
+        !kept && !rescue && h.div.class("vr-section").children(
+          item.tags.length > 0 && h.div.class("entry-tags").children(item.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+          Button(h, { variant: "primary", size: "lg", onPress: M.ClickedAction({ action: "keep" }) }).children("Keep recording"),
+          h.p.class("vr-note").children("Keep the audio to review now or later. Transcription and tone detection are optional."),
+          h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.ReviewQueue.href()).children("Leave as draft")
+        ),
+        kept && !rescue && tools(h, model, item),
+        (kept || rescue) && h.section.class("vr-section").children(
+          TextArea(h, {
+            key: "notes", label: "Your notes", placeholder: "A few words you remember…", rows: 4,
+            value: item.notes, error: null, maxlength: DREAM_LIMITS.textMaxLength, onUpdate: (text) => M.UpdatedNotes({ text })
+          }),
+          TagPicker(h, { key: "tags", props: { selected: item.tags, pins, label: "Dream tags" },
+            onEmit: { Toggled: ({ value }) => M.UpdatedTags({ tags: value }) } }),
+          content.approval && h.div.class("vr-section vr-language").children(
+            h.h2.class("vr-heading").children("Keep approved suggestions for"),
+            ChoiceGroup(h, { key: "days", label: "Keep approved suggestions for", value: String(model.days),
+              items: [7, 30, 90].map((days) => ({ value: String(days), label: days + " days" })),
+              onPicked: (days) => M.UpdatedDays({ days: days === "7" ? 7 : days === "90" ? 90 : 30 }) }),
+            h.p.class("vr-note").children("Applies to this device after confirmation. Your notes and tags stay.")
+          ),
+          item.analysisUntil !== undefined && (item.transcript || item.tone) &&
+            h.p.class("vr-note").children("Unapproved suggestions expire by ", expires(item.analysisUntil), " local time."),
+          !content.valid && h.p.class("vr-note").children(
+            !item.notes && !item.tags.length && !item.transcript && !item.toneApproved
+              ? "Add a note or tag, use a transcript or confirm a tone before wiping."
+              : "Shorten your entry or use fewer tags to continue."),
+          Button(h, { variant: "primary", size: "lg", disabled: !!model.request || !content.valid, onPress: M.ClickedAction({ action: "confirm" }) })
+            .children(rescue ? "Keep notes and tags" : "Review & Wipe"),
+          kept && Button(h, { variant: "ghost", disabled: !!model.request, onPress: M.ClickedAction({ action: "later" }) })
+            .children(Icon(h, Clock3), "Review later")
+        ),
+        Button(h, { variant: "quiet", class: "vr-discard", disabled: !!model.request, onPress: M.ShowDiscard() })
+          .children(Icon(h, Trash2), "Discard recording")
+      ),
+      dialog(h, model, item)
+    )
+  )
+}
