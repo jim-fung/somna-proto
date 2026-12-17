@@ -15,6 +15,7 @@
 import { Schema } from "effect"
 import { journal } from "../../../../packages/database/browser/index.ts"
 import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
+import { cancelRequests } from "../review/Deferred.ts"
 
 const DEVICE_PREFIX = "somna.device.v1:"
 const CLEAR_PREFIX = "somna.clear-pending.v1:"
@@ -238,6 +239,7 @@ async function apply(ownerId: string, record: DeviceRecord, reply: typeof Status
     announceLock()
   }
   try {
+    cancelRequests(ownerId)
     if (reply.decision === "erase") await eraseLocal(ownerId)
     const acked = Schema.decodeUnknownSync(StatusReply)(await post("ack", { token: record.token, revision: reply.revision }, false))
     if (acked.deviceId !== record.deviceId || acked.revision !== reply.revision || acked.decision !== reply.decision) return

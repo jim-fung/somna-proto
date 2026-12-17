@@ -9,6 +9,7 @@ import { AppRoute } from "../routes.ts"
 import { DAY, type Purpose } from "./Analysis.ts"
 import { Player, duration } from "./Recordings.ts"
 import { AudioStatus } from "../sync/Views.ts"
+import { QueueView } from "./QueueView.ts"
 import { Message as M, finalContent, type ReviewModel } from "./Review.ts"
 
 type H = Html.H<M>
@@ -104,7 +105,12 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
     pending ? h.div.class("vr-tool").attr("role", "status").children(
       h.p.class("status-row").children(Spinner(h), model.online
         ? pending.purpose === "tone" ? "Measuring pauses and volume…" : "Transcribing…"
-        : "Waiting for a connection. Leaving cancels this request."),
+        : "Waiting for a connection. Leaving cancels this request unless you queue it."),
+      !model.online && !model.dirty && !(pending.purpose === "tone" ? item.tone : item.transcript) &&
+        h.div.children(
+          h.p.class("vr-note").children("Queue this request to send once when Somna is open and synced, even after restarting. Saving changes or starting another request cancels it. You can also cancel in the Logbook."),
+          Button(h, { variant: "tonal", onPress: M.QueueRequest() }).children("Queue and leave")
+        ),
       Button(h, { variant: "ghost", onPress: M.CancelRequest() }).children("Cancel request")
     ) : h.div.class("vr-tools").children(
       h.div.class("vr-language").children(
@@ -161,9 +167,11 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
 
 const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").attr("role", "status").children(
   Icon(h, model.outcome === "later" ? Clock3 : Check),
-  h.h1.class("empty-title").children(model.outcome === "later" ? "Ready for later"
+  h.h1.class("empty-title").children(model.outcome === "queued" ? "Voice request queued" : model.outcome === "later" ? "Ready for later"
     : model.outcome === "confirm" ? "Dream saved" : "Recording discarded"),
-  h.p.class("empty-text").children(model.outcome === "later"
+  h.p.class("empty-text").children(model.outcome === "queued"
+    ? "Open Somna on this device when connected. Check the request or cancel from the Logbook. Results still need your review."
+    : model.outcome === "later"
     ? "You'll find this recording under Awaiting review in your Logbook."
     : "Audio removed from this device. Synced copies are removed as each device reconnects."),
   model.dreamId && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Dream.href({ params: { id: model.dreamId } }))
@@ -212,6 +220,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
           item.transcript ? "Check the partial transcript after keeping this recording. It may miss the last few seconds." : "No preview was captured."
         )
       ),
+      QueueView(h, { key: "requests", props: { owner: ownerId, recording: item.id } }),
       model.error && Notice(h, { tone: "error", alert: true, children: [model.error] }),
       model.info && h.p.class("vr-note").attr("role", "status").children(model.info),
       busy && h.p.class("status-row").attr("role", "status").children(Spinner(h),

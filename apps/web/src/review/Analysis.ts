@@ -67,7 +67,7 @@ export type AnalysisRequest = {
 }
 
 /** Called only after the user deliberately requests one operation on an already-kept clip. */
-export async function analyze(storage: VoiceService, request: AnalysisRequest, signal: AbortSignal) {
+export async function analyze(storage: VoiceService, request: AnalysisRequest, signal: AbortSignal, beforeSend?: () => void) {
   const { ownerId, item, purpose, language } = request
   if (item.state !== "kept" || !item.bytes) throw new AnalysisIssue("Keep a recording first.")
   if (item.bytes > 24 * 1024 * 1024 || item.durationMs > 600_000) throw problem(413)
@@ -86,6 +86,7 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
   }
   requireOwner(ownerId)
   signal.throwIfAborted()
+  beforeSend?.()
   const response = Schema.decodeUnknownSync(ResponseBody)(await send("/api/voice/analyze", signal, {
     method: "POST",
     headers: {
@@ -94,6 +95,13 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
     },
     body: audio
   }))
+  signal.throwIfAborted()
+  requireOwner(ownerId)
+  const latest = await storage.get(ownerId, item.id)
+  if (!latest || latest.state !== "kept" || !latest.chunks || latest.revision !== item.revision ||
+      latest.analysisUntil === undefined || latest.analysisUntil <= Date.now()) {
+    throw new AnalysisIssue("The recording changed or its suggestions expired. The result was discarded.")
+  }
   signal.throwIfAborted()
   requireOwner(ownerId)
   if (purpose === "transcribe" ? response.tone !== null : response.transcript !== null) throw problem(422)

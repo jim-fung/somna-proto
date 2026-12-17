@@ -4,6 +4,7 @@ import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
 import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
+import { cancelDeferred, cancelRequests, defer } from "./Deferred.ts"
 import { liveSummary } from "../capture/LiveHistory.ts"
 import { localChange } from "../sync/Runtime.ts"
 import { replica } from "../../../../packages/database/browser/replica.ts"
@@ -14,7 +15,7 @@ const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boo
 const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave"])
 const Days = Schema.Literals([7, 30, 90])
 const Request = Schema.Struct({ purpose: Purpose, serial: Schema.Number, language: VoiceLanguage })
-const Outcome = Schema.Literals(["discard", "confirm", "later"])
+const Outcome = Schema.Literals(["discard", "confirm", "later", "queued"])
 
 export const ReviewModel = Schema.Struct({
   item: Schema.NullOr(VoiceItem),
@@ -75,6 +76,8 @@ export const Message = UiSchema.TaggedEnum({
   Result: { serial: Schema.Number, purpose: Purpose, value: Schema.String },
   NoResult: { serial: Schema.Number, reason: Schema.String },
   CancelRequest: {},
+  QueueRequest: {},
+  Queued: {},
   UseSuggestion: {},
   DismissSuggestion: {},
   CloseDialog: {},
@@ -158,6 +161,7 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
     Effect.tryPromise({
       try: async () => {
         const { id, revision, notes, tags, transcript, tone, toneApproved } = item
+        cancelDeferred(ownerId, id)
         switch (action) {
           case "discard":
             await voice.discard(ownerId, id, revision)
@@ -195,6 +199,17 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
 }
 
 /** Pin the time limit to the first permission, even when a reply or connection is lost. */
+export class QueueRequest extends Command.Service<QueueRequest>()("somna/review/Queue", {
+  args: { ownerId: Schema.String, item: VoiceItem, request: Request }, success: Message
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, item, request }) => Effect.tryPromise({
+    try: () => defer(ownerId, item, request.purpose, request.language), catch: error => error
+  }).pipe(Effect.match({ onSuccess: () => {
+    localChange(ownerId, item.id)
+    return Message.Queued()
+  }, onFailure: failed }))))
+}
+
 export class Permission extends Command.Service<Permission>()("somna/review/Permission", {
   args: { ownerId: Schema.String, item: VoiceItem, purpose: Purpose, choice: Schema.Literals(["once", "remember", "forget"]) },
   success: Message
@@ -203,7 +218,11 @@ export class Permission extends Command.Service<Permission>()("somna/review/Perm
     Effect.tryPromise({
       try: async () => {
         if (choice !== "once") remember(ownerId, purpose, choice === "remember")
-        if (choice === "forget") return Message.Preferences({ permissions: permissions(ownerId) })
+        if (choice === "forget") {
+          cancelRequests(ownerId, purpose)
+          return Message.Preferences({ permissions: permissions(ownerId) })
+        }
+        cancelDeferred(ownerId, item.id)
         if (item.state !== "kept") throw new AnalysisIssue("Keep this recording before analysis.")
         const prepared = item.analysisUntil ? item : await voice.update(ownerId, item.id,
           { analysisUntil: Date.now() + 30 * DAY }, item.revision)

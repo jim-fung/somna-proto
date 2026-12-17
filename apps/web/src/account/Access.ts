@@ -5,6 +5,7 @@ import { Account, Auth } from "./Auth.ts"
 import { journal } from "../../../../packages/database/browser/index.ts"
 import { Binding, bindingKey, lockKey, parseBinding, parseLock } from "./Binding.ts"
 import { checkDevices, clearRevoked, hasDevice, isRevoked, registerDevice } from "./Devices.ts"
+import { cancelRequests } from "../review/Deferred.ts"
 
 /** What the last session check established. */
 export const SessionState = UiSchema.TaggedEnum({
@@ -124,8 +125,10 @@ class SignOut extends Command.Service<SignOut>()("somna/account/SignOut", {}) {
     return () =>
       Effect.gen(function* () {
         yield* Effect.sync(() => {
+          const owner = binding.read()
           binding.lock()
           binding.clear()
+          if (owner) cancelRequests(owner)
         })
         // A late response cannot sign out a newly authenticated account.
         yield* Effect.all([auth.signOut.pipe(Effect.ignore), Effect.promise(journal.close)], { concurrency: 2 })

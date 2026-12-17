@@ -4,7 +4,7 @@ import { Html, HtmlSubscription } from "effect/ui/html"
 import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { CheckRemote, Load, Message, OpenPreview, Permission, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { CheckRemote, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import { reviewView } from "./ReviewView.ts"
 
@@ -125,6 +125,12 @@ export const ReviewPage = Html.component({
     },
     NoResult: ($, { serial, reason }) => $.model.request?.serial !== serial ? $.model :
       $.evolve({ request: null, error: reason }),
+    QueueRequest: $ => {
+      const { request, item, online, dirty, loading } = $.model
+      if (online || dirty || loading || !item || !request) return $.model
+      return $.evolve({ request: null, loading: true }).run(QueueRequest.make({ ownerId: $.props.ownerId, request, item }))
+    },
+    Queued: () => ({ ...initial, loading: false, outcome: "queued" as const }),
     CancelRequest: ($) => $.evolve({
       request: null, info: "Request stopped. Any audio already sent may have reached the Somna server."
     }),
@@ -166,4 +172,4 @@ export const ReviewPage = Html.component({
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],
   view: (h, model) => reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins)
-}).pipe(Component.provide(Layer.mergeAll(CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer)))
+}).pipe(Component.provide(Layer.mergeAll(CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer)))

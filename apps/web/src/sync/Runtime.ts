@@ -6,6 +6,7 @@ import {
 import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
 import { receiveTraining, trainingState } from "../trainer/Storage.ts"
+import { dispatchNext } from "../review/Deferred.ts"
 
 const policyKey = (owner: string) => "somna.sync.download.v1:" + owner
 const initial = (owner: string): SyncStatus => {
@@ -47,6 +48,7 @@ class Coordinator {
   private expiry?: ReturnType<typeof setTimeout>
   private socket: WebSocket | null = null
   private work: AbortController | null = null
+  private analysis: AbortController | null = null
   private again = false
   private failures = 0
 
@@ -77,6 +79,7 @@ class Coordinator {
 
   private pause = () => {
     this.work?.abort()
+    this.analysis?.abort()
     this.socket?.close()
     this.socket = null
     clearTimeout(this.timer)
@@ -241,9 +244,16 @@ class Coordinator {
       if (failed) throw new SyncFailure(503)
       this.failures = 0
       this.show({ phase: "current", lastChecked: Date.now(), message: "", transferring: "" })
+      if (!this.analysis && !signal.aborted) {
+        const job = this.analysis = new AbortController()
+        const blocked = new Set([...final.pending, ...final.conflicts].map(row => row.id))
+        void dispatchNext(this.owner, job.signal, blocked, id => this.invalidate(id))
+          .catch(() => undefined).finally(() => { this.analysis = null })
+      }
     } catch (error) {
       if (signal.aborted) return
       const auth = error instanceof SyncFailure && [401, 403].includes(error.status)
+      if (auth) this.analysis?.abort()
       this.show({
         phase: !navigator.onLine ? "offline" : auth ? "auth" : "failed",
         message: auth ? "Sign in again to sync. Your local journal stays available." :

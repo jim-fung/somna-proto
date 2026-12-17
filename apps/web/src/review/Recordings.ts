@@ -11,6 +11,7 @@ import { onReplicaChange } from "../sync/Session.ts"
 import { syncStates } from "../sync/Shared.ts"
 import { MediaState } from "../../../../packages/domain/src/sync.ts"
 import { AppRoute } from "../routes.ts"
+import { QueueView } from "./QueueView.ts"
 
 export function duration(ms: number) {
   const total = Math.floor(ms / 1000)
@@ -96,14 +97,15 @@ export const Recordings = Html.component({
           h.p.class("empty-text").children("Your drafts and saved recordings will appear here."),
           h.a.class("mn-btn mn-btn-tonal").attr("href", AppRoute.Capture.href()).children("Capture a dream"))
       : h.div.class("vr-stack").children(list("Drafts", drafts), list("Saved recordings", kept))
-    return h.props.compact ? h.div.class("vr-compact").children(content) :
+    const requests = QueueView(h, { key: "requests", props: { owner: h.props.ownerId } })
+    return h.props.compact ? h.div.class("vr-compact").children(content, requests) :
       h.div.class("page").children(
         h.header.class("page-head").children(
           h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook"),
           h.h1.class("page-title").children("Awaiting review"),
           h.p.class("vr-note").children("Drafts stay here. Kept recordings sync until review, discard or cloud expiry. The recording device keeps the original until review or discard.")
         ),
-        h.div.class("page-body").children(content)
+        h.div.class("page-body").children(content, requests)
       )
   }
 })
