@@ -1,3 +1,4 @@
+import { Labels } from "../tags/Labels.ts"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -46,14 +47,14 @@ class TrashChange extends Command.Service<TrashChange>()("somna/privacy/Trash", 
   }))
 }
 
-const row = (h: Html.H<typeof TrashMessage.Type>, model: typeof TrashModel.Type, item: Item) => {
+const row = (h: Html.H<typeof TrashMessage.Type>, model: typeof TrashModel.Type, item: Item, ownerId: string) => {
   const working = model.busy === item.id
   return h.li.key(item.id).class("pv-item").children(
     h.p.class("pv-meta").children(
       `Deleted ${localStamp(item.trash.deletedAt)} · removed permanently ${localStamp(item.trash.purgeAt)}`
     ),
     item.text.trim() !== "" && h.p.class("pv-text").children(previewText(item.text)),
-    item.tags.length > 0 && h.div.class("pv-tags").children(item.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+    item.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: item.tags } }),
     h.div.class("pv-actions").children(
       Button(h, {
         variant: "tonal",
@@ -152,7 +153,7 @@ export const Trash = Html.component({
       model.notice !== null && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), model.notice),
       items !== null && items.length === 0 && h.p.class("settings-help").children("Nothing in Recently Deleted."),
       items !== null && items.length > 0 && h.ul.class("pv-list").attr("aria-label", "Recently deleted dreams").children(
-        items.map((item) => row(h, model, item))
+        items.map((item) => row(h, model, item, h.props.ownerId))
       ),
       model.failed === "restore" && Notice(h, {
         tone: "error",

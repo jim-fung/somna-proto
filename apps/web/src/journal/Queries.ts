@@ -1,7 +1,16 @@
 import { Effect, Layer, Schema } from "effect"
+import { tagView } from "../tags/Catalogue.ts"
+import { trainingState } from "../trainer/Storage.ts"
 import { Query } from "effect/ui"
 import { Dream, JournalTag } from "../domain/Dream.ts"
 import { Journal, JournalFailure } from "./Journal.ts"
+
+// Resolve the catalogue at read time. Old dream versions keep their original keys.
+// A temporarily unreadable catalogue must never hide a saved entry.
+const viewDreams = (ownerId: string, dreams: readonly Dream[]) => Effect.tryPromise(async () => {
+  const view = tagView((await trainingState(ownerId)).records, dreams)
+  return dreams.map(d => ({ ...d, tags: view.labels(d.tags) }))
+}).pipe(Effect.catch(() => Effect.succeed(dreams)))
 
 export class DreamNotFound extends Schema.TaggedError<DreamNotFound>()("somna/journal/NotFound", {}) {}
 
@@ -32,7 +41,7 @@ export class ListDreams extends Query.Service<ListDreams>()("somna/journal/List"
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const journal = yield* Journal
-    return ({ ownerId }) => journal.list(ownerId)
+    return ({ ownerId }) => journal.list(ownerId).pipe(Effect.flatMap(d => viewDreams(ownerId, d)))
   }))
 }
 
@@ -48,6 +57,7 @@ export class GetDream extends Query.Service<GetDream>()("somna/journal/Get", {
     const journal = yield* Journal
     return ({ ownerId, id }) =>
       journal.list(ownerId).pipe(
+        Effect.flatMap(d => viewDreams(ownerId, d)),
         Effect.flatMap((dreams) => {
           const dream = dreams.find((entry) => entry.id === id)
           return dream === undefined ? Effect.fail(new DreamNotFound()) : Effect.succeed(dream)

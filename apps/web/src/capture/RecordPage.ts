@@ -321,7 +321,7 @@ export const RecordPage = Html.component({
     const phase = model.phase
     const tags = TagPicker(h, {
       key: "tags",
-      props: { selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
+      props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
       onEmit: { Toggled: ({ value }) => RecordPageMessage.ToggledTags({ value }) }
     })
     const back = h.a.class("quiet-link").attr("href", AppRoute.Capture.href()).children("Type or tag instead")

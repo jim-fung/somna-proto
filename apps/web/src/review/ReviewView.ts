@@ -1,3 +1,4 @@
+import { Labels } from "../tags/Labels.ts"
 import type { Html } from "effect/ui/html"
 import { ArrowLeft, AudioLines, Check, ChevronRight, Clock3, Mic, NotebookPen, Trash2 } from "lucide"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
@@ -37,7 +38,7 @@ const consent = (h: H, purpose: Purpose, online: boolean) => {
   })
 }
 
-const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
+const dialog = (h: H, model: ReviewModel, item: VoiceItem, ownerId: string) => {
   const close = () => M.CloseDialog()
   switch (model.dialog) {
     case null: return null
@@ -71,7 +72,7 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem) => {
           h.div.class("vr-preview").children(
             h.span.class("vr-label").children(formatStamp(item.createdAt)),
             text && h.p.class("vr-words").children(text),
-            tags.length > 0 && h.div.class("entry-tags").children(tags.map((tag) => h.span.class("mn-tag").children(tag))),
+            tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: tags } }),
             approval && h.div.class("vr-derived").children(
               approval.transcript && h.p.class("vr-words").children(approval.transcript),
               approval.tone && h.p.children("Vocal tone · ", approval.tone),
@@ -219,7 +220,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         .children("Check this save"),
       h.div.class("vr-stack").attr("inert", busy || model.uncertain ? "" : undefined).children(
         !kept && !rescue && h.div.class("vr-section").children(
-          item.tags.length > 0 && h.div.class("entry-tags").children(item.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+          item.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: item.tags } }),
           Button(h, { variant: "primary", size: "lg", onPress: M.ClickedAction({ action: "keep" }) }).children("Keep recording"),
           h.p.class("vr-note").children("Keeping syncs this recording to your account when connected. Transcription and tone detection each need your permission."),
           h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.ReviewQueue.href()).children("Leave as draft")
@@ -230,7 +231,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             key: "notes", label: "Your notes", placeholder: "A few words you remember…", rows: 4,
             value: item.notes, error: null, maxlength: DREAM_LIMITS.textMaxLength, onUpdate: (text) => M.UpdatedNotes({ text })
           }),
-          TagPicker(h, { key: "tags", props: { selected: item.tags, pins, label: "Dream tags" },
+          TagPicker(h, { key: "tags", props: { ownerId, selected: item.tags, pins, label: "Dream tags" },
             onEmit: { Toggled: ({ value }) => M.UpdatedTags({ tags: value }) } }),
           content.approval && h.div.class("vr-section vr-language").children(
             h.h2.class("vr-heading").children("Keep approved suggestions for"),
@@ -258,7 +259,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         Button(h, { variant: "quiet", class: "vr-discard", disabled: !!model.request, onPress: M.ShowDiscard() })
           .children(Icon(h, Trash2), "Discard recording")
       ),
-      dialog(h, model, item)
+      dialog(h, model, item, ownerId)
     )
   )
 }

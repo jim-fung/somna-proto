@@ -2,9 +2,8 @@ import { Smartphone } from "lucide"
 import { Schema } from "effect"
 import { Head, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Button, ChoiceGroup, Icon, TagGroup, Theme } from "../../../../packages/ui/src/index.ts"
-import { MAX_PINS } from "../domain/Dream.ts"
-import { feelings } from "../domain/Tags.ts"
+import { Button, ChoiceGroup, Icon, Theme } from "../../../../packages/ui/src/index.ts"
+import { TagLibrary } from "../tags/Library.ts"
 import { localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
 import { SessionState } from "../account/Access.ts"
@@ -21,7 +20,6 @@ const SettingsMessage = UiSchema.TaggedEnum({
   ChangedStart: { start: Schema.String },
   ChangedUntil: { end: Schema.String },
   SavedHours: {},
-  PickedPin: { value: Schema.Array(Schema.String) }
 })
 
 const themes: ReadonlyArray<{ readonly value: ThemeOverride; readonly label: string }> = [
@@ -45,14 +43,13 @@ export const SettingsPage = Html.component({
   model: Schema.Struct({
     start: Schema.NullOr(Schema.String),
     end: Schema.NullOr(Schema.String),
-    pinsFull: Schema.Boolean
   }),
   message: SettingsMessage,
   reads: { preferences: PreferencesProvider },
   restore: false,
   queries: { ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) } }
 }).make({
-  init: () => ({ start: null, end: null, pinsFull: false }),
+  init: () => ({ start: null, end: null }),
   update: {
     PickedTheme: ($, { value }) =>
       $.send(PreferencesProvider, PreferencesMessage.ChangedTheme({ override: value as ThemeOverride })),
@@ -63,11 +60,6 @@ export const SettingsPage = Html.component({
       const end = $.model.end ?? $.reads.preferences.prefs.sleep.end
       return start === end ? $.model : $.send(PreferencesProvider, PreferencesMessage.ChangedSleep({ sleep: { start, end } }))
     },
-    // Four pins at most: a fifth press is refused and says so.
-    PickedPin: ($, { value }) =>
-      value.length > MAX_PINS
-        ? $.evolve({ pinsFull: true })
-        : $.evolve({ pinsFull: false }).send(PreferencesProvider, PreferencesMessage.ChangedPins({ pins: value })),
   },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Settings")],
   view: (h, model) => {
@@ -117,18 +109,7 @@ export const SettingsPage = Html.component({
                 : Button(h, { variant: "tonal", onPress: SettingsMessage.SavedHours() }).children("Save hours")
             )
         ),
-        h.section.class("settings-group").children(
-          h.h2.class("settings-title").children("Pinned tags"),
-          h.p.class("settings-help").children("Four feelings stay one tap away at night."),
-          TagGroup(h, {
-            key: "pins",
-            value: prefs.pins,
-            items: feelings,
-            label: "Pinned tags",
-            onToggle: (value) => SettingsMessage.PickedPin({ value })
-          }),
-          model.pinsFull && h.p.class("mn-notice mn-notice-error").attr("role", "alert").children("Four pins at most. Untag one first.")
-        ),
+        TagLibrary(h, { key: "tags", props: { ownerId: h.props.ownerId } }),
         h.section.class("settings-group").children(
           h.h2.class("settings-title").children("This phone"),
           h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),

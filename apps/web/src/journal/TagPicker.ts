@@ -1,3 +1,7 @@
+import { AsyncResult } from "effect/reactivity"
+import { ListDreams } from "./Queries.ts"
+import { tagView } from "../tags/Catalogue.ts"
+import { ListTraining } from "../trainer/Data.ts"
 import { Feather } from "lucide"
 import { Schema } from "effect"
 import { UiSchema } from "effect/ui"
@@ -28,6 +32,7 @@ const TagPickerMessage = UiSchema.TaggedEnum({
 export const TagPicker = Html.component({
   name: "TagPicker",
   props: Schema.Struct({
+    ownerId: Schema.String,
     selected: Schema.Array(Schema.String),
     pins: Schema.Array(Schema.String),
     label: Schema.String
@@ -35,6 +40,10 @@ export const TagPicker = Html.component({
   model: Schema.Struct({ open: Schema.Boolean, search: Schema.String, draft: Schema.String }),
   message: TagPickerMessage,
   events: TagPickerEvents,
+  queries: {
+    tags: { query: ListTraining, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) },
+    dreams: { query: ListDreams, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) }
+  },
   restore: (model) => ({ ...model, open: false })
 }).make({
   init: () => ({ open: false, search: "", draft: "" }),
@@ -50,21 +59,27 @@ export const TagPicker = Html.component({
     SubmittedDraftForm: ($) => {
       const tag = $.model.draft.trim()
       if (tag === "") return $.model
-      const next = $.props.selected.includes(tag) ? $.props.selected : [...$.props.selected, tag]
+      const view = tagView(AsyncResult.isSuccess($.queries.tags) ? $.queries.tags.value : [], [])
+      const next = view.keys([...$.props.selected, tag])
       return $.evolve({ draft: "" }).emit(TagPickerEvents.Toggled({ value: normalizeTags(next) }))
     }
   },
   view: (h, model) => {
-    const shown = normalizeTags([...h.props.pins, ...h.props.selected])
+    const { tags, dreams } = h.queries
+    const view = tagView(AsyncResult.isSuccess(tags) ? tags.value : [], AsyncResult.isSuccess(dreams) ? dreams.value : [])
+    const selected = view.labels(h.props.selected)
+    const shown = normalizeTags([...(view.pins ?? view.options(h.props.pins)), ...selected])
+    const match = (tag: string) => tag.toLocaleLowerCase().includes(model.search.trim().toLocaleLowerCase())
+    const own = view.custom.filter(match)
     const kinds: ReadonlyArray<TagKind> = ["feeling", "person", "place", "symbol"]
     const draft = model.draft.trim()
     return h.div.class("tag-row").children(
       TagGroup(h, {
         key: "pins",
-        value: h.props.selected,
+        value: selected,
         items: shown,
         label: h.props.label,
-        onToggle: (value) => TagPickerMessage.ToggledPins({ value })
+        onToggle: (value) => TagPickerMessage.ToggledPins({ value: view.keys(value) })
       }),
       Button(h, {
         variant: "quiet",
@@ -90,18 +105,23 @@ export const TagPicker = Html.component({
             onUpdate: (search) => TagPickerMessage.ChangedSearch({ search })
           }),
           h.div.class("tag-catalogue").children(
+            own.length > 0 && h.div.children(
+              h.h3.class("catalogue-kind").children("Your tags"),
+              TagGroup(h, { key: "custom", value: selected, items: own, label: "Your tags",
+                onToggle: value => TagPickerMessage.ToggledCatalogue({ value: view.keys(value) }) })
+            ),
             kinds.map((kind) => {
-              const tags = searchCatalogue(kind, model.search)
+              const tags = view.options(searchCatalogue(kind, "").map(t => t.name)).filter(match)
               return tags.length === 0
                 ? null
                 : h.div.children(
                     h.h3.class("catalogue-kind").children(kindLabel(kind)),
                     TagGroup(h, {
                       key: kind,
-                      value: h.props.selected,
-                      items: tags.map((tag) => tag.name),
+                      value: selected,
+                      items: tags,
                       label: kindLabel(kind),
-                      onToggle: (value) => TagPickerMessage.ToggledCatalogue({ value })
+                      onToggle: (value) => TagPickerMessage.ToggledCatalogue({ value: view.keys(value) })
                     })
                   )
             })

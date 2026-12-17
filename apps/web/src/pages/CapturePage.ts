@@ -1,3 +1,4 @@
+import { Labels } from "../tags/Labels.ts"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { CircleAlert, Check, ChevronRight, Moon, Pencil, Plus, Tag as TagIcon, Mic } from "lucide"
 import { AsyncResult } from "effect/reactivity"
@@ -259,7 +260,7 @@ export const CapturePage = Html.component({
       return h.div.class("saved").children(
         h.div.class("saved-mark").children(Reflection(h)),
         h.div.class("saved-text").children(words.map((line) => h.p.children(line))),
-        dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+        dream.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: h.props.ownerId, tags: dream.tags } }),
         h.span.class("saved-meta").children(formatStamp(dream.createdAt)),
         Questions(h, { key: "questions:" + dream.id, props: { ownerId: h.props.ownerId, dream } }),
         h.div.class("saved-actions").children(
@@ -319,7 +320,7 @@ export const CapturePage = Html.component({
         }),
         TagPicker(h, {
           key: "tags",
-          props: { selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
+          props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags" },
           onEmit: { Toggled: ({ value }) => CapturePageMessage.ToggledTags({ value }) }
         }),
         model.tags.length > DREAM_LIMITS.maxTags && h.p.class("mn-error").attr("role", "alert").children(

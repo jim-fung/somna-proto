@@ -313,7 +313,7 @@ export const DreamPage = Html.component({
             ),
           onSuccess: ({ value: dream }) =>
             model.mode._tag === "Editing"
-                ? editor(h, model, dream, h.reads.preferences.prefs.pins)
+                ? editor(h, model, dream, h.reads.preferences.prefs.pins, h.props.ownerId)
                 : reading(h, model, dream, h.props.ownerId)
         })
       )
@@ -409,7 +409,7 @@ const editor = (
   h: Html.H<typeof DreamPageMessage.Type>,
   model: DreamPageModel,
   dream: Dream,
-  pins: ReadonlyArray<string>
+  pins: ReadonlyArray<string>, ownerId: string
 ) => {
   const save = model.save
   const locked = inFlight(save)
@@ -440,7 +440,7 @@ const editor = (
     }),
     TagPicker(h, {
       key: "tags",
-      props: { selected: model.tags, pins, label: "Tags" },
+      props: { ownerId, selected: model.tags, pins, label: "Tags" },
       onEmit: { Toggled: ({ value }) => DreamPageMessage.ToggledTags({ value }) }
     }),
     save !== null && h.div.class("save-note").children(

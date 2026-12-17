@@ -61,7 +61,7 @@ export const History = Html.component({
     const { dreams, records } = h.props
     const entries = liveItems(records, dreams).filter(i => i.kind === "practice" || i.kind === "answer" && i.outcome !== "offered")
       .sort((a,b) => b.at - a.at)
-    const unresolved = records.filter(r => r.conflict)
+    const unresolved = records.filter(r => r.conflict && r.item.kind !== "tags")
     const filtered = m.filter ? entries.filter(i => i.technique === m.filter) : entries
     const link = (i: TrainingItem) => {
       const dream = dreams.find(d => d.id === i.dreamId)

@@ -64,7 +64,7 @@ export const TrainerPage = Html.component({
       const records = training.value
       const dreams = journal.value.filter(d => d.text || d.tags.length || d.voice)
       const common = { ownerId, records, dreams }
-      const conflicts = records.filter(r => r.conflict).length
+      const conflicts = records.filter(r => r.conflict && r.item.kind !== "tags").length
       const routine = (t: Technique) => records.find(r => !r.conflict && !r.item.deleted && r.item.id === "routine:" + t)?.item
       if (m.panel === "History") return History(h, { key: "history", props: common })
       if (m.panel === "Timing") return Timing(h, { key: "timing", props: { ownerId, records } })

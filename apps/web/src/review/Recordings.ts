@@ -1,3 +1,4 @@
+import { Labels } from "../tags/Labels.ts"
 import { Effect, Queue, Schema, Stream } from "effect"
 import { Head, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -69,7 +70,7 @@ export const Recordings = Html.component({
               h.strong.children(formatStamp(item.createdAt)),
               h.span.children(item.bytes === 0 ? "No audio stored" :
                 duration(item.durationMs) + " · " + availability(item)),
-              item.tags.length > 0 && h.span.children(item.tags.join(" · "))
+              item.tags.length > 0 && Labels(h, { key: item.id, props: { ownerId: h.props.ownerId, tags: item.tags, compact: true } })
             ),
             Icon(h, ChevronRight)
           )
