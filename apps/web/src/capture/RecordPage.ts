@@ -418,7 +418,9 @@ export const RecordPage = Html.component({
           Button(h, { variant: "ghost", onPress: RecordPageMessage.LiveConsent({ open: true }) }).children("Live transcription"),
         phase._tag === "Recording" && model.live &&
           h.div.class("vc-live").children(
-            h.p.attr("aria-live", "polite").children(model.preview.slice(-165) || "Waiting for the first words…"),
+            h.p.attr("aria-live", "polite").children(model.preview.length > 88
+              ? "…" + model.preview.slice(-85).replace(/^\S*\s/, " ")
+              : model.preview || "Waiting for the first words…"),
             Button(h, { variant: "quiet", size: "sm", onPress: RecordPageMessage.StopPreview() }).children("Turn off live text")
           ),
         phase._tag === "Requesting" &&

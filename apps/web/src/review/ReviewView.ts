@@ -126,26 +126,26 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
         Button(h, { variant: "quiet", onPress: M.DismissSuggestion() }).children("Keep current")
       )
     ),
-    item.transcript && h.div.class("vr-tool").children(
+    (item.transcript || model.edited) && h.div.class("vr-tool").children(
       TextArea(h, {
         key: "transcript", label: "Transcript", value: item.transcript, error: null, rows: 5,
         maxlength: DREAM_LIMITS.textMaxLength, onUpdate: (text) => M.UpdatedTranscript({ text })
       }),
       h.p.class("vr-note").children("Check the words, especially where the language changes. Editing alone keeps the expiry date."),
-      model.edited && h.button.class("vr-switch").attrs({ type: "button", "aria-pressed": model.permanent ? "true" : "false" })
+      model.edited && item.transcript.trim() && h.button.class("vr-switch").attrs({ type: "button", "aria-pressed": model.permanent ? "true" : "false" })
         .on("click", M.TogglePermanent()).children(
           h.span.class("vr-box").children(model.permanent && Icon(h, Check)), "Keep as journal text"),
       model.permanent && h.p.class("vr-note").children("Your edited version will stay with your own notes without an expiry date."),
-      Button(h, { variant: "quiet", size: "sm", onPress: M.UpdatedTranscript({ text: "" }) }).children("Remove transcript")
+      Button(h, { variant: "quiet", size: "sm", onPress: M.RemovedTranscript() }).children("Remove transcript")
     ),
-    item.tone && h.div.class("vr-tool").children(
+    (item.tone || model.editingTone) && h.div.class("vr-tool").children(
       TextField(h, { key: "tone", label: "Vocal tone", value: item.tone, error: null, maxlength: 240,
         onUpdate: (text) => M.UpdatedTone({ text }) }),
       h.p.class("vr-note").children("This describes the sound of the recording. Only you know how the dream felt."),
       h.div.class("vr-actions").children(
         Button(h, { variant: item.toneApproved ? "tonal" : "primary", disabled: !item.tone.trim(), onPress: M.ApprovedTone() })
           .children(item.toneApproved ? "Undo confirmation" : "Confirm tone"),
-        Button(h, { variant: "quiet", onPress: M.UpdatedTone({ text: "" }) }).children("Dismiss tone")
+        Button(h, { variant: "quiet", onPress: M.DismissedTone() }).children("Dismiss tone")
       ),
       item.toneApproved && h.p.class("vr-note").children("Confirmed · included in your review")
     )
@@ -197,6 +197,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
           : kept ? "Saved on this device · Audio stays until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
+        model.liveSummary ? h.p.class("vr-note").children(model.liveSummary) :
         !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(
           "Live text was enabled. Short clips may have reached the local server. ",
           item.transcript ? "Check the partial transcript after keeping this recording. It may miss the last few seconds." : "No preview was captured."

@@ -125,6 +125,19 @@
   font: 1.15rem/1.45 var(--font-read);
   overflow-wrap: anywhere;
 }
+.vc-live p {
+  min-height: 2.9em;
+  max-height: 4.35em;
+  overflow: auto;
+}
+
+@media (max-height: 900px) {
+  .vc-page { padding-top: calc(3.25rem + env(safe-area-inset-top)); }
+  .vc-stage { gap: var(--space-2); padding: var(--space-3) 0; }
+  .vc-timer { margin-top: var(--space-2); }
+  .vc-orb-row { margin-top: var(--space-4); }
+  .vc-orb-label { margin-top: var(--space-3); }
+}
 
 .vc-tags {
   display: flex;

@@ -71,8 +71,9 @@ export const Recordings = Html.component({
       : h.props.compact
       ? rows.length > 0 && h.a.class("vr-row vr-summary").attr("href", AppRoute.ReviewQueue.href()).children(
           Icon(h, Mic), h.div.children(
-            h.strong.children("Awaiting review · " + kept.length),
-            drafts.length > 0 && h.span.children(drafts.length + (drafts.length === 1 ? " local draft" : " local drafts"))
+            h.strong.children("Awaiting review · " + rows.length),
+            drafts.length > 0 && h.span.children(drafts.length + (drafts.length === 1 ? " local draft" : " local drafts") +
+              (kept.length ? " · " + kept.length + " saved" : ""))
           ), Icon(h, ChevronRight))
       : rows.length === 0
       ? h.div.class("empty").children(

@@ -2,31 +2,13 @@ import { Effect, Queue, Schema, Stream } from "effect"
 import { Subscription } from "effect/ui"
 import { VoiceCaptureService } from "../../../../packages/audio/browser/index.ts"
 import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
-import { DAY, requireOwner, send } from "../review/Analysis.ts"
+import { requireOwner, send } from "../review/Analysis.ts"
+import { beginHistory } from "./LiveHistory.ts"
 
 const Grant = Schema.Struct({ token: Schema.String.check(Schema.isUUID(4)) })
 const Frame = Schema.Struct({ sequence: Schema.Int, transcript: Schema.NullOr(Schema.String) })
 const Closed = Schema.Struct({ closed: Schema.Literal(true), frames: Schema.Int })
 const windowMs = 6_000
-const prefix = "somna.voice.live.v1:"
-
-// Carry evidence across discard without retaining audio, words or the server grant.
-function beginHistory(ownerId: string, id: string) {
-  const started = Date.now()
-  const scope = prefix + ownerId + ":"
-  for (const key of Object.keys(localStorage)) {
-    if (key.startsWith(scope) && Number(key.slice(scope.length).split(":")[0]) <= started - 30 * DAY) {
-      localStorage.removeItem(key)
-    }
-  }
-  const key = scope + started + ":" + id
-  const frames: Array<{ from: number; to: number; received: boolean }> = []
-  const save = (closed = false) => localStorage.setItem(key, JSON.stringify({
-    purpose: "transcribe", recipient: location.origin, frames, closed
-  }))
-  save()
-  return { frames, save }
-}
 
 /** Borrow the active track. A separate encoder makes each window independently
  * decodable. Stopping the preview must never stop or restart the local recorder. */

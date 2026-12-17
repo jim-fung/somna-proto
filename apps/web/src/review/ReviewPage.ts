@@ -27,7 +27,7 @@ export const ReviewPage = Html.component({
 }).make({
   init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
-    Loaded: ($, { item, permissions, online }) => ({ ...initial, item, permissions, online, loading: false }),
+    Loaded: ($, { item, permissions, online, liveSummary }) => ({ ...initial, item, permissions, online, liveSummary, loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     Failed: ($, { reason, uncertain }) => $.evolve({
       error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
@@ -41,9 +41,11 @@ export const ReviewPage = Html.component({
     UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
     UpdatedTags: ($, { tags }) => edit($.model, { tags }),
     UpdatedTranscript: ($, { text }) => ({
-      ...edit($.model, { transcript: text }), edited: !!text.trim(), permanent: false
+      ...edit($.model, { transcript: text }), edited: true, permanent: false
     }),
-    UpdatedTone: ($, { text }) => edit($.model, { tone: text, toneApproved: false }),
+    RemovedTranscript: ($) => ({ ...edit($.model, { transcript: "" }), edited: false, permanent: false }),
+    UpdatedTone: ($, { text }) => ({ ...edit($.model, { tone: text, toneApproved: false }), editingTone: true }),
+    DismissedTone: ($) => ({ ...edit($.model, { tone: "", toneApproved: false }), editingTone: false }),
     ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
     TogglePermanent: ($) => $.evolve({ permanent: $.model.edited && !$.model.permanent }),
     UpdatedDays: ($, { days }) => $.evolve({ days }),

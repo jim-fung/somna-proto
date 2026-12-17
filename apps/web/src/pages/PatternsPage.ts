@@ -169,6 +169,7 @@ const mapNote = (graph: TagGraph): string => {
 
 const dreamsText = (count: number): string => `${count} ${count === 1 ? "dream" : "dreams"}`
 
+const hasContent = (entry: Dream) => !!(entry.text || entry.tags.length || entry.voice)
 const journalSummary = (dreams: ReadonlyArray<Dream>): string => {
   if (dreams.length === 0) return "No entries yet"
   const start = formatMonth(dreams[dreams.length - 1].createdAt)
@@ -260,7 +261,7 @@ export const PatternsPage = Html.component({
           AsyncResult.match(h.queries.dreams, {
             onInitial: () => h.p.class("hero-sub").children("Reading your entries…"),
             onFailure: () => h.p.class("hero-sub").children("Couldn't read the journal on this phone"),
-            onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value))
+            onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value.filter(hasContent)))
           })
         )
       ),
@@ -279,7 +280,7 @@ export const PatternsPage = Html.component({
               h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", PatternsMessage.ClickedRetry()).children("Try again")
             ),
           onSuccess: ({ value: entries }) => {
-            const value = entries.filter((entry) => entry.text || entry.tags.length || entry.voice)
+            const value = entries.filter(hasContent)
             if (value.length === 0) {
               return h.div.class("empty").children(
                 Reflection(h, { class: "empty-mark" }),

@@ -4,6 +4,7 @@ import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
 import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
+import { liveSummary } from "../capture/LiveHistory.ts"
 
 const Action = Schema.Literals(["keep", "later", "confirm", "discard"])
 const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
@@ -18,6 +19,7 @@ export const ReviewModel = Schema.Struct({
   dirty: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
   info: Schema.NullOr(Schema.String),
+  liveSummary: Schema.String,
   dialog: Schema.NullOr(Dialog),
   leaving: Schema.NullOr(Router.Attempt),
   saving: Schema.NullOr(Action),
@@ -30,6 +32,7 @@ export const ReviewModel = Schema.Struct({
   serial: Schema.Number,
   suggestion: Schema.NullOr(Schema.Struct({ purpose: Purpose, value: Schema.String })),
   edited: Schema.Boolean,
+  editingTone: Schema.Boolean,
   permanent: Schema.Boolean,
   days: Days,
   previewAt: Schema.Number,
@@ -39,7 +42,7 @@ export const ReviewModel = Schema.Struct({
 export type ReviewModel = typeof ReviewModel.Type
 
 export const Message = UiSchema.TaggedEnum({
-  Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean },
+  Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean, liveSummary: Schema.String },
   Failed: { reason: Schema.String, uncertain: Schema.Boolean },
   CleanupPending: { action: Schema.Literals(["confirm", "discard"]) },
   Reload: {},
@@ -50,6 +53,8 @@ export const Message = UiSchema.TaggedEnum({
   UpdatedTags: { tags: Schema.Array(Schema.String) },
   UpdatedTranscript: { text: Schema.String },
   UpdatedTone: { text: Schema.String },
+  RemovedTranscript: {},
+  DismissedTone: {},
   ApprovedTone: {},
   TogglePermanent: {},
   UpdatedDays: { days: Days },
@@ -76,7 +81,7 @@ export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, online: false, language: "auto",
   permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
-  edited: false, permanent: false, days: 30, previewAt: 0, uncertain: false, cleanup: null
+  liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, previewAt: 0, uncertain: false, cleanup: null
 }
 
 export const finalContent = (model: ReviewModel, item: VoiceItem) => {
@@ -113,7 +118,10 @@ export class Load extends Command.Service<Load>()("somna/review/Load", {
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
     Effect.tryPromise(() => voice.get(ownerId, id)).pipe(Effect.match({
-      onSuccess: (item) => Message.Loaded({ item, permissions: permissions(ownerId), online: navigator.onLine }),
+      onSuccess: (item) => Message.Loaded({
+        item, permissions: permissions(ownerId), online: navigator.onLine,
+        liveSummary: item ? liveSummary(ownerId, item.id, item.durationMs) : ""
+      }),
       onFailure: (failure) => failed(failure.cause)
     }))))
 }
