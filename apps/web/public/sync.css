@@ -44,6 +44,7 @@
 /* --- Conflicts: current, alternatives, and the combined version ----------- */
 
 .sy-conflict {
+  scroll-margin-block-end: 6rem;
   display: flex; flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
@@ -66,7 +67,8 @@
 .sy-side-text {
   font-family: var(--font-read); font-size: var(--text-base); line-height: 1.5;
   color: var(--ink);
-  white-space: pre-wrap; overflow-wrap: break-word;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  max-block-size: 35vh; overflow-y: auto;
 }
 .sy-side-tags {
   display: flex; flex-wrap: wrap; gap: .4rem;

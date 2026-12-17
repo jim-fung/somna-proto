@@ -9,7 +9,7 @@ import {
   type SyncRecord,
   type SyncValue
 } from "../../../../packages/domain/src/sync.ts"
-import { firstLine, normalizeTags } from "../domain/Dream.ts"
+import { DREAM_LIMITS, normalizeTags } from "../../../../packages/domain/src/dream.ts"
 import {
   countConflicts,
   DownloadMedia,
@@ -41,6 +41,7 @@ const Resolve = (ownerId: string, record: SyncRecord, version: number, value: Sy
 
 const Combined = Schema.Struct({
   id: Schema.String,
+  version: Schema.Number,
   text: Schema.String,
   tags: Schema.Array(Schema.String)
 })
@@ -86,18 +87,25 @@ const combinedValue = (record: SyncRecord, text: string, tags: ReadonlyArray<str
   return base
 }
 
-const canSave = (text: string, tags: ReadonlyArray<string>): boolean => text.trim() !== "" || tags.length > 0
+const combineError = (combined: typeof Combined.Type, version: number) => {
+  if (combined.version !== version) return "Another version arrived. Copy any words you want to keep, then cancel and compare again."
+  if (combined.tags.length > DREAM_LIMITS.maxTags) return `Choose up to ${DREAM_LIMITS.maxTags} tags.`
+  if (combined.text.length > DREAM_LIMITS.textMaxLength) return `Shorten the text to ${DREAM_LIMITS.textMaxLength} characters.`
+  if (!combined.text.trim() && !combined.tags.length) return "Write something or choose a tag before saving."
+  return null
+}
 
-/** One side of a conflict, in a few lines. */
+/** Differences can be in the last paragraph or only in the tone approval. */
 const side = (h: Html.H<typeof SyncPanelMessage.Type>, title: string, value: SyncValue) => {
-  const kind = kindOf(value)
   const text = textOf(value)
   const tags = tagsOf(value)
+  const voice = value.dream?.voice ?? value.recording
   return h.div.class("sy-side").children(
     h.h4.class("sy-side-title").children(title),
-    h.p.class("sy-side-text").children(
-      kind === "none" ? "No words in this version." : text.trim() === "" ? "No words in this version." : firstLine(text, 240)
-    ),
+    h.p.class("sy-side-text").children(text.trim() || "No personal notes in this version."),
+    !!voice?.transcript && h.p.class("sy-side-text").children("Transcript · ", voice.transcript),
+    !!voice?.tone && h.p.class("settings-help").children(
+      value.recording && !value.recording.toneApproved ? "Suggested tone · " : "Approved tone · ", voice.tone),
     tags.length > 0 && h.div.class("sy-side-tags").children(tags.map((tag) => h.span.class("mn-tag").children(tag)))
   )
 }
@@ -137,7 +145,7 @@ export const SyncPanel = Html.component({
       const record = conflictIn($.model.status, id)
       return record === null
         ? $.model
-        : $.set({ ...$.model, combined: { id, text: textOf(valueOf(record)), tags: [...unionTags(record)] } })
+        : $.set({ ...$.model, combined: { id, version: record.version, text: textOf(valueOf(record)), tags: [...unionTags(record)] } })
     },
     UpdatedCombinedText: ($, { text }) =>
       $.model.combined === null ? $.model : { ...$.model, combined: { ...$.model.combined, text } },
@@ -146,7 +154,7 @@ export const SyncPanel = Html.component({
     ClickedSaveCombined: ($) => {
       const combined = $.model.combined
       const record = conflictIn($.model.status, combined?.id ?? "")
-      if (combined === null || record === null || !canSave(combined.text, combined.tags)) return $.model
+      if (combined === null || record === null || combineError(combined, record.version)) return $.model
       return $.set({ ...$.model, combined: null }).run(
         Resolve($.props.ownerId, record, record.version, combinedValue(record, combined.text.trim(), normalizeTags(combined.tags)))
       )
@@ -205,6 +213,7 @@ export const SyncPanel = Html.component({
       ),
       conflicts.map((record) => {
         const open = combined !== null && combined.id === record.id
+        const issue = open ? combineError(combined, record.version) : null
         const kind = kindOf(valueOf(record))
         return h.article.key(record.id).class("sy-conflict").children(
           h.p.class("sy-conflict-kind").children(kind === "dream" ? "Dream" : "Recording notes"),
@@ -223,6 +232,9 @@ export const SyncPanel = Html.component({
             Button(h, { variant: "quiet", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedCombine({ id: record.id }) }).children("Combine")
           ),
           open && h.div.class("sy-combine").children(
+            [record, ...record.conflicts].some((v) => v.dream?.voice || v.recording?.tone || v.recording?.transcript) && h.p.class("settings-help").children(
+              "Combining changes only your words and tags. The current transcript and tone choice stay as shown."
+            ),
             TextArea(h, {
               key: "combined",
               label: kind === "dream" ? "Combined dream" : "Combined notes",
@@ -238,17 +250,17 @@ export const SyncPanel = Html.component({
               label: "Tags for the combined version",
               onToggle: (value) => SyncPanelMessage.ToggledCombinedTags({ value })
             }),
-            !canSave(combined.text, combined.tags) && Notice(h, {
+            issue !== null && Notice(h, {
               tone: "error",
               alert: true,
-              children: ["Write something or choose a tag before saving."]
+              children: [issue]
             }),
             h.div.class("sy-media-actions").children(
               Button(h, { variant: "ghost", size: "sm", onPress: SyncPanelMessage.CancelledCombine() }).children("Cancel"),
               Button(h, {
                 variant: "primary",
                 size: "sm",
-                disabled: !canSave(combined.text, combined.tags),
+                disabled: issue !== null,
                 onPress: SyncPanelMessage.ClickedSaveCombined()
               }).children("Save combined")
             )
