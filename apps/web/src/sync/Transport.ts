@@ -7,6 +7,8 @@ import {
 import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
 import { BackupStatus, PolicyPreview, PolicyState, type Policy } from "../../../../packages/domain/src/retention.ts"
 
+import { WipeReport, type CheckWipes } from "../../../../packages/domain/src/wipes.ts"
+
 export class SyncFailure extends Error {
   constructor(readonly status: number) { super("Sync request failed") }
 }
@@ -159,6 +161,7 @@ export function transport(ownerId: string, signal: AbortSignal) {
       localStorage.setItem(epochKey, next)
       epoch = next
     },
+    wipes: (entries: typeof CheckWipes.Type) => read(Schema.Array(WipeReport), "wipes", post(entries)),
     settings: () => read(PolicyState, "privacy"),
     preview: (policy: Policy) => read(PolicyPreview, "preview", post(policy)),
     configure: (preview: PolicyPreview) => read(PolicyState, "configure", post({ ...preview, impacts: [] })),

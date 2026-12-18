@@ -140,7 +140,7 @@ async function sweep(db: Database, epoch: number, ownerId: string) {
 }
 
 /** The cursor, every unsent intent with its current value, the kept audio and the open conflicts. */
-export async function state(db: Database, epoch: number, ownerId: string): Promise<ReplicaState> {
+export async function state(db: Database, epoch: number, ownerId: string, keys: VoiceKeys | null): Promise<ReplicaState> {
   const deadlines = await sweep(db, epoch, ownerId)
   const cursor: { cursor: number } | undefined = await db.get("SELECT cursor FROM replica_cursor WHERE owner_id = ?", ownerId)
   // An action whose intent was replaced or answered no longer travels with anything.
@@ -232,8 +232,32 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
      ORDER BY c.id`,
     ownerId,
   )
+  // A committed SQL deletion alone cannot confirm the separate IndexedDB cleanup.
+  const receipts: Array<{ id: string; recordedAt: number; pending: number; absent: number }> = await db.all(
+    `SELECT e.id, e.removed_recording_at AS recordedAt, e.wipe_pending AS pending,
+      (NOT EXISTS (SELECT 1 FROM recordings WHERE id = e.id) AND
+       NOT EXISTS (SELECT 1 FROM voice_chunks WHERE recording_id = e.id)) AS absent
+     FROM replica_entities e WHERE owner_id = ? AND wiped = 1 AND removed_recording_at IS NOT NULL
+     ORDER BY removed_recording_at DESC, id`, ownerId,
+  )
+  const names = receipts.length && keys ? await keys.names().then(names => new Set(names)).catch(() => null) : null
+  if (keys && names) {
+    for (const row of receipts) {
+      const key = voiceKeyName(ownerId, row.id)
+      if (!row.absent || !names.has(key)) continue
+      // Only retry a stranded key after the durable wipe, never a current copy.
+      try {
+        await finishRemoval(keys, ownerId, row.id)
+        names.delete(key)
+      } catch { /* Leave this device unconfirmed. */ }
+    }
+  }
   return {
     ...deadlines,
+    wipes: receipts.map(row => ({
+      id: row.id, recordedAt: row.recordedAt, pending: row.pending === 1,
+      local: row.absent === 1 && names !== null && !names.has(voiceKeyName(ownerId, row.id)),
+    })),
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,
@@ -354,6 +378,10 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
   }
 
   await replicaQueue.setEntity(tx, ownerId, record.id, { version: record.version, wiped: isWiped, ready: audioExpired ? false : record.ready })
+  if (record.wiped) {
+    await tx.run("UPDATE replica_entities SET removed_recording_at = COALESCE(removed_recording_at, ?) WHERE owner_id = ? AND id = ?",
+      record.dream?.createdAt ?? 0, ownerId, record.id)
+  }
   await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, record.id)
   if (record.conflicts.length > 0 && life?.trash === undefined) {
     // The server keeps both versions under one record; the page shows them until the person chooses.

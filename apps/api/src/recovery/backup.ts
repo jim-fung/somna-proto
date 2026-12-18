@@ -93,5 +93,17 @@ export function backups(directory: string, key: Uint8Array) {
     try { return await inspect(ledger.tag(owner)) }
     catch { return empty("blocked") }
   }
-  return { status, create, verify, inspect, ...ledger }
+  // Read only the authenticated active inventory, never restore its audio.
+  function audioInventory(owner: string) {
+    try {
+      const account = ledger.tag(owner)
+      const boundary = ledger.read(account)
+      if (!boundary.current) return boundary.seq ? "pending" as const : "none" as const
+      const generation = ledger.generation(account)
+      const snapshot = Schema.decodeUnknownSync(Snapshot)(JSON.parse(generation.read("journal.bin").toString()))
+      if (snapshot.owner !== owner || snapshot.media.length !== generation.current.recordings) throw boundaryFailure()
+      return new Set(snapshot.media.map(m => m.id))
+    } catch { return "blocked" as const }
+  }
+  return { status, create, verify, inspect, audioInventory, ...ledger }
 }

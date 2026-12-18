@@ -134,5 +134,6 @@ export async function openAudio(path: string, master: Uint8Array) {
       await tx.run("DELETE FROM transfers WHERE owner=?", [owner])
     }).immediate()
   }
-  return { manifest, put, complete, download, drop, sweep, forgetOwner, close: () => db.close() }
+  const has = async (owner: string, id: string) => !!await find(owner, id)
+  return { manifest, put, complete, download, drop, has, sweep, forgetOwner, close: () => db.close() }
 }

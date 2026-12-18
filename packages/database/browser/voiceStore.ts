@@ -502,7 +502,7 @@ export async function confirm(
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
       await tx.run("DELETE FROM recordings WHERE id = ? AND owner_id = ?", id, ownerId)
       // The audio is gone for good here, and the entry just saved tells the server so.
-      await replicaQueue.queueWipe(tx, ownerId, id)
+      await replicaQueue.queueWipe(tx, ownerId, id, row.created_at)
       // Local confirmation receipts can share the same item revision on
       // different devices. Their server operations must remain distinct.
       if (moveToTrash) {
@@ -557,7 +557,7 @@ export async function discard(db: Database, epoch: number, keys: VoiceKeys, owne
       // A kept recording may have reached the server. Its removal is published
       // and takes the place of any upload still queued. A discarded draft never left.
       if (row.state === "kept") {
-        await replicaQueue.queueWipe(tx, ownerId, id)
+        await replicaQueue.queueWipe(tx, ownerId, id, row.created_at)
         await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
       }
     })

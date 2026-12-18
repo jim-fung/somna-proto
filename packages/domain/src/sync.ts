@@ -1,3 +1,4 @@
+import { LocalWipe, WipeReport } from "./wipes.ts"
 import { Schema } from "effect"
 import { DreamSchema, DREAM_LIMITS } from "./dream.ts"
 import { VoiceItem } from "./voice.ts"
@@ -59,7 +60,7 @@ export type MediaState = typeof MediaState.Type
 
 export const ReplicaState = Schema.Struct({
   clockUncertain: Schema.Boolean,
-  nextExpiry: Count, expiredIds: Schema.Array(Id),
+  nextExpiry: Count, expiredIds: Schema.Array(Id), wipes: Schema.Array(LocalWipe),
   cursor: Count, pending: Schema.Array(SyncOperation), media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord)
 })
 export type ReplicaState = typeof ReplicaState.Type
@@ -70,6 +71,7 @@ export const SyncStatus = Schema.Struct({
   clockUncertain: Schema.optionalKey(Schema.Boolean),
   phase: Schema.Literals(["checking", "offline", "auth", "failed", "current"]),
   pending: Count, lastChecked: Count, policy: DownloadPolicy,
+  wipes: Schema.Array(LocalWipe), reports: Schema.Array(WipeReport),
   media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord), message: Schema.String, transferring: Schema.String
 })
 export type SyncStatus = typeof SyncStatus.Type

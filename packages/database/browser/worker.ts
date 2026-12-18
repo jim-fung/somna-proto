@@ -180,7 +180,7 @@ class JournalStore extends Context.Service<
           discard: (ownerId, id, expectedRevision) => withKeys((keys) => voice.discard(db, epoch, keys, ownerId, id, expectedRevision)).pipe(Effect.asVoid),
         },
         replica: {
-          state: (ownerId) => attempt(() => replica.state(db, epoch, ownerId)),
+          state: (ownerId) => attempt(() => replica.state(db, epoch, ownerId, keys)),
           receive: (ownerId, page) => withKeys((keys) => replica.receive(db, epoch, keys, ownerId, page)).pipe(Effect.asVoid),
           ack: (ownerId, operation, record) => withKeys((keys) => replica.ack(db, epoch, keys, ownerId, operation, record)).pipe(Effect.asVoid),
           download: (ownerId, id, step) => withKeys((keys) => replica.download(db, epoch, keys, ownerId, id, step)),

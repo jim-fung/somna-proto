@@ -4,7 +4,9 @@ import type { Kysely } from "kysely"
 import type { DatabaseSchema } from "../../../../packages/database/server/index.ts"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
-import { type AccountsService } from "../accounts.ts"
+import type { AuthService } from "../../../../packages/auth/src/index.ts"
+import { CheckWipes } from "../../../../packages/domain/src/wipes.ts"
+import { checkWipes } from "./wipes.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
 import { openAudio, TransferError } from "./audio.ts"
@@ -61,7 +63,7 @@ async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Req
 
 /** All metadata, including history, uses the account read from Better Auth.
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
-export function syncApi(config: ApiConfigService, accounts: AccountsService, db: Kysely<DatabaseSchema>, journal: JournalPort,
+export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<DatabaseSchema>, journal: JournalPort,
   keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean) {
   const archive = backups(config.dataDirectory, keys.recovery)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
@@ -73,8 +75,8 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
     idleTimeout: 120
   }
   async function identity(headers: Headers) {
-    const exit = await Effect.runPromiseExit(accounts.current(headers))
-    if (Exit.isSuccess(exit)) return exit.value.user.id
+    const exit = await Effect.runPromiseExit(auth.session(headers))
+    if (Exit.isSuccess(exit) && exit.value) return exit.value.user.id
     return null
   }
   function notify(owner: string) {
@@ -219,6 +221,14 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
             return jsonResponse({ ...page, baseline: await journal.training(owner) }, 200)
           }
           return jsonResponse(page, 200)
+        })
+      }
+      if (route === "wipes" && method === "POST") {
+        const checks = await payload(request, CheckWipes)
+        return await authorized(async () => {
+          const session = await Effect.runPromise(auth.session(request.headers))
+          if (session?.user.id !== owner) return denied(401)
+          return jsonResponse(await checkWipes(db, journal, audio, archive, owner, session.sessionId, checks), 200)
         })
       }
       if (route === "privacy" && method === "GET") {

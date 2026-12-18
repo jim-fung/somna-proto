@@ -55,6 +55,7 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
       if (!registered) throw new Denied(409)
       await registry.close(tx, owner)
       await tx.deleteFrom("somna_voice_limit").where("owner", "=", owner).execute()
+      await tx.deleteFrom("somna_wipe_ack").where("owner", "=", owner).execute()
       await tx.deleteFrom("somna_voice_job").where("owner", "=", owner).execute()
       await forgetCodes(tx, row.email)
       await outbox(config.dataDirectory, row.email)

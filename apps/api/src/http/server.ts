@@ -3,7 +3,6 @@ import { join } from "node:path"
 import { Database } from "../../../../packages/database/server/index.ts"
 import { Auth } from "../../../../packages/auth/src/index.ts"
 import { accountRoutes } from "../accountRoutes.ts"
-import { Accounts } from "../accounts.ts"
 import { ApiConfig } from "../config.ts"
 import { syncApi, type SocketSession } from "../sync/api.ts"
 import { openJournal } from "../sync/journal.ts"
@@ -42,7 +41,6 @@ export const HttpServerLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const config = yield* ApiConfig
     const { port, host, origin, tls, dataDirectory } = config
-    const accounts = yield* Accounts
     const { kysely } = yield* Database
     const auth = yield* Auth
     const router = yield* HttpRouter
@@ -59,7 +57,7 @@ export const HttpServerLive = Layer.effectDiscard(
       (db) => Effect.promise(() => db.close())
     )
     const sync = yield* Effect.acquireRelease(
-      Effect.sync(() => syncApi(config, accounts, kysely, journal, keys, location.path, location.epoch, location.adopted)),
+      Effect.sync(() => syncApi(config, auth, kysely, journal, keys, location.path, location.epoch, location.adopted)),
       (service) => Effect.promise(() => service.close())
     )
 

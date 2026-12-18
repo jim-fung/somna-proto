@@ -282,6 +282,16 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "resumable-recording-downloads",
     sql: "ALTER TABLE replica_media ADD COLUMN transfer TEXT",
   },
+  {
+    id: 11,
+    name: "audio-removal-receipts",
+    sql: `
+      ALTER TABLE replica_entities ADD COLUMN removed_recording_at INTEGER;
+      UPDATE replica_entities SET removed_recording_at = 0 WHERE wiped = 1 AND NOT EXISTS (
+        SELECT 1 FROM lifecycle l WHERE l.owner_id = replica_entities.owner_id AND l.id = replica_entities.id AND l.purged = 1
+      );
+    `,
+  },
 ]
 
 interface EntryColumns {

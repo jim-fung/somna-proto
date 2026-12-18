@@ -123,6 +123,66 @@ const side = (h: Html.H<typeof SyncPanelMessage.Type>, title: string, value: Syn
   )
 }
 
+const backupText = {
+  none: "No active backup.",
+  pending: "Replacement pending. Prior backup blocked.",
+  blocked: "Backup status unavailable.",
+  excluded: "Audio absent from the current backup.",
+  included: "Audio still listed in the active backup. Check backup settings."
+}
+const jobText = {
+  reserved: "Reserved. Dispatch pending.",
+  not_sent: "Not sent to the processor.",
+  dispatched: "Sent. Work may still be running.",
+  uncertain: "Possibly sent. Completion unconfirmed.",
+  completed: "Processing completed. No separate deletion receipt."
+}
+
+const receiptTime = (at: number) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+
+// The title and receipt survive removal of the underlying recording. Never
+// infer that an offline device caught up from a successful server response.
+function removalHistory(h: Html.H<typeof SyncPanelMessage.Type>, state: SyncStatus) {
+  const reports = new Map(state.reports.map(r => [r.id, r]))
+  return h.div.children(
+    h.h3.class("sy-heading").children("Audio removal receipts"),
+    h.p.class("settings-help").children("Each device reports for itself. Unconfirmed devices may still have a copy."),
+    state.wipes.map(w => {
+      const report = reports.get(w.id)
+      const jobs = report?.jobs.filter(job => job.expires_at > Date.now()) ?? []
+      return h.details.key(w.id).class("sy-version").children(
+        h.summary.class("sy-version-summary").children(
+          h.span.class("sy-version-time").children(w.recordedAt ? receiptTime(w.recordedAt) : "Recording", " · ", w.id.slice(0, 8)),
+          h.span.class("sy-version-title").children(w.local ? "Removed here" : "Local removal unconfirmed")
+        ),
+        h.div.class("sy-version-body").children(
+          h.p.class("settings-help").children(w.local ? "This device confirmed the audio and its key are gone."
+            : "This device has not verified removal of both the audio and its key."),
+          !report && h.p.class("settings-help").children(w.pending
+            ? "Waiting for delivery confirmation. Server playback and other copies are unconfirmed."
+            : "Server, devices, processors and backup status unavailable. Check again after sync."),
+          report && h.div.children(
+            h.p.class("settings-help").children("Checked ", receiptTime(report.checkedAt), " · Server received the wipe. Playback blocked. ",
+              report.server === "removed" ? "Server audio removal confirmed."
+                : report.server === "failed" ? "Server audio cleanup failed. Only remaining audio will retry on sync."
+                : "Server storage removal unconfirmed."),
+            report.devices.length === 0 && h.p.class("settings-help").children("No registered device receipts."),
+            report.devices.map(d => h.p.class("settings-help").children(d.label, d.current ? " (this device)" : d.active ? "" : " (revoked)",
+              " · ", d.confirmedAt ? "Removal confirmed " + receiptTime(d.confirmedAt) : "Removal unconfirmed")),
+            h.p.class("settings-help").children("Backup · ", backupText[report.backup]),
+            jobs.length === 0 && h.p.class("settings-help").children(report.requested
+              ? "Processing · Requested. Outcome evidence expired or unavailable."
+              : "Processing · No request registered for this recording."),
+            jobs.map(j => h.p.class("settings-help").children(
+              j.purpose === "tone" ? "Vocal tone" : "Transcription", " · ", j.recipient, " · ", j.withdrawn_at ? "Withdrawal requested. " : "", jobText[j.phase],
+              " Evidence expires ", receiptTime(j.expires_at), "."))
+          )
+        )
+      )
+    })
+  )
+}
+
 /**
  * Sync for one account on this phone, as a Settings block: where it stands,
  * what is waiting, which recordings this phone keeps, and the changes that
@@ -194,6 +254,7 @@ export const SyncPanel = Html.component({
           onPress: SyncPanelMessage.ClickedRetry()
         }).children("Retry")
       ),
+      status && status.wipes.length > 0 && removalHistory(h, status),
       h.h3.class("sy-heading").children("Offline recordings"),
       h.p.class("settings-help").children(
         "Choose what downloads to this device. Recent covers the last seven days. Removing a download keeps the original."

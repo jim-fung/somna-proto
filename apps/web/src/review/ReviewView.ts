@@ -207,7 +207,9 @@ const finished = (h: H, model: ReviewModel, ownerId: string) => h.div.class("emp
     : model.outcome === "later"
     ? "You'll find this recording under Awaiting review in your Logbook."
     : model.rescued ? "Saved without audio at the original recording time. The draft audio was discarded."
-    : "Audio removed from this device. Synced copies are removed as each device reconnects."),
+    : "Audio removed from this device. Other copies require separate confirmation."),
+  (model.outcome === "confirm" || model.outcome === "discard" || model.outcome === "trash") &&
+    h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.Settings.href()).children("View synced audio receipts", Icon(h, ChevronRight)),
   model.outcome === "trash" && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Settings.href())
     .children("View Recently Deleted", Icon(h, ChevronRight)),
   model.dreamId && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Dream.href({ params: { id: model.dreamId } }))

@@ -17,7 +17,7 @@ const initial = (owner: string): SyncStatus => {
     if (Schema.is(DownloadPolicy)(saved)) policy = saved
   } catch { /* Local defaults remain usable when preferences cannot be saved. */ }
   return { phase: navigator.onLine ? "checking" : "offline", pending: 0, lastChecked: 0, media: [],
-    conflicts: [], policy, message: "", transferring: "" }
+    conflicts: [], wipes: [], reports: [], policy, message: "", transferring: "" }
 }
 
 type Observer = { owner: string; show: (state: SyncStatus) => void }
@@ -53,6 +53,7 @@ class Coordinator {
   private analysis: AbortController | null = null
   private again = false
   private failures = 0
+  private readonly lastReceiptCheck = new Map<string, number>()
 
   constructor(readonly owner: string) {
     this.status = initial(owner)
@@ -142,7 +143,7 @@ class Coordinator {
     }
     const training = await trainingState(this.owner)
     const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
-    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media, conflicts: state.conflicts })
+    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media, conflicts: state.conflicts, wipes: state.wipes })
     return state
   }
 
@@ -174,7 +175,11 @@ class Coordinator {
         await replica.receive(this.owner, page)
         this.refresh([...page.records.map(record => record.id), ...(replacement ? ["training", "policy"] : policyChanged ? ["policy"] : [])])
       }
-      if (replacement && page.epoch) wire.acknowledgeBaseline(page.epoch)
+      if (replacement && page.epoch) {
+        this.lastReceiptCheck.clear()
+        this.show({ reports: [] })
+        wire.acknowledgeBaseline(page.epoch)
+      }
     }
     try {
       const first = await this.snapshot()
@@ -241,6 +246,25 @@ class Coordinator {
       if (transferred || writes.length) await pull(state.cursor)
       wire.guard()
       const final = await this.snapshot()
+      // Acknowledge only after local SQL and key removal. Missing devices
+      // remain unconfirmed. Keep sync available if a report cannot be read.
+      const reports = new Map(this.status.reports.map(r => [r.id, r]))
+      const last = (id: string) => this.lastReceiptCheck.get(id) ?? -Infinity
+      const due = final.wipes.filter(w => last(w.id) < performance.now() - 60_000)
+        .sort((a, b) => last(a.id) - last(b.id)).slice(0, 24)
+      if (due.length) {
+        try {
+          const fresh = await wire.wipes(due.map(({ id, local }) => ({ id, local })))
+          for (const check of due) {
+            this.lastReceiptCheck.set(check.id, performance.now())
+            reports.delete(check.id)
+          }
+          for (const report of fresh) reports.set(report.id, report)
+          this.show({ reports: [...reports.values()] })
+        } catch (error) {
+          if (signal.aborted || error instanceof SyncFailure && [401, 403].includes(error.status)) throw error
+        }
+      }
       for (const id of this.requested) if (!final.media.some((m) => m.id === id)) this.requested.delete(id)
       if (failed) throw new SyncFailure(503)
       this.failures = 0
