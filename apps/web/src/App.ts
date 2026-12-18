@@ -24,6 +24,7 @@ import { LogbookPage } from "./pages/LogbookPage.ts"
 import { PatternsPage, patternsLayers } from "./pages/PatternsPage.ts"
 import { SettingsPage } from "./pages/SettingsPage.ts"
 import { AppRoute } from "./routes.ts"
+import { FirstRun } from "./install/FirstRun.ts"
 import { PreferencesProvider, preferencesLayers } from "./settings/Preferences.ts"
 
 // A soft keyboard can resize only the visual viewport. Keep the active
@@ -117,6 +118,10 @@ const AccountGate = Html.component({
       // Keep wake capture and recording quiet, including missed-cue notifications.
       privatePage && h.props.route._tag !== "Capture" && h.props.route._tag !== "Record" &&
         !(h.props.route._tag === "Home" && h.props.sleep) && Cues(h, { key: "cues", props: { ownerId } }),
+      // Sign-in can resume an earlier route. Never interrupt capture or a review.
+      (route._tag === "Logbook" || route._tag === "Trainer" || route._tag === "Patterns" ||
+        (route._tag === "Home" && !h.props.sleep)) &&
+        FirstRun(h, { key: "first-run", props: { ownerId } }),
       AppRoute.match(h.props.route, {
         // Home is Capture during sleep hours and the Logbook the rest of the time.
         Home: () =>
