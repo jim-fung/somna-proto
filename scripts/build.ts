@@ -2,6 +2,7 @@
 /**
  * Builds the installed client into dist/:
  *   dist/main.js       from apps/web/src/main.ts            (browser ESM)
+ *   dist/timeline.js   from apps/web/src/patterns/graphic.ts (optional browser ESM)
  *   dist/db-worker.js  from packages/database/browser/worker.ts (browser ESM)
  *   everything in apps/web/public/ (index.html, styles, fonts, manifest, icons)
  * then runs scripts/offline.ts, which adds the Turso WASM assets and dist/sw.js.
@@ -36,11 +37,12 @@ interface Bundle {
 
 const bundles: ReadonlyArray<Bundle> = [
   { entry: "apps/web/src/main.ts", root: "apps/web/src", output: "dist/main.js" },
+  { entry: "apps/web/src/patterns/graphic.ts", root: "apps/web/src/patterns", output: "dist/timeline.js" },
   { entry: "packages/database/browser/worker.ts", root: "packages/database/browser", output: "dist/db-worker.js" },
 ]
 
-/** Files the installed client cannot run without, whichever thread owns them. */
-const required: ReadonlyArray<string> = ["dist/main.js", "dist/db-worker.js", "dist/index.html", "dist/sw.js"]
+/** A complete release also precaches the independently loaded timeline. */
+const required: ReadonlyArray<string> = ["dist/main.js", "dist/timeline.js", "dist/db-worker.js", "dist/index.html", "dist/sw.js"]
 
 const warnings: Array<string> = []
 
@@ -55,7 +57,7 @@ async function buildBundle(bundle: Bundle): Promise<void> {
     return
   }
   // The entry is named after the required output, so worker.ts becomes
-  // db-worker.js. Chunks and assets are hashed so the two builds never share a name.
+  // db-worker.js. Chunks and assets are hashed so the builds never share a name.
   const stem = basename(bundle.output, ".js")
   const result = await Bun.build({
     minify: { whitespace: true },

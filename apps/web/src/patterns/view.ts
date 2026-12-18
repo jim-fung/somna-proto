@@ -19,6 +19,7 @@ import {
 } from "./analysis.ts"
 import { PatternsMessage, type Selection } from "./messages.ts"
 import { sampleLabel } from "./samples.ts"
+import { Timeline } from "./Timeline.ts"
 
 /**
  * The cards of Patterns. Pure functions from one analysis to HTML; they hold
@@ -33,11 +34,14 @@ const chosen = (pressed: boolean): "true" | "false" => (pressed ? "true" : "fals
 
 const capitalise = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 
-const card = (h: H, id: string, title: string, ...body: ReadonlyArray<Part>) =>
-  h.section.class("pattern-card").attr("aria-labelledby", h.id(id)).children(
-    h.h2.class("pattern-heading").id(h.id(id)).children(title),
+const card = (h: H, id: string, title: string, ...body: ReadonlyArray<Part>) => {
+  // The fragment link must not expose the component's account-scoped key.
+  const heading = id === "pattern-sources" ? id : h.id(id)
+  return h.section.class("pattern-card").attr("aria-labelledby", heading).children(
+    h.h2.class("pattern-heading").id(heading).children(title),
     ...body
   )
+}
 
 const note = (h: H, text: string): Part => h.p.class("pattern-note").children(text)
 
@@ -360,33 +364,12 @@ export const comparisonCard = (h: H, analysis: Analysis) => {
   )
 }
 
-const TREND_W = 320
-const TREND_H = 110
-const TREND_BASE = 86
-const TREND_TOP = 10
-const TREND_MARGIN = 8
-
 /** The timeline: matching dreams per day, week or month, with the period before for comparison. */
 export const timelineCard = (h: H, analysis: Analysis) => {
   const { buckets, matching, selection, inPrevious } = analysis
   const current = buckets.map((bucket) => countIn(matching, bucket))
   const earlier = inPrevious.filter((dream) => matches(dream, selection))
   const previous = bucketsOf(analysis.previous).map((bucket) => countIn(earlier, bucket))
-  const tallest = Math.max(1, ...current, ...(selection.compare ? previous : []))
-  const slot = (TREND_W - TREND_MARGIN * 2) / Math.max(buckets.length, 1)
-  const barWidth = Math.max(2, slot * (selection.compare ? 0.36 : 0.7))
-  const bar = (index: number, count: number, cls: string, offset: number) =>
-    h.rect
-      .class(cls)
-      .attrs({
-        x: at(TREND_MARGIN + index * slot + offset),
-        y: at(TREND_BASE - (count / tallest) * (TREND_BASE - TREND_TOP)),
-        width: at(barWidth),
-        height: at((count / tallest) * (TREND_BASE - TREND_TOP)),
-        rx: "1.5"
-      })
-  const first = buckets[0]
-  const last = buckets[buckets.length - 1]
   const days = analysis.period.days
   const unit = days <= 7 ? "day" : days <= 182 ? "week" : "30 days"
   return card(
@@ -396,17 +379,14 @@ export const timelineCard = (h: H, analysis: Analysis) => {
     note(h, `${capitalise(countText(matching.length))} matching the chosen tags, per ${unit}.`),
     buckets.length === 0
       ? note(h, "No period to show.")
-      : h.svg
-          .class("pattern-trend")
-          .attr("aria-hidden", "true")
-          .attrs({ viewBox: `0 0 ${TREND_W} ${TREND_H}` })
-          .children(
-            selection.compare && previous.map((count, index) => bar(index, count, "pattern-trend-prev", 0)),
-            current.map((count, index) => bar(index, count, "pattern-trend-now", selection.compare ? barWidth : 0)),
-            h.line.class("pattern-trend-axis").attrs({ x1: String(TREND_MARGIN), y1: String(TREND_BASE), x2: String(TREND_W - TREND_MARGIN), y2: String(TREND_BASE) }),
-            h.svgText.class("pattern-trend-label").attrs({ x: String(TREND_MARGIN), y: "102" }).children(first?.label ?? ""),
-            h.svgText.class("pattern-trend-label").attrs({ x: String(TREND_W - TREND_MARGIN), y: "102", "text-anchor": "end" }).children(last?.label ?? "")
-          ),
+      : Timeline(h, {
+          key: "timeline",
+          props: {
+            current, previous: selection.compare ? previous : [],
+            first: buckets[0]?.label ?? "", last: buckets[buckets.length - 1]?.label ?? "",
+            sources: "pattern-sources"
+          }
+        }),
     h.ul.class("pattern-ticks").children(
       buckets.map((bucket, index) =>
         h.li.key(bucket.label).children(
