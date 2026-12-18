@@ -2,7 +2,7 @@ import { DUE_WINDOW_MS, type ReminderWindow } from "../../../../packages/domain/
 
 // Shared by the page and its worker. No journal keys, account identifiers,
 // push credentials or technique labels are accessible through this store.
-export type LocalWindow = ReminderWindow & { readonly until: number, readonly fingerprint: string }
+export type LocalWindow = ReminderWindow & { readonly until: number, readonly fingerprint: string, readonly renewAfter: number }
 type Ledger = LocalWindow & { claimed: number[], shown: number[] }
 
 const open = () => new Promise<IDBDatabase>((resolve, reject) => {

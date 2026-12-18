@@ -9,7 +9,7 @@ import {
   sameSigningKey, unsubscribeReminders
 } from "../../install/daytime-client.ts"
 import { daytimeSchedule } from "./schedule.ts"
-import { readTiming, writeTiming } from "./plan.ts"
+import { readTiming, timingKey, writeTiming } from "./plan.ts"
 import { accountForShown } from "./receipts.ts"
 
 export const ReminderStatus = Schema.Struct({
@@ -72,8 +72,11 @@ async function reconcile(owner: string, requested?: PushSubscription) {
   const expected = intent(owner)
   const stillCurrent = () => bound(owner) && expected === intent(owner)
   if (expected === removing) {
-    await unsubscribeReminders().catch(() => undefined)
+    await invalidateReminder()
+    await dismissReminders().catch(() => undefined)
     if (!navigator.onLine || !stillCurrent()) return report(owner, "removing")
+    await unsubscribeReminders().catch(() => undefined)
+    if (!stillCurrent()) return
     const old = await requestReminders(owner, { action: "status" })
     if (!stillCurrent()) return
     // Also advance the revision if a previous registration is still in flight.
@@ -129,6 +132,7 @@ async function reconcile(owner: string, requested?: PushSubscription) {
   }
   if (Notification.permission === "denied") {
     await cancel()
+    if (wanted && stillCurrent()) await unsubscribeReminders().catch(() => undefined)
     return report(owner, "denied")
   }
   if (!remote.publicKey) {
@@ -167,7 +171,7 @@ async function reconcile(owner: string, requested?: PushSubscription) {
     return report(owner, "expired")
   }
   if (!requested && local && local.channel === remote.channel && local.fingerprint === fingerprint &&
-      local.until - now > 86_400_000 &&
+      local.renewAfter > now &&
       sameTimes(local.times.filter(t => t > now), times.filter(t => t < local.until))) {
     return report(owner, remote.failed ? "unavailable" : "on", local)
   }
@@ -182,7 +186,10 @@ async function reconcile(owner: string, requested?: PushSubscription) {
   const current = readTiming(owner)
   if (current.remindersPaused || !sameTimes(times, daytimeSchedule(current, now))) return
   const until = Math.min(saved.until, push.expirationTime ?? saved.until)
-  const booking = { channel, until, times: times.filter(t => t < until), fingerprint }
+  // A short remaining session may cap every new booking at the same time.
+  // Avoid replacing it on every visit or bouncing changes between tabs.
+  const renewAfter = Math.max(now + 3_600_000, until - 86_400_000)
+  const booking = { channel, until, renewAfter, times: times.filter(t => t < until), fingerprint }
   localStorage.setItem(key, channel)
   await activateReminder(booking)
   if (!bound(owner) || intent(owner) !== channel) return invalidateReminder()
@@ -213,7 +220,11 @@ export async function changeReminders(owner: string, action: "enable" | "disable
     }
     await exclusive(() => reconcile(owner, push))
   } catch (error) {
-    if (error instanceof ReminderFailure && [401, 403].includes(error.status)) return report(owner, "signin")
+    if (!bound(owner)) return
+    if (error instanceof ReminderFailure && [401, 403, 422].includes(error.status)) {
+      await invalidateReminder().catch(() => undefined)
+      return report(owner, error.status === 422 ? "unconfigured" : "signin")
+    }
     if (typeof Notification !== "undefined" && Notification.permission === "denied") return report(owner, "denied")
     report(owner, navigator.onLine ? "unavailable" : "offline")
   }
@@ -221,4 +232,38 @@ export async function changeReminders(owner: string, action: "enable" | "disable
 
 export function planChanged(owner: string) {
   if (wantsReminders(owner)) void changeReminders(owner, "refresh")
+}
+
+/** Follows the unlocked account wherever the user is in the app. A refresh
+ * can reuse a current subscription, but never asks for permission. */
+export function startReminders(owner: string) {
+  const events = new AbortController()
+  const { signal } = events
+  const refresh = () => {
+    try {
+      if (!signal.aborted && (intent(owner) || observers.has(owner))) void changeReminders(owner, "refresh")
+    } catch { /* No persistent grant if the browser blocks storage. */ }
+  }
+  const visible = () => { if (!document.hidden) refresh() }
+  window.addEventListener("online", refresh, { signal })
+  window.addEventListener("offline", refresh, { signal })
+  window.addEventListener("pageshow", visible, { signal })
+  document.addEventListener("visibilitychange", visible, { signal })
+  window.addEventListener("storage", event => {
+    if (event.key === preferenceKey(owner) || event.key === timingKey(owner)) refresh()
+  }, { signal })
+  navigator.serviceWorker?.addEventListener("message", event => {
+    if (event.source !== navigator.serviceWorker.controller) return
+    if (event.data?.type === "SOMNA_SUBSCRIPTION_CHANGED" || event.data?.type === "SOMNA_REMINDER_SHOWN") refresh()
+  }, { signal })
+  void navigator.permissions?.query({ name: "notifications" }).then(permission => {
+    permission.addEventListener("change", refresh, { signal })
+  }).catch(() => undefined)
+  // Refresh the rolling schedule and recheck time zone changes during long visits.
+  const timer = setInterval(visible, 15 * 60_000)
+  visible()
+  return () => {
+    events.abort()
+    clearInterval(timer)
+  }
 }

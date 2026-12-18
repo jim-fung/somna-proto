@@ -1,6 +1,7 @@
 import { Effect, Queue, Schema, Stream } from "effect"
 import { Command, Subscription } from "effect/ui"
 import { JournalTag } from "../domain/Dream.ts"
+import { startReminders } from "../trainer/timing/background-runtime.ts"
 import { activate, changed } from "./Runtime.ts"
 
 export class RefreshJournal extends Command.Service<RefreshJournal>()("somna/sync/Refresh", {
@@ -16,6 +17,7 @@ export const SyncMessage = Schema.Literal("Changed")
 export const syncSession = (owner: string, session: string) =>
   Subscription.make("sync-session", [owner, session] as const, () =>
     Stream.callback<"Changed">(Effect.fnUntraced(function*(queue) {
+      yield* Effect.acquireRelease(Effect.sync(() => startReminders(owner)), (end) => Effect.sync(end))
       yield* Effect.acquireRelease(Effect.sync(() => activate(owner)), (end) => Effect.sync(end))
       yield* Effect.acquireRelease(Effect.sync(() => changed(owner, () => {
         Queue.offerUnsafe(queue, "Changed" as const)

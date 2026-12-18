@@ -48,9 +48,9 @@ const describe = (status: Status): readonly [string, string] => {
     case "home":
       return ["Add Somna to the home screen first", "Background reminders need Somna opened from the home screen. In the browser menu choose Add to Home Screen, open Somna from there and come back here."]
     case "offline":
-      return ["You are offline", "Reconnect, then check again to renew or change background reminders."]
+      return ["You are offline", "Changes take effect here right away. Somna updates delivery when you reconnect."]
     case "unconfigured":
-      return ["Not available right now", "This server has no approved delivery route yet. In-app cues remain available."]
+      return ["Not available right now", "This browser has no approved delivery route here yet. In-app cues remain available."]
     case "denied":
       return ["Notifications are blocked", "Allow notifications for Somna in the browser or system settings, then check again. Reminders still appear while Somna is open."]
     case "off":
