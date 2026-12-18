@@ -7,7 +7,7 @@ import { type AccountsService } from "../accounts.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
 import { openAudio, TransferError } from "./audio.ts"
-import { Digest, MAX_VOICE_BYTES, PART_BYTES, ReceiptRequest, SyncOperation } from "../../../../packages/domain/src/sync.ts"
+import { Digest, MAX_VOICE_BYTES, PART_BYTES, ReceiptRequest, SyncOperation, SyncWindow } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
 import { PolicyChange, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
 import type { Journal } from "./journal.ts"
@@ -206,9 +206,18 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
       if (stale && method !== "GET") return denied(409)
       if (route === "changes" && method === "GET") {
         const after = integer(url.searchParams.get("after"))
+        const continuation = request.headers.get("X-Somna-Window")
+        const resume = continuation === null ? undefined : Schema.decodeUnknownOption(SyncWindow)(JSON.parse(continuation))
+        if (resume && (stale || resume._tag === "None")) return denied(409)
         return await authorized(async () => {
           await expire(owner)
-          return jsonResponse({ ...await journal.changes(owner, stale ? 0 : after), epoch }, 200)
+          const page = await journal.changes(owner, stale ? 0 : after, epoch, resume?.value)
+          // The final catch-up read is a barrier. Capture training in this
+          // same writer turn so links and journal records agree on restore.
+          if (!page.more && !page.records.length && request.headers.get("X-Somna-Baseline") === "1") {
+            return jsonResponse({ ...page, baseline: await journal.training(owner) }, 200)
+          }
+          return jsonResponse(page, 200)
         })
       }
       if (route === "privacy" && method === "GET") {

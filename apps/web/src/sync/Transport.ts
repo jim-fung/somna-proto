@@ -35,7 +35,8 @@ export function transport(ownerId: string, signal: AbortSignal) {
     guard()
     const headers = new Headers(init?.headers)
     headers.set("X-Somna-Owner", ownerId)
-    headers.set("X-Somna-Epoch", epoch)
+    // Only the read barrier can look ahead to a replacement epoch.
+    if (!path.startsWith("changes?") || !headers.has("X-Somna-Epoch")) headers.set("X-Somna-Epoch", epoch)
     const result = await fetch("/api/sync/" + path, {
       ...init, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       redirect: "error", mode: "same-origin", credentials: "same-origin", cache: "no-store"
@@ -49,6 +50,48 @@ export function transport(ownerId: string, signal: AbortSignal) {
     guard()
     return Schema.decodeUnknownSync(schema)(json)
   }
+  // Build one atomic batch. A crash, expired continuation or epoch change
+  // discards this memory only. Neither the worker cursor nor write authority
+  // moves until a complete batch has been installed.
+  async function changes(after: number): Promise<ChangePage> {
+    let cursor = after
+    let readingEpoch = epoch
+    let replacing = false
+    let resume: ChangePage["window"]
+    let catchUp = false
+    const records = new Map<string, SyncRecord>()
+    for (;;) {
+      const headers = new Headers({ "X-Somna-Epoch": readingEpoch })
+      if (resume) headers.set("X-Somna-Window", JSON.stringify(resume))
+      if (replacing) headers.set("X-Somna-Baseline", "1")
+      const page = await read(ChangePage, "changes?after=" + cursor, { headers })
+      if (!page.epoch || !page.window) throw new SyncFailure(409)
+      if (page.epoch !== readingEpoch || page.cursor < cursor) {
+        if (replacing) throw new SyncFailure(409)
+        readingEpoch = page.epoch
+        cursor = 0
+        replacing = true
+        resume = undefined
+        records.clear()
+        continue
+      }
+      if (resume && (page.window.upper !== resume.upper || page.window.expiresAt !== resume.expiresAt) ||
+          page.cursor > page.window.upper || !page.more && page.cursor !== page.window.upper ||
+          page.more && page.cursor <= cursor) throw new SyncFailure(409)
+      for (const record of page.records) records.set(record.id, record)
+      cursor = page.cursor
+      resume = page.more ? page.window : undefined
+      if (page.more) {
+        catchUp = true
+        continue
+      }
+      // Never depend on a WebSocket notification for changes beyond the cut.
+      if ((replacing || catchUp) && page.records.length) continue
+      if (replacing !== (page.baseline !== undefined)) throw new SyncFailure(409)
+      return { ...page, records: [...records.values()] }
+    }
+  }
+
   async function upload(id: string) {
     const item = await voice.get(ownerId, id)
     if (!item || item.state !== "kept" || !item.bytes || item.bytes > MAX_VOICE_BYTES) throw new SyncFailure(409)
@@ -98,7 +141,7 @@ export function transport(ownerId: string, signal: AbortSignal) {
     configure: (preview: PolicyPreview) => read(PolicyState, "configure", post({ ...preview, impacts: [] })),
     backup: (mode: "status" | "create" | "verify") =>
       read(BackupStatus, "backup", mode === "status" ? undefined : post({ mode })),
-    changes: (cursor: number) => read(ChangePage, "changes?after=" + cursor),
+    changes,
     training: () => read(TrainingBatch, "training"),
     practice: (edit: TrainingEdit) => read(TrainingRecord, "training", post(edit)),
     history: (id: string) => read(Schema.Array(SyncRecord), "history?" + key(id)),

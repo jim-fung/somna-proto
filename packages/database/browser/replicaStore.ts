@@ -6,10 +6,12 @@
  * The page's coordinator does the talking: it reads `state`, uploads, and
  * feeds back pages and acknowledgements. Nothing here opens a connection.
  */
+import { Schema } from "effect"
+import { rebaselineTraining } from "./trainingStore.ts"
 import type { Database } from "@tursodatabase/database-wasm"
 import { DREAM_LIMITS, mergeTags, type Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
-import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
 import {
@@ -142,18 +144,28 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
      )`,
     ownerId,
   )
-  const queued: Array<IntentRow & { kind: string | null; event_id: string | null; at: number | null }> = await db.all(
-    `SELECT q.id, q.operation_id, q.base, q.resolve, a.kind, a.event_id, a.at FROM replica_outbox q
+  const queued: Array<IntentRow & { version: number; kind: string | null; event_id: string | null; at: number | null }> = await db.all(
+    `SELECT q.id, q.operation_id, q.base, q.resolve, e.version, a.kind, a.event_id, a.at FROM replica_outbox q
+     JOIN replica_entities e ON e.owner_id = q.owner_id AND e.id = q.id
      LEFT JOIN replica_actions a ON a.owner_id = q.owner_id AND a.id = q.id AND a.operation_id = q.operation_id
      WHERE q.owner_id = ? ORDER BY q.created_at, q.id`,
     ownerId,
   )
   const pending: Array<SyncOperation> = []
+  const held: Array<SyncRecord> = []
   for (const row of queued) {
     const value = await valueOf(db, ownerId, row.id)
     if (value === null) {
       // Nothing is left to send for this id, for example a recording still a draft.
       await db.run("DELETE FROM replica_outbox WHERE owner_id = ? AND id = ?", ownerId, row.id)
+      continue
+    }
+    // A prior version without a matching restored head needs an explicit
+    // decision. Version zero is reserved for these local recovery choices.
+    if (row.version === 0 && row.base > 0 && (value.dream || value.recording)) {
+      if (!isSetAside(await lifecycleOf(db, ownerId, row.id))) {
+        held.push({ ...value, id: row.id, version: 0, ready: false, conflicts: [] })
+      }
       continue
     }
     const action: TrashAction | undefined = row.kind === null
@@ -164,7 +176,7 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     pending.push({
       id: row.id,
       operationId: row.operation_id,
-      base: row.base,
+      base: row.version === 0 ? 0 : row.base,
       resolve: row.resolve === 1,
       value,
       ...(action === undefined ? {} : { action }),
@@ -216,8 +228,8 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,
-    conflicts: await Promise.all(open.map(async row => JSON.parse(
-      await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord)),
+    conflicts: [...held, ...await Promise.all(open.map(async row => JSON.parse(
+      await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord))],
   }
 }
 
@@ -239,6 +251,11 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     record.id,
   )
 
+  if (entity?.version === 0 && queued) {
+    // A held local item reappeared remotely. The old epoch is no basis
+    // for an overwrite even when the version numbers happen to match.
+    await tx.run("UPDATE replica_outbox SET base = 0, resolve = 0 WHERE owner_id = ? AND id = ? AND base > 0", ownerId, record.id)
+  }
   if (record.wiped && entity?.wiped === 1) {
     await tx.run("UPDATE replica_entities SET wipe_pending = 0 WHERE owner_id = ? AND id = ?", ownerId, record.id)
   }
@@ -350,6 +367,58 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
   }
 }
 
+/** Replace only the mirrored state. Drafts and wholly new offline entries
+ * have never observed a server version. Old unsent work and originals
+ * missing from the restored journal stay private until explicitly sent. */
+async function replaceHeads(tx: Tx, ownerId: string, incoming: Map<string, SyncRecord>, wiped: string[]) {
+  const rows = await tx.all(
+    `SELECT e.id, e.version, e.wiped, e.wipe_pending, q.operation_id, m.original, v.expired, l.purged
+     FROM replica_entities e
+     LEFT JOIN replica_outbox q ON q.owner_id = e.owner_id AND q.id = e.id
+     LEFT JOIN replica_media m ON m.owner_id = e.owner_id AND m.id = e.id
+     LEFT JOIN dream_voice_life v ON v.owner_id = e.owner_id AND v.dream_id = e.id
+     LEFT JOIN lifecycle l ON l.owner_id = e.owner_id AND l.id = e.id
+     WHERE e.owner_id = ?`, ownerId)
+  await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ?", ownerId)
+  for (const row of rows) {
+    const restored = incoming.get(row.id)
+    if (restored) {
+      // A replacement contradicting an acknowledged removal is unsafe.
+      if (!row.operation_id && (row.purged && !restored.life?.purged || row.wiped && restored.recording)) {
+        throw new JournalError("conflict")
+      }
+      await replicaQueue.setEntity(tx, ownerId, row.id, { version: 0 })
+      // An old base number can refer to an unrelated version in this epoch.
+      // Compare against an unknown base and preserve both sides on conflict.
+      if (row.operation_id) await tx.run(
+        "UPDATE replica_outbox SET base = 0, resolve = 0 WHERE owner_id = ? AND id = ?", ownerId, row.id)
+      continue
+    }
+    if (row.version === 0) continue
+    if (row.wipe_pending && row.operation_id) {
+      // A server restored without the entry still needs the wipe fence.
+      await replicaQueue.setEntity(tx, ownerId, row.id, { version: 0, ready: false })
+      await tx.run("UPDATE replica_outbox SET base = 0, resolve = 0 WHERE owner_id = ? AND id = ?", ownerId, row.id)
+      continue
+    }
+    if (row.operation_id || row.original || row.expired) {
+      const value = await valueOf(tx, ownerId, row.id)
+      if (value?.dream || value?.recording) {
+        if (!row.operation_id) await replicaQueue.enqueue(tx, ownerId, row.id, crypto.randomUUID(), row.version)
+        await replicaQueue.setEntity(tx, ownerId, row.id, { version: 0, ready: false })
+        continue
+      }
+    }
+    // A previously acknowledged mirror absent from a complete replacement
+    // must not survive as a stale local dream or a playable downloaded copy.
+    await purgeDream(tx, ownerId, row.id)
+    await removeKept(tx, ownerId, row.id, wiped)
+    for (const table of ["replica_entities", "replica_outbox", "replica_actions", "lifecycle"]) {
+      await tx.run(`DELETE FROM ${table} WHERE owner_id = ? AND id = ?`, ownerId, row.id)
+    }
+  }
+}
+
 /** Applies a page of changes and the cursor that follows it in one commit. The policy in it is saved even with no records. */
 export async function receive(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, page: ChangePage): Promise<void> {
   const wiped: Array<string> = []
@@ -359,6 +428,11 @@ export async function receive(db: Database, epoch: number, keys: VoiceKeys, owne
       // A later record in the page supersedes an earlier one for the same id.
       const latest = new Map<string, SyncRecord>()
       for (const record of page.records) latest.set(record.id, record)
+      if (page.baseline !== undefined) {
+        if (page.more || !page.epoch) throw new JournalError("conflict")
+        await rebaselineTraining(tx, ownerId, page.baseline)
+        await replaceHeads(tx, ownerId, latest, wiped)
+      }
       for (const record of latest.values()) await applyRecord(tx, ownerId, record, wiped)
       if (page.settings !== undefined) await saveSettings(tx, ownerId, page.settings)
       // The cursor only moves with the page it belongs to.
@@ -448,6 +522,14 @@ export async function resolve(
       if (!entity || entity.version !== version) throw new JournalError("conflict")
       // An entry in Recently Deleted, or one deleted for good, has nothing left to choose about.
       if (isSetAside(await lifecycleOf(tx, ownerId, id))) throw new JournalError("conflict")
+      if (version === 0) {
+        const local = await valueOf(tx, ownerId, id)
+        const encode = Schema.encodeSync(SyncValue)
+        if (!local || JSON.stringify(encode(value)) !== JSON.stringify(encode(local))) throw new JournalError("conflict")
+        await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
+        await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), 0)
+        return
+      }
       const recording = value.recording
       // Removed audio stays removed, and something must be chosen.
       if ((entity.wiped === 1 && recording !== null) || (!value.wiped && value.dream === null && recording === null)) {

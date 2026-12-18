@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { DreamSchema, DREAM_LIMITS } from "./dream.ts"
 import { VoiceItem } from "./voice.ts"
+import { TrainingRecord } from "./training.ts"
 import { Lifecycle, PolicyState, TrashAction } from "./retention.ts"
 
 const Id = Schema.String.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength))
@@ -35,9 +36,15 @@ export const OperationReceipt = Schema.Union([
 ])
 export type OperationReceipt = typeof OperationReceipt.Type
 
+// Only the server mints the opaque continuation for a specific cursor.
+export const SyncWindow = Schema.Struct({ upper: Count, expiresAt: Count, token: Schema.String })
+export type SyncWindow = typeof SyncWindow.Type
 export const ChangePage = Schema.Struct({
   cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord),
-  settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String)
+  settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String),
+  window: Schema.optionalKey(SyncWindow),
+  // Only a completed replacement carries the full practice collection.
+  baseline: Schema.optionalKey(Schema.Array(TrainingRecord))
 })
 export type ChangePage = typeof ChangePage.Type
 

@@ -222,10 +222,19 @@ export const SyncPanel = Html.component({
         })
       ),
       conflicts.length > 0 && h.h3.class("sy-heading").children(countConflicts(conflicts.length)),
-      conflicts.length > 0 && h.p.class("settings-help").children(
+      conflicts.some(record => record.version > 0) && h.p.class("settings-help").children(
         "Two devices changed the same entry. Choose which words to keep, or combine them."
       ),
       conflicts.map((record) => {
+        if (record.version === 0) return h.article.key(record.id).class("sy-conflict").children(
+          side(h, "Only on this phone", valueOf(record)),
+          h.p.class("settings-help").children(
+            "This item was absent from the restored journal. It stays here until you choose to sync it.",
+            record.recording ? " Syncing also sends any local recording." : ""
+          ),
+          Button(h, { variant: "tonal", size: "sm", onPress: SyncPanelMessage.ClickedKeepCurrent({ id: record.id }) })
+            .children("Sync this version")
+        )
         const open = combined !== null && combined.id === record.id
         const issue = open ? combineError(combined, record.version) : null
         const kind = kindOf(valueOf(record))

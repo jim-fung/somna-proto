@@ -155,6 +155,25 @@ async function settle(tx: Executor, ownerId: string, record: TrainingRecord): Pr
   })
 }
 
+/** Replace acknowledged history with the restored collection. Preserve
+ * offline work, but never let a reused revision number imply agreement. */
+export async function rebaselineTraining(tx: Tx, ownerId: string, records: ReadonlyArray<TrainingRecord>) {
+  const local = await tx.all("SELECT id, operation_id, base FROM training_meta WHERE owner_id = ?", ownerId)
+  const pending = new Set<string>()
+  for (const row of local) {
+    if (row.operation_id !== null) {
+      pending.add(row.id)
+      if (row.base > 0) await tx.run(
+        "UPDATE training_meta SET operation_id = ?, base = 0, version = 0, resolve = 0, conflict = NULL WHERE owner_id = ? AND id = ?",
+        crypto.randomUUID(), ownerId, row.id)
+    } else {
+      await tx.run("DELETE FROM training_meta WHERE owner_id = ? AND id = ?", ownerId, row.id)
+      await tx.run("DELETE FROM training_items WHERE owner_id = ? AND id = ?", ownerId, row.id)
+    }
+  }
+  for (const record of records) if (!pending.has(record.item.id)) await settle(tx, ownerId, record)
+}
+
 /** The collection as this phone holds it, and what still has to be sent. A clear is not part of the collection; it only travels. */
 export async function state(
   db: Database,

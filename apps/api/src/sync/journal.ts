@@ -18,7 +18,7 @@ import {
   type Lifecycle,
   type PolicyState
 } from "../../../../packages/domain/src/retention.ts"
-import { ChangePage, SyncOperation, type OperationReceipt, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
+import { ChangePage, SyncOperation, type OperationReceipt, type SyncWindow, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict, journalOpen, journalSeal } from "./journalCrypto.ts"
 import {
   journalAccepts,
@@ -55,7 +55,7 @@ export interface Journal {
   training(owner: string): Promise<readonly TrainingRecord[]>
   practice(owner: string, edit: TrainingEdit): Promise<TrainingRecord>
   /** Current records changed after `after`, oldest change first, with the account's policy. */
-  changes(owner: string, after: number): Promise<ChangePage>
+  changes(owner: string, after: number, epoch?: string, resume?: SyncWindow): Promise<ChangePage>
   /** Applies one operation. A repeated operation id returns its first answer. */
   apply(owner: string, op: SyncOperation): Promise<SyncRecord>
   receipt(owner: string, id: string, operationId: string): Promise<OperationReceipt>
@@ -94,6 +94,7 @@ const statements = [
   "create table if not exists journal_change (seq integer primary key autoincrement, owner text not null, id text not null)",
   "create table if not exists journal_version (owner text not null, id text not null, version integer not null, change integer not null, ready integer not null, value blob not null, conflicts blob not null, life blob, primary key (owner, id, version))",
   "create table if not exists journal_head (owner text not null, id text not null, version integer not null, change integer not null, primary key (owner, id))",
+  "create index if not exists journal_version_order on journal_version (owner, change)",
   "create index if not exists journal_head_order on journal_head (owner, change)",
   "create table if not exists journal_receipt (owner text not null, operation text not null, id text not null, fingerprint text not null, result blob not null, primary key (owner, operation))",
   "create index if not exists journal_receipt_entry on journal_receipt (owner, id)",
@@ -414,14 +415,31 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       .update(JSON.stringify({ owner, revision, policy: Schema.encodeSync(PolicyChange)(policy), anchored }))
       .digest("hex")
 
-  const changes = async (owner: string, after: number): Promise<ChangePage> => {
+  const changes = async (owner: string, after: number, epoch?: string, resume?: SyncWindow): Promise<ChangePage> => {
     const account = checkOwner(owner)
     const from = checkCount(after)
     const now = Date.now()
     const state = await readPolicy(db, account)
-    const heads = await db.all(
-      "select id, version, change from journal_head where owner = ? and change > ? order by change limit ?",
-      account, from, PAGE_SIZE + 1
+    const upper = resume?.upper ?? Number((await db.get(
+      "select coalesce(max(change),0) as last from journal_head where owner = ?", account
+    )).last)
+    const expiresAt = resume?.expiresAt ?? now + 5 * 60_000
+    const token = (cursor: number) => createHmac("sha256", master)
+      .update(JSON.stringify(["sync-window", account, epoch, upper, expiresAt, cursor])).digest("hex")
+    if (resume && (now >= expiresAt || from > upper || token(from) !== resume.token)) throw journalConflict()
+
+    // A concurrent edit can move a head beyond the cut. For continuations
+    // use its revision as of the cut, still subject to current redactions.
+    const heads = resume ? await db.all(
+      `select id, version, change from journal_version v
+       where owner = ? and change > ? and change <= ? and not exists (
+          select 1 from journal_version n where n.owner = v.owner and n.id = v.id
+          and n.version > v.version and n.change <= ?
+       ) order by change limit ?`,
+      account, from, upper, upper, PAGE_SIZE + 1
+    ) : await db.all(
+      "select id, version, change from journal_head where owner = ? and change > ? and change <= ? order by change limit ?",
+      account, from, upper, PAGE_SIZE + 1
     )
     const page = heads.slice(0, PAGE_SIZE)
     const records: Array<SyncRecord> = []
@@ -433,7 +451,10 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       cursor = Number(head.change)
     }
     // The policy rides with every page, so a device always knows the deadlines its copies are held to.
-    return { cursor, more: heads.length > PAGE_SIZE, records, settings: state }
+    const more = heads.length > PAGE_SIZE
+    if (!more) cursor = upper
+    return { cursor, more, records, settings: state,
+      ...(epoch === undefined ? {} : { epoch, window: { upper, expiresAt, token: token(cursor) } }) }
   }
 
   const apply = async (owner: string, op: SyncOperation): Promise<SyncRecord> => {

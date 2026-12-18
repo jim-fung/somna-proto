@@ -163,24 +163,15 @@ class Coordinator {
       failed = true
     }
     const pull = async (after: number) => {
-      let cursor = after
-      for (;;) {
-        const page = await wire.changes(cursor)
-        const replacement = page.epoch !== undefined && page.epoch !== wire.epoch()
-        if (replacement && cursor > 0) {
-          cursor = 0
-          continue
-        }
-        if (page.cursor < cursor || page.more && page.cursor === cursor) throw new SyncFailure(409)
-        const policyChanged = page.settings && page.settings.revision !== (await replica.settings(this.owner)).revision
-        if (page.records.length || page.cursor !== cursor || replacement || policyChanged) {
-          await replica.receive(this.owner, page)
-          this.refresh([...page.records.map((record) => record.id), ...(policyChanged ? ["policy"] : [])])
-        }
-        if (replacement && page.epoch) wire.acknowledgeBaseline(page.epoch)
-        cursor = page.cursor
-        if (!page.more) return
+      const page = await wire.changes(after)
+      const replacement = page.baseline !== undefined
+      const policyChanged = page.settings && page.settings.revision !== (await replica.settings(this.owner)).revision
+      if (page.records.length || page.cursor !== after || replacement || policyChanged) {
+        wire.guard()
+        await replica.receive(this.owner, page)
+        this.refresh([...page.records.map(record => record.id), ...(replacement ? ["training", "policy"] : policyChanged ? ["policy"] : [])])
       }
+      if (replacement && page.epoch) wire.acknowledgeBaseline(page.epoch)
     }
     try {
       const first = await this.snapshot()
@@ -210,7 +201,7 @@ class Coordinator {
         const { records } = await wire.training()
         if (await receiveTraining(this.owner, records)) this.refresh(["training"])
         for (const edit of (await trainingState(this.owner)).pending) {
-          if (state.pending.some(op => op.id === edit.item.dreamId)) continue
+          if ([...state.pending, ...state.conflicts].some(op => op.id === edit.item.dreamId)) continue
           try {
             const result = await wire.practice(edit)
             if (result.item.id !== edit.item.id) throw new SyncFailure(409)
@@ -222,7 +213,7 @@ class Coordinator {
       for (const item of state.media) {
         const upload = !item.expired && item.original && item.local && !item.ready
         if (!upload && !this.wanted(item)) continue
-        if (state.pending.some((op) => op.id === item.id)) continue
+        if ([...state.pending, ...state.conflicts].some(op => op.id === item.id)) continue
         this.show({ phase: "checking", transferring: item.id })
         try {
           wire.guard()
