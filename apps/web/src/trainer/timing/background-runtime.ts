@@ -169,13 +169,19 @@ async function reconcile(owner: string, requested?: PushSubscription) {
     if (wanted && stillCurrent()) await unsubscribeReminders().catch(() => undefined)
     return report(owner, "denied")
   }
-  if (!remote.publicKey) {
-    if (wanted) {
+  const unavailableRoute = async () => {
+    prepared.delete(owner)
+    if (wanted && stillCurrent()) {
+      // A refused replacement leaves the previous booking intact on the
+      // server. Retire both the old schedule and the browser subscription.
       await invalidateReminder()
       await cancel()
-    }
+      if (stillCurrent()) await unsubscribeReminders().catch(() => undefined)
+      if (stillCurrent()) localStorage.removeItem(key)
+    } else await cancel()
     return report(owner, "unconfigured")
   }
+  if (!remote.publicKey) return unavailableRoute()
   const registration = await navigator.serviceWorker.getRegistration()
   if (!registration?.active || !registration.pushManager) return report(owner, "unavailable")
   if (observers.has(owner)) prepared.set(owner, { registration, key: remote.publicKey })
@@ -213,7 +219,11 @@ async function reconcile(owner: string, requested?: PushSubscription) {
   const channel = crypto.randomUUID()
   const saved = await requestReminders(owner, {
     action: "replace", revision: remote.revision, booking: { channel, times, subscription }
+  }).catch(error => {
+    if (error instanceof ReminderFailure && error.status === 422) return null
+    throw error
   })
+  if (!saved) return unavailableRoute()
   if (!stillCurrent() || saved.channel !== channel || !saved.until) return
   // A second change can occur while the registration request is in flight.
   // Never authorize an older revision after a pause or a change of account.
@@ -255,10 +265,12 @@ export async function changeReminders(owner: string, action: "enable" | "disable
     await exclusive(() => reconcile(owner, push))
   } catch (error) {
     if (!bound(owner)) return
-    if (error instanceof ReminderFailure && [401, 403, 422].includes(error.status)) {
+    if (error instanceof ReminderFailure && [401, 403].includes(error.status)) {
       await invalidateReminder().catch(() => undefined)
-      return report(owner, error.status === 422 ? "unconfigured" : "signin")
+      return report(owner, "signin")
     }
+    if (action === "enable" && error instanceof DOMException && error.name === "NotAllowedError" &&
+        Notification.permission === "default") return report(owner, wantsReminders(owner) ? "expired" : "off")
     if (typeof Notification !== "undefined" && Notification.permission === "denied") return report(owner, "denied")
     report(owner, navigator.onLine ? "unavailable" : "offline")
   }

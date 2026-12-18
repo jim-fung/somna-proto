@@ -50,7 +50,7 @@ const describe = (status: Status): readonly [string, string] => {
     case "offline":
       return ["You are offline", "Changes take effect here right away. Somna updates delivery when you reconnect."]
     case "unconfigured":
-      return ["Not available right now", "This browser has no approved delivery route here yet. In-app cues remain available."]
+      return ["Not available right now", "This server cannot send background reminders to your browser. In-app cues remain available."]
     case "denied":
       return ["Notifications are blocked", "Allow notifications for Somna in the browser or system settings, then check again. Reminders still appear while Somna is open."]
     case "off":
@@ -108,7 +108,7 @@ export const Background = Html.component({
     return h.section.class("settings-group").attr("aria-label", "Background reminders").children(
       h.h2.class("settings-title").children("Background reminders"),
       h.p.class("settings-help").children(
-        "Receive “Time for a pause” even when Somna is closed. This sends your push subscription and upcoming reminder times to Somna. Dream text and technique names stay out of notifications."),
+        "Get a “Time for a pause” when Somna is closed. If you turn this on, Somna receives your browser subscription and upcoming times. Your browser’s push service can see when a message is sent. Notifications contain no dream text or technique names."),
       h.p.class("settings-help").attr("role", "status").children(title),
       help !== "" && h.p.class("settings-help").children(help),
       (status.state === "on" || status.state === "deliveryFailed") && h.div.class("settings-help").children(
