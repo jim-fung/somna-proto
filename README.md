@@ -110,7 +110,7 @@ Open **Settings → Retention & backups**. The account policy is visible offline
 | Data | Default | Other choices and timing |
 | --- | --- | --- |
 | Unreviewed synced audio | Until confirmation or discard | 7, 30 or 90 elapsed days from the first complete, verified upload. Older verified uploads without a date use first observation on upgrade. The original stays on the recording device. Secondary devices remove downloads when they sync. |
-| Approved transcript and tone | 30 days, cloud only | Choose 7, 30 or 90 days and **Cloud only** or **Everywhere** at review. The clock starts at first approval. Changing a duration or scope in Settings updates that choice for existing, unexpired suggestions. Cloud-only expiry leaves private copies on devices that already hold them. |
+| Approved transcript and tone | 30 days, cloud only | Choose 7, 30 or 90 days and **Cloud only** or **Everywhere** at review. The clock starts at first approval. Settings changes apply to new approvals by default. Choose **Include existing approvals** to preview and apply changes to unexpired suggestions too. Cloud-only expiry leaves private copies on devices that already hold them. |
 | Deleted dream | 30 days | Open a saved dream and choose **Move to Recently Deleted**. In **Settings → Recently Deleted**, choose **Restore** or confirm permanent deletion. Sync before the deadline. Restore and permanent deletion refer to the specific deletion event. |
 | Audio in server backups | Off | **Include audio** adds eligible verified recordings. Disabling it revokes access to the prior backup and preserves live audio. The per-device download setting is independent. |
 
@@ -148,13 +148,27 @@ First use checks the staged files and current recovery evidence again. Devices f
 - **Accounts** use Better Auth with email and password on a local Bun server. The server stores its Turso database and development session secret in `.somna/` by default. Override the directory with `SOMNA_DATA_DIR`. The development setup sends no email.
 - **Journal entries** live in this browser’s origin-private storage. The database worker writes the entry, a save receipt and a pending operation together. Schema 6 encrypts local text, tags, review material, practice notes and outcomes, conflicts and save payloads using a non-exportable AES-GCM key per account in IndexedDB. Ownership, relationships, time, sizes, device preferences and scheduling metadata remain visible. A missing key blocks the affected copy. Check another device before clearing, then sign in again to recover synced data. This cannot recover unsent work. The migration checkpoints the write-ahead log. A pre-upgrade tag was still found in unused page space in a disposable copy. Use fresh browser profiles for trials. The server stores encrypted revision values, proposals and receipts in `dreams.db`. Account and entry identifiers, versions and transfer metadata remain visible to the server.
 - **Recordings** are checkpointed as AES-GCM encrypted BLOBs in the browser’s Turso database. Each take uses its own non-exportable key in IndexedDB. This protects the audio separately from the journal. People with access to the open browser profile can still play recordings. Removing audio and its key does not establish forensic erasure of device storage.
-- **Audio sync** uses encrypted BLOBs in a separate server `audio.db`. Uploads up to 96 MiB use 256 KiB parts and resume with missing pieces. Somna checks the complete SHA-256 digest on upload and download. Incomplete transfers expire after 24 hours. An eligible original can start again. No audio enters a WebSocket notice or the service worker cache.
+- **Audio sync** uses encrypted BLOBs in a separate server `audio.db`. Uploads up to 96 MiB use 256 KiB parts and resume with missing pieces. Somna checks the complete SHA-256 digest on upload. Downloads verify each part against its server digest, then recheck the complete transfer identity before playback. Incomplete transfers expire after 24 hours. An eligible original can start again. No audio enters a WebSocket notice or the service worker cache.
 - **Server keys** are managed by the server, which can read the synchronized content. A development server generates `.somna/sync.key` on first use or accepts a persistent 64-hex-character `SOMNA_SYNC_KEY`. This is separate from `BETTER_AUTH_SECRET`. Keep that key safe across restarts. Losing it makes encrypted server data unreadable. The default development key lives alongside the databases.
 - **Voice processing** runs on the same origin. Analysis accepts up to ten minutes and 24 MiB. The server runs up to two concurrent private Bun workers. They pipe audio to FFmpeg and use Whisper for transcription. A disconnected request, ended live grant or revoked session interrupts processing. A crashed worker can be replaced once after a fresh permission check. MP4 decoding can use [temporary seek storage](https://ffmpeg.org/ffmpeg-protocols.html#cache). There is no external speech provider in this build.
 - **Live history** stores timing, receipt status and recording identifiers locally, independently of audio. No sound or words are in those receipts. Old receipts are pruned on the next live attempt after 30 days. The Somna server holds a short-lived, ordered transcription grant. A missing end receipt is shown as unconfirmed. This is separate from verifying removal on a hosted service.
 - **Offline assets** belong to the service worker. The private API bypasses the static cache. Let the initial setup finish online before trying to reopen offline.
 
 The server removes expired suggestions from synced results, stored versions, proposals and receipts. Database logs and filesystem remnants may persist. A successful wipe in the app does not prove forensic erasure or removal from an unreachable device.
+
+### Evidence needed before hosted trials
+
+The local preview uses fictional data. Location, deletion and recovery claims still need evidence from the chosen deployment. For each release, record the build revision, operator, date, supplier, processing location and the observed result for each row. Keep evidence private and use synthetic accounts.
+
+| Surface | Evidence to collect | Current limit |
+| --- | --- | --- |
+| App, API, DNS, edge and failover | Deployment regions, request route, access-log fields and lifetimes, failover exercise | No host selected |
+| Verification, password reset and support | Mail relay and retry destinations, redacted ticket example, recipient access list and expiry | Local development inbox only |
+| Voice and temporary storage | Worker region, FFmpeg temporary volume and swap, interrupted-job cleanup, provider retention | Same-origin worker locally. File erasure unverified |
+| Databases, checkpoints and keys | Operator access, key custody, removal receipts and a restore with an older snapshot | Independent production storage unverified |
+| Diagnostics | Inspect public files and response headers. Check edge and server logs for synthetic canaries after sign-in, processing and deletion | Release build omits linked source maps. No hosted observations |
+
+For support, share only the build revision, browser family and version, operation name and a coarse result code. Omit URLs, headers, bodies, identifiers, full error dumps, audio and screenshots of private screens. The preview has no automatic support upload.
 
 ## Project layout
 

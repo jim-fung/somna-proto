@@ -9,7 +9,6 @@ const contentTypes: Readonly<Record<string, string>> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-  ".map": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
@@ -103,6 +102,8 @@ const serve = Effect.fn("StaticFiles.serve")(function* (root: string, request: R
   const pathname = new URL(request.url).pathname
   const parts = splitPath(pathname)
   if (parts === null) return respond("Bad request", 400)
+  // Never publish debugging artifacts, even if an old build left one behind.
+  if (parts.some(part => part.toLowerCase().endsWith(".map"))) return respond("Not found", 404)
   // The browser must always revalidate the service worker script, never reuse it.
   const cache = pathname === "/sw.js" ? cacheControl.serviceWorker : cacheControl.static
 
@@ -110,6 +111,7 @@ const serve = Effect.fn("StaticFiles.serve")(function* (root: string, request: R
   const target = join(root, ...parts)
   const found = yield* Effect.promise(() => fileInside(root, target))
   const indexed = found ?? (yield* Effect.promise(() => fileInside(root, join(target, "index.html"))))
+  if (indexed?.toLowerCase().endsWith(".map")) return respond("Not found", 404)
   if (indexed !== null) return file(request, indexed, cache)
 
   // Client fallback: a navigation to an unknown path loads the app shell.

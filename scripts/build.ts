@@ -48,6 +48,7 @@ async function buildBundle(bundle: Bundle): Promise<void> {
   // db-worker.js. Chunks and assets are hashed so the two builds never share a name.
   const stem = basename(bundle.output, ".js")
   const result = await Bun.build({
+    minify: { whitespace: true },
     entrypoints: [entry],
     outdir: dist,
     root: join(root, bundle.root),
@@ -59,7 +60,7 @@ async function buildBundle(bundle: Bundle): Promise<void> {
       chunk: `[name]-[hash].[ext]`,
       asset: `[name]-[hash].[ext]`
     },
-    sourcemap: "linked",
+    sourcemap: "none",
   })
   if (!result.success) {
     for (const message of result.logs) console.error(message)

@@ -47,6 +47,7 @@ console.log(`copied ${WASM_FILE} (${(await stat(join(dist, WASM_FILE))).size} by
 
 // Turso file-I/O worker: one standalone module with its bare import bundled in.
 const worker = await Bun.build({
+    minify: { whitespace: true },
   entrypoints: [join(packageDir, "dist", WORKER_FILE)],
   outdir: dist,
   target: "browser",

@@ -43,6 +43,12 @@ export const HelpPage = Html.component({
           ),
           Button(h, { variant: "tonal", onPress: HelpMessage.RequestedInstall() }).children(Icon(h, Smartphone), "Add to your home screen")
         ),
+        steps("Preview privacy", [
+          "Use fictional dreams and a sample account. The hosted EU/EEA environment and email delivery are still under review.",
+          "The server manages encryption keys and can read synced content. This browser retains local copies. Dates, identifiers and sizes may remain visible in storage.",
+          "Settings shows removal receipts for synced recordings. An offline device may still hold a copy. Removal from the app cannot prove erasure from unused storage, temporary files or older media.",
+          "For support, describe the steps using fictional data and include the browser version. Keep journal screens, recordings, sign-in codes and network logs private."
+        ])(h),
         steps("Account access", [
           "Create an account while online. Use the latest six-digit code within 10 minutes. Wait 30 seconds before resending. In the local preview the operator retrieves codes from a private inbox.",
           "Forgot password? requests a separate code. A reset ends all sessions. Changing your password in Settings keeps the current session and locks the others when they reconnect.",
@@ -69,7 +75,7 @@ export const HelpPage = Html.component({
           "Recording works offline. Starting live transcription sends short clips to the Somna server before you save. Live text may miss words.",
           "After Keep recording, you can separately allow transcription and vocal tone detection. Check the words and confirm a tone only if it fits.",
           "Offline, choose Queue and leave for an eligible saved recording. Cancel in the Logbook. Somna checks the account and recording after reconnecting. A request interrupted after sending needs a new attempt.",
-          "Review & Wipe saves the chosen entry. Discard removes the recording without creating a dream. Both remove audio from your account when synced. Offline devices remove their copies when they reconnect."
+          "Review & Wipe saves the chosen entry. Discard removes the recording without creating a dream. Both request audio removal when synced. Check each device’s receipt after it reconnects."
         ])(h),
         steps("Retention and recovery", [
           "Open Settings → Retention & backups to preview changes. Synced audio stays until confirmation or discard unless you set a cloud limit. The recording device keeps the original.",
