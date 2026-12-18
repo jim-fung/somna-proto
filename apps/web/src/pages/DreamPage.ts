@@ -27,6 +27,7 @@ import { Questions } from "../trainer/Questions.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { actOnTrash, trashAction } from "../privacy/Shared.ts"
 import { Reflection } from "../notes/Reflection.ts"
+import { Mythologies } from "../myths/Mythologies.ts"
 import { canKeep, KeepWords } from "../privacy/KeepWords.ts"
 
 const editBody = Html.ref("DreamBody", "textarea")
@@ -548,8 +549,12 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       children: ["Couldn't move this dream. Check the Logbook and try again."]
     }),
     Questions(h, { key: "questions:" + dream.id, props: { ownerId, dream } }),
-    // Optional and collapsed. It reads and writes notes beside the dream, never the dream.
+    // Two optional ways to explore this dream. Both are collapsed until opened.
+    h.p.class("eyebrow").children("Explore this dream · Optional"),
+    // It reads and writes notes beside the dream, never the dream.
     Reflection(h, { key: "reflection:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id } }),
+    // Also optional and collapsed: three curated stories to browse and read. It writes nothing.
+    Mythologies(h, { key: "myths:" + ownerId + ":" + dream.id, props: {} }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {
       open: model.trashOpen,
