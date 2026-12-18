@@ -3,7 +3,7 @@ import type { Html } from "effect/ui/html"
 import { Button } from "../../../../../packages/ui/src/Moonlight.ts"
 import { Technique, TrainingRecord } from "../../../../../packages/domain/src/training.ts"
 import { isClock, TimingMessage, type Permission, type TimingModel } from "./model.ts"
-import { type PlanDays, type PlanKind, type TimingPlan, durationLabel, isSuggestion, pausedOnDevice, skipFor, techniqueLabel, zoneName } from "./plan.ts"
+import { timerRemaining, type PlanDays, type PlanKind, type TimingPlan, durationLabel, isSuggestion, pausedOnDevice, skipFor, techniqueLabel, zoneName } from "./plan.ts"
 import { clockAdvice, formatWhen, kindLabel, nextText, planLabel, recentPractice } from "./words.ts"
 
 /**
@@ -90,8 +90,7 @@ const planRow = (h: H, plan: TimingPlan, model: TimingModel): Part => {
   const unscheduled = plan.kind === "bedtime" && model.state.bedtime === null
   const advice = paused ? null : clockAdvice(plan, model.state, model.now)
   return h.li.key(plan.id).class("timing-plan").children(
-    h.p.class("timing-plan-name").children(planLabel(plan),
-      plan.timer && " · Timer · " + Math.ceil(Math.max(0, plan.paused ? plan.remaining ?? 0 : (plan.at ?? 0) - model.now) / 1000) + " s"),
+    h.p.class("timing-plan-name").children(planLabel(plan)),
     skipped && h.p.class("settings-help").children("Skipped · ", formatWhen(skipped.at, model.now), " · ", new Date(skipped.at).toLocaleDateString("en-GB")),
     h.p.class("settings-help").attr("role", "status").children(
       paused ? "Paused until you resume."
@@ -108,21 +107,21 @@ const planRow = (h: H, plan: TimingPlan, model: TimingModel): Part => {
         plan.paused ? "Resume" : "Pause"
       ),
       skipped && Button(h, { variant: "tonal", size: "sm", onPress: TimingMessage.UndoSkip({ id: plan.id }) }).children("Undo skip"),
-      !paused && !skipped && !plan.timer && next !== null &&
+      !paused && !skipped && next !== null &&
         Button(h, { variant: "ghost", size: "sm", onPress: TimingMessage.ClickedSkip({ id: plan.id }) }).children("Skip next"),
-      !suggestion && !plan.timer && Button(h, { variant: "ghost", size: "sm", onPress: TimingMessage.ClickedPractise({ technique: plan.technique }) }).children(
+      !suggestion && Button(h, { variant: "ghost", size: "sm", onPress: TimingMessage.ClickedPractise({ technique: plan.technique }) }).children(
         "Practised just now"
       ),
-      Button(h, { variant: "quiet", size: "sm", onPress: TimingMessage.ClickedRemove({ id: plan.id }) }).children(suggestion ? "Cancel suggestion" : plan.timer ? "Stop without logging" : "Remove")
+      Button(h, { variant: "quiet", size: "sm", onPress: TimingMessage.ClickedRemove({ id: plan.id }) }).children(suggestion ? "Cancel suggestion" : "Remove")
     )
   )
 }
 
 const plansGroup = (h: H, model: TimingModel, suggestions: boolean): Part => {
-  const plans = model.state.plans.filter(plan => isSuggestion(plan) === suggestions)
+  const plans = model.state.plans.filter(plan => !plan.timer && isSuggestion(plan) === suggestions)
   return group(
     h,
-    suggestions ? "Clock suggestions" : "Daytime reminders and timers",
+    suggestions ? "Clock suggestions" : "Daytime reminders",
     suggestions
       ? "Planning only. A change here leaves existing alarms in your phone’s Clock untouched. Check them separately after every change."
       : "Recording practice is a separate action. A reminder or timer never logs it for you.",
@@ -135,8 +134,29 @@ const plansGroup = (h: H, model: TimingModel, suggestions: boolean): Part => {
   )
 }
 
+const timerRow = (h: H, plan: TimingPlan, now: number): Part => {
+  const remaining = Math.ceil(timerRemaining(plan, now) / 1000)
+  const finished = remaining === 0
+  return h.div.key(plan.id).class("timing-plan").children(
+    h.p.class("timing-plan-name").children(techniqueLabel(plan.technique)),
+    h.p.class("settings-help").attr("role", "status").children(
+      finished ? "Timer finished. No practice logged." :
+        plan.paused ? "Timer paused. Resume when you’re ready." : "Running while this screen is visible."
+    ),
+    !finished && h.p.class("timing-plan-name").attrs({ role: "timer", "aria-live": "off" })
+      .children(remaining === 1 ? "1 second remaining" : remaining + " seconds remaining"),
+    h.div.class("timing-actions").children(
+      !finished && Button(h, { size: "sm", onPress: TimingMessage.ClickedPause({ id: plan.id }) })
+        .children(plan.paused ? "Resume timer" : "Pause timer"),
+      Button(h, { variant: "quiet", size: "sm", onPress: TimingMessage.ClickedRemove({ id: plan.id }) })
+        .children(finished ? "Dismiss timer" : "Stop without logging")
+    )
+  )
+}
+
 const addGroup = (h: H, model: TimingModel): Part => {
   const { draft } = model
+  const timers = model.state.plans.filter(plan => plan.timer)
   const suggestion = draft.kind === "bedtime" || draft.technique === "wbtb"
   return group(
     h,
@@ -182,8 +202,8 @@ const addGroup = (h: H, model: TimingModel): Part => {
       Button(h, { variant: "primary", size: "sm", onPress: TimingMessage.ClickedAdd() }).children(suggestion ? "Add suggestion" : "Add reminder")
     ),
     h.h3.class("settings-title").children("Practice timer"),
-    h.p.class("settings-help").children("Keep Somna visible. A cue for " + techniqueLabel(draft.technique) + " will appear here when the timer ends."),
-    h.div.class("timing-actions").children(
+    h.p.class("settings-help").children("Leaving this screen pauses the timer. Finishing adds no practice or alarm."),
+    timers.length > 0 ? h.div.class("timing-plans").children(timers.map(plan => timerRow(h, plan, model.now))) : h.div.class("timing-actions").children(
       [1, 5, 10].map(minutes => Button(h, { size: "sm", onPress: TimingMessage.Timer({ minutes }) }).children("Start " + minutes + " min"))
     )
   )

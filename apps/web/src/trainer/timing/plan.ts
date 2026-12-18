@@ -216,7 +216,7 @@ export interface Due {
 export const duePlans = (state: TimingState, now: number): ReadonlyArray<Due> => {
   const due: Array<Due> = []
   for (const plan of state.plans) {
-    if (plan.paused || pausedOnDevice(plan, state) || isSuggestion(plan)) continue
+    if (plan.timer || plan.paused || pausedOnDevice(plan, state) || isSuggestion(plan)) continue
     const next = upcoming(plan, state, now - DUE_WINDOW_MS)
     if (next === null || next.at > now) continue
     due.push({ plan, at: next.at, face: next.face })
@@ -293,16 +293,32 @@ export const TimingChange = Schema.Union([
 ])
 export type TimingChange = typeof TimingChange.Type
 
+export const timerRemaining = (plan: TimingPlan, now: number) => plan.paused ? plan.remaining ?? 0 :
+  Math.max(0, (plan.at ?? now) - Math.max(now, plan.createdAt))
+
+// Run synchronously before a backgrounded page can freeze. A second
+// visibility or teardown event must never debit an already paused timer.
+export const interruptTimers = (ownerId: string) => {
+  const state = readTiming(ownerId)
+  const now = Date.now()
+  const active = state.plans.filter(plan => plan.timer && !plan.paused)
+  if (active.length === 0) return
+  const paused = active.reduce((s, plan) =>
+    applyChange(s, { kind: "pause", id: plan.id, paused: true }, now), state)
+  writeTiming(ownerId, paused)
+}
+
 /** Applies one change. Skipping marks the next occurrence as spent, so the one after it is next. */
 export const applyChange = (state: TimingState, change: TimingChange, now: number): TimingState => {
   switch (change.kind) {
     case "add":
+      if (change.plan.timer && state.plans.some(p => p.timer)) return state
       return { ...state, plans: [...state.plans, change.plan] }
     case "pause":
       return { ...state, plans: state.plans.map((plan) => {
-        if (plan.id !== change.id) return plan
+        if (plan.id !== change.id || plan.paused === change.paused) return plan
         if (!plan.timer) return { ...plan, paused: change.paused, createdAt: now }
-        return change.paused ? { ...plan, paused: true, remaining: Math.max(0, (plan.at ?? now) - now) }
+        return change.paused ? { ...plan, paused: true, remaining: timerRemaining(plan, now) }
           : { ...plan, paused: false, createdAt: now, at: now + (plan.remaining ?? 0) }
       }) }
     case "skip": {

@@ -70,7 +70,7 @@ export const TimingMessage = UiSchema.TaggedEnum({
 export type TimingMessage = typeof TimingMessage.Type
 
 /** A reminder on screen. */
-export const Cue = Schema.Struct({ id: Schema.String, technique: Technique, at: Schema.Number, timer: Schema.Boolean, recurring: Schema.Boolean })
+export const Cue = Schema.Struct({ id: Schema.String, technique: Technique, at: Schema.Number, recurring: Schema.Boolean })
 export type Cue = typeof Cue.Type
 
 export const CueModel = Schema.Struct({

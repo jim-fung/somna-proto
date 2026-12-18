@@ -20,6 +20,7 @@ import {
   DUE_WINDOW_MS,
   localOccurrence,
   isSuggestion,
+  interruptTimers,
   withMissed,
   TimingChange,
   type TimingPlan,
@@ -48,7 +49,7 @@ const TICK_MS = 1_000
  * The second hand of the reminders. It runs while the page is visible and
  * stops when it is hidden, and speaks at once when the page is visible again.
  */
-const ticks = (delay: number): Stream.Stream<number> => Stream.callback<number>(Effect.fnUntraced(function*(queue) {
+const ticks = (delay: number, timerOwner?: string): Stream.Stream<number> => Stream.callback<number>(Effect.fnUntraced(function*(queue) {
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       let timer: ReturnType<typeof setInterval> | undefined
@@ -63,12 +64,20 @@ const ticks = (delay: number): Stream.Stream<number> => Stream.callback<number>(
         Queue.offerUnsafe(queue, Date.now())
         timer = setInterval(() => Queue.offerUnsafe(queue, Date.now()), delay)
       }
-      const onVisibility = (): void => (document.visibilityState === "visible" ? start() : stop())
-      document.addEventListener("visibilitychange", onVisibility)
-      if (document.visibilityState === "visible") start()
-      return () => {
+      const suspend = () => {
         stop()
+        if (timerOwner) interruptTimers(timerOwner)
+      }
+      const onVisibility = () => document.visibilityState === "visible" ? start() : suspend()
+      document.addEventListener("visibilitychange", onVisibility)
+      window.addEventListener("pagehide", suspend)
+      window.addEventListener("pageshow", onVisibility)
+      onVisibility()
+      return () => {
+        suspend()
         document.removeEventListener("visibilitychange", onVisibility)
+        window.removeEventListener("pagehide", suspend)
+        window.removeEventListener("pageshow", onVisibility)
       }
     }),
     (end) => Effect.sync(() => end())
@@ -136,6 +145,11 @@ type Notice = NonNullable<TimingModel["notice"]>
 const commit = (ownerId: string, change: TimingChange): TimingMessage => {
   const before = readTiming(ownerId)
   const now = Date.now()
+  const startsTimer = change.kind === "add" ? change.plan.timer :
+    change.kind === "pause" && !change.paused && before.plans.some(p => p.timer && p.id === change.id)
+  if (startsTimer && document.visibilityState !== "visible") {
+    return TimingMessage.Loaded({ now, state: before, permission: permissionNow() })
+  }
   const state = applyChange(before, change, now)
   const stored = writeTiming(ownerId, state)
   let notice: Notice | null = null
@@ -306,9 +320,10 @@ export const Timing = Html.component({
       ? $.evolve({ permission }).run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "notify", value: true } }))
       : $.evolve({ permission })
   },
-  subscriptions: () => [
+  subscriptions: ({ props }) => [
     Subscription.make("load", Stream.make(TimingMessage.RequestedLoad())),
-    Subscription.make("ticks", Stream.map(ticks(TICK_MS), (now) => TimingMessage.Ticked({ now })))
+    Subscription.make("ticks", props.ownerId, () =>
+      Stream.map(ticks(TICK_MS, props.ownerId), (now) => TimingMessage.Ticked({ now })))
   ],
   view: (h, model) => timingView(h, model, h.props.records)
 }).pipe(
@@ -328,16 +343,16 @@ class CheckCues extends Command.Service<CheckCues>()("somna/trainer/timing/Check
       const { state, added } = withMissed(readTiming(ownerId), now)
       if (added && !writeTiming(ownerId, state)) return CueMessage.Checked({ cue: null })
       if (showing) {
-        const expired = !showing.timer && (state.remindersPaused || now - showing.at >= DUE_WINDOW_MS ||
-          (showing.recurring && !state.plans.some(plan => plan.id === showing.id && !plan.paused)))
+        const expired = state.remindersPaused || now - showing.at >= DUE_WINDOW_MS ||
+          (showing.recurring && !state.plans.some(plan => plan.id === showing.id && !plan.paused))
         if (expired) closeNotice()
         return expired ? CueMessage.Expired() : CueMessage.Checked({ cue: null })
       }
       const first = duePlans(state, now)[0]
       if (!first || !writeTiming(ownerId, afterCue(state, first.plan.id, first.at))) return CueMessage.Checked({ cue: null })
-      if (state.notify && !first.plan.timer) notifyBrowser(ownerId)
+      if (state.notify) notifyBrowser(ownerId)
       const cue: Cue = { id: first.plan.id, technique: first.plan.technique, at: first.at,
-        timer: first.plan.timer === true, recurring: first.plan.kind !== "once" }
+        recurring: first.plan.kind !== "once" }
       return CueMessage.Checked({ cue })
     })
   ))
@@ -398,7 +413,7 @@ export const Cues = Html.component({
         : h.div.class("timing-cue").attr("role", "status").children(
             h.p.class("timing-cue-text").children(`${techniqueLabel(model.cue.technique)} · ${formatTime(model.cue.at)}`),
             h.p.class("timing-cue-note").children(model.outcome === "saved" ? "Practice recorded." :
-              model.cue.timer ? "Timer finished. No practice logged." : "Time for a pause. Practise when it suits you."),
+              "Time for a pause. Practise when it suits you."),
             model.outcome === "failed" && h.p.class("timing-cue-note").children("The practice could not be saved. Try again from Trainer."),
             h.div.class("timing-cue-actions").children(
               Button(h, {
