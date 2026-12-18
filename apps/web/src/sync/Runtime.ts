@@ -8,7 +8,7 @@ import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
 import { receiveTraining, trainingState } from "../trainer/Storage.ts"
 import { releaseReadable } from "../install/Release.ts"
-import { dispatchNext } from "../review/Deferred.ts"
+import { cancelRequests, dispatchNext } from "../review/Deferred.ts"
 
 const policyKey = (owner: string) => "somna.sync.download.v1:" + owner
 const initial = (owner: string): SyncStatus => {
@@ -178,6 +178,9 @@ class Coordinator {
         this.refresh([...page.records.map(record => record.id), ...(replacement ? ["training", "policy"] : policyChanged ? ["policy"] : [])])
       }
       if (replacement && page.epoch) {
+        // Old processing permissions must never resume behind a restored
+        // account. Local drafts and the user's ordinary edits stay intact.
+        if (wire.epoch() !== page.epoch) cancelRequests(this.owner)
         this.lastReceiptCheck.clear()
         this.show({ reports: [] })
         wire.acknowledgeBaseline(page.epoch)

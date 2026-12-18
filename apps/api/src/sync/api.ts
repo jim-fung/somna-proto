@@ -66,7 +66,7 @@ async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Req
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
 export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<DatabaseSchema>, journal: JournalPort,
   keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean) {
-  const archive = backups(config.dataDirectory, keys.recovery)
+  const archive = backups(config.dataDirectory, keys.recovery, process.env.SOMNA_WITNESS_DIR ? db : undefined)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
   const websocket: WebSocketHandler<SocketSession> = {
     open: (socket) => { sockets.add(socket) },

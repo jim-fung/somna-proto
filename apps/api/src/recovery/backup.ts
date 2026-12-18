@@ -1,3 +1,6 @@
+import type { Kysely } from "kysely"
+import type { DatabaseSchema } from "../../../../packages/database/server/index.ts"
+import { captureAccount, readAccount } from "./accounts.ts"
 import { createHash } from "node:crypto"
 import { Schema } from "effect"
 import type { BackupStatus, PolicyState } from "../../../../packages/domain/src/retention.ts"
@@ -20,7 +23,7 @@ const ready = (generation: Generation, verified = false): BackupStatus => ({
 })
 const partName = (index: number, seq: number) => index + "-" + seq + ".part"
 
-export function backups(directory: string, key: Uint8Array) {
+export function backups(directory: string, key: Uint8Array, identities?: Kysely<DatabaseSchema>) {
   const ledger = recoveryLedger(directory, key)
   function status(owner: string): BackupStatus {
     try {
@@ -71,8 +74,9 @@ export function backups(directory: string, key: Uint8Array) {
         format: 1, savedAt: Date.now(), owner, media, tables: await journal.snapshots.capture(owner)
       })
       await pause()
+      if (identities) writer.write("account.bin", await captureAccount(identities, owner))
       writer.write("journal.bin", Buffer.from(JSON.stringify(snapshot)))
-      return ready(writer.commit({ dreams, recordings: media.length }))
+      return ready(writer.commit({ dreams, recordings: media.length, identity: !!identities }))
     } catch (error) {
       writer.abort()
       throw error
@@ -86,6 +90,7 @@ export function backups(directory: string, key: Uint8Array) {
     const generation = ledger.generation(account)
     const snapshot = Schema.decodeUnknownSync(Snapshot)(JSON.parse(generation.read("journal.bin").toString()))
     if (ledger.tag(snapshot.owner) !== account || snapshot.media.length !== generation.current.recordings) throw boundaryFailure()
+    if (generation.current.identity) readAccount(generation.read("account.bin"), snapshot.owner)
     const read = (index: number, seq: number) => generation.read(partName(index, seq))
     for (const [index, item] of snapshot.media.entries()) {
       const hash = createHash("sha256")

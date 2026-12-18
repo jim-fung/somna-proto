@@ -1,9 +1,9 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
 import {
   appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync,
-  renameSync, rmSync, writeFileSync
+  realpathSync, renameSync, rmSync, writeFileSync
 } from "node:fs"
-import { join, resolve } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { open, seal } from "../sync/keys.ts"
 
 export type Generation = {
@@ -12,6 +12,7 @@ export type Generation = {
   key: string
   dreams: number
   recordings: number
+  identity?: boolean
 }
 export type Boundary = { seq: number; digest: string; current: Generation | null; closed?: boolean }
 export type Reason = "entry" | "trash" | "restore" | "purge" | "wipe" | "retention" | "expiry" | "checkpoint" | "closing" | "closed"
@@ -34,13 +35,41 @@ export function recoveryPaths(directory: string) {
   if (archives === authority || archives.startsWith(authority + "/") || authority.startsWith(archives + "/")) {
     throw boundaryFailure()
   }
-  return { archives, authority }
+  const source = process.env.SOMNA_WITNESS_DIR
+  if (source === undefined) {
+    if (existsSync(join(authority, "witness-required")) || existsSync(join(directory, "host-restore"))) throw boundaryFailure()
+    return { archives, authority }
+  }
+  // An absent mount must not be silently recreated on the application disk.
+  if (!isAbsolute(source) || !existsSync(source)) throw boundaryFailure()
+  // Witness mode is an explicit new installation. Never bless a legacy
+  // history or bootstrap a disconnected restore from a local head alone.
+  if (!existsSync(archives) || !existsSync(authority)) throw boundaryFailure()
+  if (!existsSync(join(authority, "witness-required")) &&
+      readdirSync(authority).some(name => /\.(events|head)$/.test(name))) throw boundaryFailure()
+  const witness = realpathSync(source)
+  const paths = [realpathSync(archives), realpathSync(authority), witness]
+  if (existsSync(directory)) paths.push(realpathSync(directory))
+  if (paths.some((left, i) => paths.some((right, j) =>
+    i !== j && (left === right || left.startsWith(right + "/"))))) throw boundaryFailure()
+  return { archives, authority, witness }
 }
 
 // The append-only log contains no data keys. Only the authenticated, replaceable
 // head can unlock the latest generation. Never restore either from an archive.
 export function recoveryLedger(directory: string, key: Uint8Array) {
-  const { archives, authority } = recoveryPaths(directory)
+  const { archives, authority, witness } = recoveryPaths(directory)
+  // Witness files contain only a keyed owner alias, sequence, and chain digest.
+  // Keep the witness mount outside the archive and authority restore domains.
+  const cursor = (account: string) => join(witness!, account + ".cursor")
+  const requireWitness = () => {
+    if (!witness) return
+    const flag = join(authority, "witness-required")
+    if (!existsSync(flag)) {
+      durableWrite(flag, "1")
+      syncDir(authority)
+    }
+  }
   const tag = (owner: string) => createHmac("sha256", key).update("account/" + owner).digest("hex")
   const log = (account: string) => join(authority, account + ".events")
   const head = (account: string) => join(authority, account + ".head")
@@ -52,7 +81,7 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
   const digest = (line: string) => createHash("sha256").update(line).digest("hex")
   const read = (account: string): Boundary => {
     if (!existsSync(head(account))) {
-      if (existsSync(log(account)) || existsSync(folder(account))) throw boundaryFailure()
+      if ((witness && existsSync(cursor(account))) || existsSync(log(account)) || existsSync(folder(account))) throw boundaryFailure()
       return { seq: 0, digest: "", current: null }
     }
     const result = JSON.parse(open(key, account, readFileSync(head(account))).toString()) as Boundary
@@ -65,6 +94,10 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
       last = digest(line)
     }
     if (last !== result.digest) throw boundaryFailure()
+    if (witness) {
+      const expected = JSON.stringify([result.seq, result.digest])
+      if (open(key, "witness/" + account, readFileSync(cursor(account))).toString() !== expected) throw boundaryFailure()
+    }
     return result
   }
 
@@ -72,6 +105,7 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
     const old = read(account)
     if (old.closed || old.digest !== expected.digest) throw boundaryFailure()
     ensure(authority)
+    requireWitness()
     const seq = old.seq + 1
     const line = JSON.stringify({ account, seq, last: old.digest, reason, id: current?.id ?? null, at: Date.now() })
     const next = { seq, digest: digest(line), current, closed: reason === "closed" }
@@ -82,6 +116,14 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
       appendFileSync(fd, line + "\n")
       fsyncSync(fd)
     } finally { closeSync(fd) }
+    // Advance the independent cursor before making the new key usable. Any
+    // crash in between blocks recovery instead of reauthorizing an old key.
+    if (witness) {
+      const pending = cursor(account) + "." + randomUUID()
+      durableWrite(pending, seal(key, "witness/" + account, Buffer.from(JSON.stringify([seq, next.digest]))))
+      renameSync(pending, cursor(account))
+      syncDir(witness)
+    }
     renameSync(temp, head(account))
     syncDir(authority)
     if (old.current && old.current.id !== current?.id) {
@@ -117,7 +159,7 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
     function write(name: string, bytes: Uint8Array) {
       durableWrite(join(path, name), seal(secret, JSON.stringify([account, id, name]), bytes))
     }
-    function commit(summary: Pick<Generation, "dreams" | "recordings">) {
+    function commit(summary: Pick<Generation, "dreams" | "recordings" | "identity">) {
       syncDir(path)
       syncDir(folder(account))
       const current = { ...summary, id, savedAt: Date.now(), key: secret.toString("hex") }
@@ -147,6 +189,9 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
     const tags = new Set<string>()
     for (const name of readdirSync(authority)) if (/^[\da-f]{64}\.(head|events)$/.test(name)) tags.add(name.slice(0, 64))
     for (const name of readdirSync(archives)) if (/^[\da-f]{64}$/.test(name)) tags.add(name)
+    if (witness) {
+      for (const name of readdirSync(witness)) if (/^[\da-f]{64}\.cursor$/.test(name)) tags.add(name.slice(0, 64))
+    }
     if (!tags.size) throw boundaryFailure()
     return [...tags].sort()
   }

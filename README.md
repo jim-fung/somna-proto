@@ -118,9 +118,9 @@ Moving a dream removes it from the Logbook and Patterns. The recovery window nev
 
 ## Backups and operator recovery
 
-The Bun API refreshes one encrypted checkpoint per account after journal changes, completed audio uploads, policy changes and expiry. **Back up now** requests a fresh checkpoint of already synced data. **Verify backup** authenticates the journal inventory and checks every included audio part. A pending or blocked backup is unavailable for recovery. A newly started server checks for missing or pending checkpoints. Backup creation shares the single writer with sync, so large accounts can take longer to sync.
+The Bun API refreshes one encrypted checkpoint per account after journal changes, completed audio uploads, policy changes and expiry. **Back up now** requests a fresh checkpoint of already synced data. **Verify backup** authenticates the journal inventory and checks every included audio part. A pending or blocked backup is unavailable for recovery. A newly started server checks for missing or pending checkpoints. The server combines pending backup requests per account and yields between pages and audio parts to let removals proceed. An active transaction or filesystem operation can still delay a request.
 
-The default data directory is `.somna/`. Set `SOMNA_DATA_DIR` consistently for the API and recovery commands. The following must survive separately for recovery to work.
+The default data directory is `.somna/`. Set `SOMNA_DATA_DIR` consistently for the API and recovery commands. Same-host recovery requires the following material.
 
 - Keep the original account database `journal.db` with its committed pages, `auth-secret` or configured `BETTER_AUTH_SECRET`, the original `sync.key` or configured `SOMNA_SYNC_KEY`, `sync.check` and any `active-store.seal`.
 - Keep encrypted checkpoints in `SOMNA_BACKUP_DIR` (default `backups/` under the data directory). These contain account-scoped journal rows and only eligible audio parts. Exclude the live audio database, its logs and raw storage snapshots from ordinary backups.
@@ -142,6 +142,21 @@ SOMNA_STORE_DIR=/private/path/somna-restored bun run start
 ```
 
 First use checks the staged files and current recovery evidence again. Devices fetch a fresh baseline before writing. The previous store stays on disk for the operator to secure. A lost recording without an eligible backup may be republished by its original device if it still has the audio and the retention policy allows it. A wiped or expired recording remains ineligible.
+
+### Recovery after losing the host
+
+For a fresh deployment, provision three separate, private, pre-existing directories outside the data directory. Configure `SOMNA_BACKUP_DIR` for encrypted generations, `SOMNA_RECOVERY_DIR` for the chain and active keys, and an absolute `SOMNA_WITNESS_DIR` for independent authenticated sequence and digest records. Keep all three off the application host and prevent joint rollback. Enforce that separation through storage controls. Paths alone cannot guarantee it. Legacy checkpoints have no independent record or account identity. Attaching an empty witness to an existing history is rejected.
+
+Witness mode includes only the verified email and journal owner ID needed for access recovery in each encrypted generation. Keep the 32-byte sync master under separate custody. Use a secret manager to inject `SOMNA_SYNC_KEY` as 64 hex digits or a private cold directory containing only `sync.key`. A missing or rolled-back witness, an incomplete generation or a missing key blocks recovery. Never repair this by copying an old cursor over the current one.
+
+1. Stop all writers. Mount the three current directories. Point `SOMNA_DATA_DIR` to the separate cold key directory, or supply the sync master through the environment.
+2. Run `bun run recover host /private/new-root`. This requires a new destination. A failure leaves any partial files in a private sibling quarantine directory. Keep those files isolated. Investigate before retrying into a different destination.
+3. Retain the three mounts. Set `SOMNA_DATA_DIR=/private/new-root` and `SOMNA_STORE_DIR=/private/new-root/store`. Supply the original sync master again and a fresh `BETTER_AUTH_SECRET`. Start the service. First boot checks the account files before opening them and validates journal and audio files before adoption.
+4. Configure and verify mail delivery. A fresh password reset code is required. Names reset to Somna. Old passwords, cookies, device sessions, codes and processing jobs are excluded. Check journal access, backup exclusions and removal receipts from a clean installation before reopening service.
+
+The recoverable point is the most recent authenticated checkpoint per active journal. Unsynced work, accounts without a journal checkpoint and excluded audio are outside the archive. A pending removal prevents use of the older copy. No acceptable production loss interval or recovery time has been agreed. Record checkpoint age, staging time, time to verified access and any exceptions during each rehearsal.
+
+A local synthetic rehearsal with separate directories staged one account and one dream in 19 ms after the original host directory was taken out of service. That time excludes restart, mail and operator actions. An older archive and authority presented together failed against the current witness. A modified account file failed before startup. A new password reset restored the journal without the opted-out, wiped recording. This exercise cannot establish physical storage independence or production timing.
 
 ## Where the data lives
 
@@ -188,4 +203,4 @@ For support, share only the build revision, browser family and version, operatio
 
 ## Scope of this build
 
-This preview runs on one Bun host. Browser deadlines rely on the device clock until reconciliation. Independent off-host storage, rollback protection, production key custody and evidence from unreachable devices remain open. The recovery command restores journal data for existing accounts. The hosted EU/EEA environment and email relay remain undecided. Real Android and iPhone installation, microphone interruptions, background behavior, accessibility and storage durability still need a physical trial.
+This preview runs on one Bun host. Browser expiry checks use the last observed clock, elapsed time and server reconciliation. A clock change during an entirely unobserved offline interval can remain undetectable. Off-host provisioning, independent rollback protection, production key custody and evidence from unreachable devices remain open. Host-loss recovery requires explicitly configured witness mode. The hosted EU/EEA environment and email relay remain undecided. Real Android and iPhone installation, microphone interruptions, background behavior, accessibility and storage durability still need a physical trial.

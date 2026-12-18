@@ -77,6 +77,9 @@ export type AnalysisRequest = {
 /** Called only after the user deliberately requests one operation on an already-kept clip. */
 export async function analyze(storage: VoiceService, request: AnalysisRequest, signal: AbortSignal, beforeSend?: () => void) {
   const { ownerId, item, purpose, language } = request
+  const epochKey = "somna.sync.epoch:" + ownerId
+  const epoch = () => localStorage.getItem(epochKey) ?? "initial"
+  const originalEpoch = epoch()
   if (item.state !== "kept" || !item.bytes) throw new AnalysisIssue("Keep a recording first.")
   if (item.bytes > 24 * 1024 * 1024 || item.durationMs > 600_000) throw problem(413)
   if (item.analysisUntil === undefined || item.analysisUntil <= Date.now()) {
@@ -93,7 +96,7 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
   }
   if (!available[purpose]) throw problem(503)
   const generation = Schema.decodeUnknownSync(Manifest)(await send("/api/sync/audio?id=" + encodeURIComponent(item.id),
-    signal, { headers: { "X-Somna-Owner": ownerId } }))
+    signal, { headers: { "X-Somna-Owner": ownerId, "X-Somna-Epoch": originalEpoch } }))
   const audio = await storage.audio(ownerId, item.id)
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await audio.arrayBuffer()))
   if (generation.sha256 !== Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")) throw problem(409)
@@ -103,6 +106,7 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
   }
   requireOwner(ownerId)
   signal.throwIfAborted()
+  if (epoch() !== originalEpoch) throw new AnalysisIssue("The journal was restored. Review the recording and request processing again.")
   beforeSend?.()
   const attempt = request.attempt ?? crypto.randomUUID()
   const identity = { "X-Somna-Owner": ownerId, "X-Somna-Recording": item.id, "X-Somna-Attempt": attempt }
@@ -133,7 +137,7 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
   signal.throwIfAborted()
   requireOwner(ownerId)
   const latest = await storage.get(ownerId, item.id)
-  if (!latest || latest.state !== "kept" || !latest.chunks || latest.revision !== item.revision ||
+  if (epoch() !== originalEpoch || !latest || latest.state !== "kept" || !latest.chunks || latest.revision !== item.revision ||
       latest.analysisUntil === undefined || latest.analysisUntil <= Date.now()) {
     throw new AnalysisIssue("The recording changed or its suggestions expired. The result was discarded.")
   }

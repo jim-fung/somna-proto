@@ -1,4 +1,8 @@
 import { Cause, Effect, Exit, Layer } from "effect"
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import { checkHostAccounts } from "./recovery/epoch.ts"
+import { syncKeys } from "./sync/keys.ts"
 import { workerAnalysis } from "./jobs/voice.ts"
 import { Auth } from "../../../packages/auth/src/index.ts"
 import { Database } from "../../../packages/database/server/index.ts"
@@ -11,6 +15,12 @@ import { VoiceApi } from "./voice.ts"
 export const MainLive = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ApiConfig
+    if (existsSync(join(config.dataDirectory, "host-restore"))) {
+      yield* Effect.try({
+        try: () => checkHostAccounts(config.dataDirectory, syncKeys(config.dataDirectory).recovery),
+        catch: () => new Error("Host recovery did not pass preflight. Keep the staged files isolated.")
+      })
+    }
     // One Auth and one Database instance back both the account reads and the router.
     const accounts = Accounts.layer.pipe(
       Layer.provideMerge(
