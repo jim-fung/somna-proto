@@ -304,7 +304,7 @@ export const AccountPanel = Html.component({
       const clear = $.model.clear
       if ($.model.busy || $.model.sheet._tag !== "Clear") return $.model
       // With removals still on their way, the only way is the separate step that accepts abandoning them.
-      if (clear._tag === "Ready" && clear.look.wipes > 0) return $.model
+      if (clear._tag === "Ready" && clear.look.wipes + clear.look.withdrawals > 0) return $.model
       if (clear._tag === "Abandon" && !$.model.clearArmed) return $.model
       const look = clear._tag === "Ready" || clear._tag === "Abandon" ? clear.look : null
       return look === null ? $.model : $.evolve({ busy: true }).run(ClearDevice.make({ ownerId: $.props.ownerId, token: look.token }))

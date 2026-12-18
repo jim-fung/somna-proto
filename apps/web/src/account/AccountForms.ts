@@ -242,13 +242,13 @@ const clearBody = (h: H, model: AccountPanelModel) => {
         keep()
       ])
     case "Abandon": {
-      const { wipes } = clear.look
+      const { wipes, withdrawals } = clear.look
       return stack([
         h.p.class("ac-warn").children(
-          `Abandon ${count(wipes, "unsent removal", "unsent removals")} and clear this phone? Previously synced recordings may remain playable on other devices. Unsynced notes and drafts will be lost.`
+          `Abandon ${count(wipes + withdrawals, "unconfirmed request", "unconfirmed requests")} and clear this phone? Previously synced recordings may remain playable on other devices. Unsynced notes and drafts will be lost.`
         ),
         h.p.class("settings-help").children("To remove any remaining audio, repeat the wipe on another device or sign back in here."),
-        armed("I understand these removals are abandoned"),
+        armed("I understand these requests are abandoned"),
         actions(h, [
           Button(h, { variant: "ghost", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedBackToLook() }).children("Back"),
           Button(h, {
@@ -262,15 +262,34 @@ const clearBody = (h: H, model: AccountPanelModel) => {
       ])
     }
     default: {
-      const { wipes, pending, drafts } = clear.look
+      const { wipes, pending, drafts, localFields, originals, expiredOriginals, downloads, withdrawals } = clear.look
       const held = `This phone has ${count(drafts, "draft", "drafts")} and ${count(pending, "unsynced change", "unsynced changes")}.`
+      // Each kind that exists nowhere else is named on its own, with its own count.
+      const nowhereElse = [
+        localFields > 0 && h.p.class("ac-warn").children(
+          `${count(localFields, "approved field is kept locally", "approved fields are kept locally")}. Clearing removes these copies. You may have no others.`
+        ),
+        originals > 0 && h.p.class("ac-warn").children(
+          `${count(originals, "recording was made on this phone and has not been copied anywhere else", "recordings were made on this phone and have not been copied anywhere else")}. Clearing this phone removes the only copy of the audio.`
+        ),
+        expiredOriginals > 0 && h.p.class("ac-warn").children(
+          count(expiredOriginals, "original recording remains", "original recordings remain"), " here after cloud expiry. Clearing removes the original audio permanently."
+        ),
+        downloads > 0 && h.p.class("ac-warn").children(
+          count(downloads, "download may", "downloads may"), " be impossible to retrieve again."
+        ),
+        withdrawals > 0 && h.p.class("ac-warn").children(
+          count(withdrawals, "voice request still needs", "voice requests still need"), " a withdrawal or cleanup check. Clearing stops follow-up. Processing may already have started."
+        )
+      ]
       const changed = clear.changed
         ? info(h, "The data changed since you first looked. Check it before clearing.")
         : null
-      if (wipes === 0) {
+      if (wipes + withdrawals === 0) {
         return stack([
           changed,
           h.p.class("settings-help").children(held),
+          ...nowhereElse,
           h.p.class("ac-warn").children("Clearing permanently removes local data, including unsynced changes. Your account and synced entries stay available."),
           actions(h, [
             keep(),
@@ -281,17 +300,18 @@ const clearBody = (h: H, model: AccountPanelModel) => {
       return stack([
         changed,
         h.p.class("settings-help").children(held),
-        h.p.class("ac-warn").children(
+        ...nowhereElse,
+        wipes > 0 && h.p.class("ac-warn").children(
           `This phone is waiting for confirmation of ${count(wipes, "audio removal", "audio removals")}. Clearing it now stops delivery. Previously synced recordings may remain playable on other devices, and you’ll lose any unsynced personal notes.`
         ),
-        h.p.class("settings-help").children("Reconnect and sync to finish removing the audio before clearing this phone."),
+        h.p.class("settings-help").children("Reconnect and sync to check outstanding requests before clearing this phone."),
         actions(h, [
           Button(h, { variant: "primary", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedReconnectSync() }).children("Reconnect and sync"),
           keep("Wait for now")
         ]),
         h.a.class("quiet-link").attr("href", AppRoute.ReviewQueue.href()).children("Review recordings first"),
-        h.p.class("settings-help").children("If you abandon these requests, repeat any unfinished wipes after signing in again."),
-        Button(h, { variant: "danger", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedAbandon() }).children("Clear and abandon removals")
+        h.p.class("settings-help").children("After clearing, sign in again to repeat unfinished wipes. This phone’s voice request references cannot be recovered."),
+        Button(h, { variant: "danger", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedAbandon() }).children("Clear and abandon requests")
       ])
     }
   }

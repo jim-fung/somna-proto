@@ -6,12 +6,20 @@ import { NEW_PASSWORD_MIN, PASSWORD_MAX } from "./Auth.ts"
 
 /**
  * What the journal said clearing this phone would discard. The token is its
- * word for exactly that state; it is kept redacted and shown nowhere.
+ * word for exactly that state; it is kept redacted and shown nowhere. The
+ * last three counts are copies that exist nowhere else: approved details
+ * that survive only on this phone, recordings made here whose audio has
+ * not been copied, and removal requests that have not reached the server.
  */
 export const ClearLook = Schema.Struct({
   wipes: Schema.Number,
   pending: Schema.Number,
   drafts: Schema.Number,
+  localFields: Schema.Number,
+  originals: Schema.Number,
+  expiredOriginals: Schema.Number,
+  downloads: Schema.Number,
+  withdrawals: Schema.Number,
   token: Schema.Redacted(Schema.String)
 })
 export type ClearLook = typeof ClearLook.Type
@@ -20,6 +28,11 @@ export const clearLook = (seen: ClearPreview): ClearLook => ({
   wipes: seen.wipes,
   pending: seen.pending,
   drafts: seen.drafts,
+  localFields: seen.localFields,
+  originals: seen.originals,
+  expiredOriginals: seen.expiredOriginals,
+  downloads: seen.downloads,
+  withdrawals: seen.withdrawals,
   token: Redacted.make(seen.token)
 })
 

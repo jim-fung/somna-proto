@@ -739,8 +739,8 @@ const OWNER_TABLES = [
   "training_meta",
 ] as const
 
-/** Bind consent to the precise pending changes, including unsent recording bytes.
- * Only counts and a digest of identifiers and revisions leave the worker. */
+/** Bind confirmation to the encrypted field versions, original media
+ * and queued work. Only counts and a digest leave the database worker. */
 export async function clearPreview(db: Executor, ownerId: string) {
   const changes = await db.all(
     `SELECT q.id, q.operation_id, e.wipe_pending FROM replica_outbox q
@@ -749,19 +749,38 @@ export async function clearPreview(db: Executor, ownerId: string) {
   const training = await db.all(
     "SELECT id, operation_id FROM training_meta WHERE owner_id = ? AND operation_id IS NOT NULL ORDER BY id", ownerId)
   const audio = await db.all(
-    `SELECT r.id, r.state, r.revision, r.chunks FROM recordings r
+    `SELECT r.id, r.state, r.revision, r.chunks, m.original, e.ready, l.audio_expired FROM recordings r
      LEFT JOIN replica_entities e ON e.owner_id = r.owner_id AND e.id = r.id
-     WHERE r.owner_id = ? AND (r.state = 'draft' OR (r.chunks > 0 AND COALESCE(e.ready, 0) = 0))
+     LEFT JOIN replica_media m ON m.owner_id = r.owner_id AND m.id = r.id
+     LEFT JOIN lifecycle l ON l.owner_id = r.owner_id AND l.id = r.id
+     WHERE r.owner_id = ? AND (r.state = 'draft' OR (r.chunks > 0 AND
+       (COALESCE(e.ready, 0) = 0 OR l.audio_expired = 1)))
      ORDER BY r.id`, ownerId)
+  // An unrelated outbox edit cannot replace an expired cloud copy.
+  const localFields: Array<{ id: string; transcript: string; tone: string }> = await db.all(
+    `SELECT l.dream_id AS id, v.expires_at, v.transcript, v.tone FROM dream_voice_life l
+     JOIN dream_voice v ON v.owner_id = l.owner_id AND v.dream_id = l.dream_id
+     WHERE l.owner_id = ? AND l.scope = 'cloud' AND (l.expired = 1 OR v.expires_at <= ? OR ? = 1)
+     ORDER BY l.dream_id`, ownerId, retentionNow(), clockUncertain() ? 1 : 0)
+  let fields = 0
+  for (const row of localFields) {
+    for (const column of ["transcript", "tone"] as const) {
+      if (await unseal(ownerId, "dream_voice", row.id, column, row[column])) fields++
+    }
+  }
   const pending = new Set(changes.map(row => row.id))
-  for (const row of audio) if (row.state === "kept") pending.add(row.id)
-  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, changes, training, audio]))
+  for (const row of audio) if (row.state === "kept" && row.audio_expired !== 1) pending.add(row.id)
+  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, changes, training, audio, localFields]))
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
   return {
     token: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
     pending: pending.size + training.length,
     wipes: changes.filter(row => row.wipe_pending === 1).length,
     drafts: audio.filter(row => row.state === "draft").length,
+    originals: audio.filter(row => row.state === "kept" && row.original !== 0 && row.audio_expired !== 1).length,
+    expiredOriginals: audio.filter(row => row.state === "kept" && row.original !== 0 && row.audio_expired === 1).length,
+    downloads: audio.filter(row => row.state === "kept" && row.original === 0).length,
+    localFields: fields,
   }
 }
 
@@ -782,7 +801,11 @@ export async function clearOwner(db: Database, epoch: number, keys: VoiceKeys, o
       if (token !== undefined) {
         const state = await clearPreview(tx, ownerId)
         // A retry after row deletion may still need to finish key cleanup.
-        if (state.token !== token && (state.pending || state.drafts)) throw new JournalError("conflict")
+        // Anything that exists nowhere else refuses a stale token too.
+        if (state.token !== token &&
+          (state.pending || state.drafts || state.localFields || state.originals || state.expiredOriginals || state.downloads)) {
+          throw new JournalError("conflict")
+        }
       }
       await tx.run("DELETE FROM voice_chunks WHERE recording_id IN (SELECT id FROM recordings WHERE owner_id = ?)", ownerId)
       for (const table of OWNER_TABLES) await tx.run(`DELETE FROM ${table} WHERE owner_id = ?`, ownerId)

@@ -17,6 +17,8 @@ import { Effect, type Redacted, Schema } from "effect"
 import { AccountUnavailable, closeAccount } from "./AccountApi.ts"
 import { journal, JournalError } from "../../../../packages/database/browser/index.ts"
 import { announceLock, bindingKey, lockKey, lockBound, parseBinding, reopenBound } from "./Binding.ts"
+import { attempts, pending } from "../review/Attempts.ts"
+import { liveActivity } from "../capture/LiveHistory.ts"
 import { cancelRequests } from "../review/Deferred.ts"
 
 const DEVICE_PREFIX = "somna.device.v1:"
@@ -72,11 +74,22 @@ const DeviceRecord = Schema.Struct({
  * What clearing this phone would discard, as the journal sees it right now.
  * `pending` counts changes not yet synced and includes `wipes`, the removals
  * still on their way. `token` is the journal's word for exactly this state.
+ * These counts are copies that exist nowhere else: `localFields`,
+ * approved details that survive only on this phone after a cloud-only expiry
+ * and have no pending write; `originals`, kept recordings made here whose
+ * audio has not been copied; `withdrawals`, removal requests that have not
+ * reached the server. Each enters the token, so a later change to one of
+ * them asks for a fresh look.
  */
 export const ClearPreview = Schema.Struct({
   wipes: Schema.Number,
   pending: Schema.Number,
   drafts: Schema.Number,
+  localFields: Schema.Number,
+  originals: Schema.Number,
+  expiredOriginals: Schema.Number,
+  downloads: Schema.Number,
+  withdrawals: Schema.Number,
   token: Schema.String
 })
 export type ClearPreview = typeof ClearPreview.Type
@@ -240,13 +253,30 @@ const watch = (): void => {
   }, POLL_MS)
 }
 
+// The journal lives in a worker. Consent and live cleanup receipts live
+// on this installation, so include their identities in the same decision.
+async function outstanding(owner: string) {
+  const keys = [
+    ...attempts(owner).filter(a => pending(a) || a.state === "sending").map(a => a.attempt),
+    ...liveActivity(owner).filter(a => a.check).map(a => a.key)
+  ].sort()
+  if (!keys.length) return { count: 0, digest: "" }
+  const bytes = new TextEncoder().encode(JSON.stringify(keys))
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return { count: keys.length, digest: Array.from(digest, b => b.toString(16).padStart(2, "0")).join("") }
+}
+
 /**
  * Inspects what clearing this phone would discard. A journal that cannot
  * answer gives no token, and without a token nothing is offered.
  */
 export async function previewClear(ownerId: string): Promise<ClearPreview> {
   try {
-    return Schema.decodeUnknownSync(ClearPreview)(await journal.clearPreview(ownerId))
+    const state = await journal.clearPreview(ownerId)
+    const requests = await outstanding(ownerId)
+    return Schema.decodeUnknownSync(ClearPreview)({
+      ...state, withdrawals: requests.count, token: state.token + "." + requests.digest
+    })
   } catch {
     throw new ClearUnavailable()
   }
@@ -254,7 +284,9 @@ export async function previewClear(ownerId: string): Promise<ClearPreview> {
 
 /** Only a server-directed account erasure runs without a local confirmation token. */
 async function eraseLocal(ownerId: string, token?: string): Promise<void> {
-  await journal.clear(ownerId, token)
+  const [inventory, expected = ""] = token?.split(".") ?? []
+  if (token !== undefined && (await outstanding(ownerId)).digest !== expected) throw new JournalError("conflict")
+  await journal.clear(ownerId, inventory)
   // Permissions and evidence that belong to this account alone.
   const own = ":" + ownerId
   for (const key of Object.keys(localStorage)) {
