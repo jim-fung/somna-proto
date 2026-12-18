@@ -20,7 +20,6 @@ import {
   saveSettings,
   setLifecycle,
   settings as readSettings,
-  sweepTrash,
 } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applyRemoteDream, assertOwner, expireDreamVoice, readStoredDream, type Executor, type Tx } from "./store.ts"
@@ -98,13 +97,16 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
 }
 
 /** Return the next local deadline so an open, disconnected journal also
- * refreshes on expiry. Do not copy any journal words into the timer. */
+ * refreshes on expiry. Do not copy any journal words into the timer.
+ * Recently Deleted is deliberately absent: this phone never deletes on its
+ * own clock, and a trash deadline it will not act on would only wake the
+ * timer again and again. */
 async function sweep(db: Database, epoch: number, ownerId: string) {
   return db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
       const now = Date.now()
-      const deadlines = await sweepTrash(tx, ownerId, now)
+      const deadlines = { expiredIds: [] as string[], nextExpiry: Infinity }
       const approvals = await tx.all(
         `SELECT v.dream_id AS id, v.expires_at AS deadline FROM dream_voice v
          JOIN dream_voice_life l ON v.dream_id = l.dream_id WHERE v.owner_id = ? AND l.expired = 0`, ownerId)
@@ -156,7 +158,8 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     }
     const action: TrashAction | undefined = row.kind === null
       ? undefined
-      : { kind: row.kind.replace(/^local-/, "") as TrashAction["kind"], eventId: row.event_id ?? "", at: row.at ?? 0,
+      : { kind: row.kind.replace(/^(local-)?(confirmed-)?/, "") as TrashAction["kind"], eventId: row.event_id ?? "", at: row.at ?? 0,
+          ...(row.kind.endsWith("confirmed-purge") ? { confirmed: true } : {}),
           ...(row.kind.startsWith("local-") ? { unpublished: true } : {}) }
     pending.push({
       id: row.id,
@@ -418,7 +421,7 @@ export async function resolve(
   for (const id of wiped) await finishRemoval(keys, ownerId, id)
 }
 
-/** Entries in Recently Deleted, newest first. Any whose thirty days are up are deleted first. */
+/** Entries in Recently Deleted, newest first. They stay until the server deletes them, or the person does. */
 export async function trashList(db: Database, epoch: number, ownerId: string): Promise<TrashItem[]> {
   await sweep(db, epoch, ownerId)
   const rows: Array<{ id: string; text: string; tags: string; created_at: number; trash: string }> = await db.all(
@@ -449,7 +452,6 @@ export async function trash(db: Database, epoch: number, ownerId: string, id: st
   await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
-      await sweepTrash(tx, ownerId, Date.now())
       const life = await lifecycleOf(tx, ownerId, id)
       if (life !== undefined && life.purged === 1) throw new JournalError("conflict")
       const dream: { owner_id: string } | undefined = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, id)

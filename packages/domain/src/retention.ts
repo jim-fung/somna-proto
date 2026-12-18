@@ -35,7 +35,9 @@ export type TrashEvent = typeof TrashEvent.Type
 export const TrashAction = Schema.Struct({
   kind: Schema.Literals(["trash", "restore", "purge"]), eventId: Id, at: Count,
   // The event and its resolution may both happen before the first network contact.
-  unpublished: Schema.optionalKey(Schema.Boolean)
+  unpublished: Schema.optionalKey(Schema.Boolean),
+  // Older clients also queued purge actions automatically from their local clock.
+  confirmed: Schema.optionalKey(Schema.Boolean)
 })
 export type TrashAction = typeof TrashAction.Type
 export const TrashItem = Schema.Struct({

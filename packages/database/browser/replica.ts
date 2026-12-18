@@ -36,7 +36,7 @@ export const replica = Object.freeze({
   resolve: async (ownerId: string, id: string, version: number, value: SyncValue): Promise<void> => {
     await request({ type: "replica-resolve", ownerId, recordingId: id, version, value })
   },
-  /** Entries in Recently Deleted, newest first. Any whose thirty days are up are deleted first. */
+  /** Entries in Recently Deleted, newest first. Only the server determines automatic expiry. */
   trashList: (ownerId: string): Promise<ReadonlyArray<TrashItem>> =>
     request({ type: "replica-trash-list", ownerId }, RECEIVE_TIMEOUT_MS) as Promise<ReadonlyArray<TrashItem>>,
   /**

@@ -6,6 +6,8 @@
  * A trashed entry keeps its rows so an exact restore can bring it back. A
  * purged one loses every row that holds content and keeps only a tombstone
  * that says the id may never come back.
+ *
+ * Automatic trash expiry follows a server tombstone, never the device clock.
  */
 import { DAY_MS, defaultSettings, type PolicyState, type TrashAction, type TrashEvent } from "../../domain/src/retention.ts"
 import { JournalError } from "./errors.ts"
@@ -109,31 +111,13 @@ export async function purgeDream(tx: Executor, ownerId: string, id: string): Pro
   for (const hook of purgeHooks) await hook(tx, ownerId, id)
 }
 
-/** Cites the current trash event for good and queues the deletion for the server. */
+/** Only a manual permanent deletion reaches this path, fenced by its trash event. */
 export async function purgeTrashed(tx: Executor, ownerId: string, id: string, event: TrashEvent, at: number): Promise<void> {
   await purgeDream(tx, ownerId, id)
   await setLifecycle(tx, ownerId, id, { purged: true, trash: null })
   await replicaQueue.markWiped(tx, ownerId, id)
   const action: TrashAction = { kind: "purge", eventId: event.eventId, at }
   await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), undefined, false, action)
-}
-
-/** Recently Deleted lasts thirty days. Due entries are deleted here, each citing its own event. */
-export async function sweepTrash(tx: Executor, ownerId: string, now: number) {
-  const expiredIds: string[] = []
-  let nextExpiry = Infinity
-  const due: Array<{ id: string; trash: string }> = await tx.all(
-    "SELECT id, trash FROM lifecycle WHERE owner_id = ? AND purged = 0 AND trash IS NOT NULL",
-    ownerId,
-  )
-  for (const row of due) {
-    const event = JSON.parse(row.trash) as TrashEvent
-    if (event.purgeAt <= now) {
-      await purgeTrashed(tx, ownerId, row.id, event, now)
-      expiredIds.push(row.id)
-    } else nextExpiry = Math.min(nextExpiry, event.purgeAt)
-  }
-  return { expiredIds, nextExpiry }
 }
 
 // ---- Approved machine-derived fields -------------------------------------------------------

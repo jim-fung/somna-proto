@@ -166,7 +166,9 @@ export const journalMerge = (
   }
   if (op.action === undefined) return mergePlain(head, base, op, now, policy)
   const { kind, eventId } = op.action
-  const at = Math.min(now, op.action.at)
+  // Start the recovery window at server receipt. Older clients could queue
+  // a purge on clock skew, so only a confirmed choice may bypass that window.
+  if (kind === "purge" && !op.action.confirmed && head) return staying(head, now, policy)
   const { action: _event, ...edit } = op
   if (op.action.unpublished && !head?.life.trash && !head?.life.purged && op.base === (head?.version ?? 0)) {
     // Both actions happened offline against one version. A newer server event
@@ -183,7 +185,7 @@ export const journalMerge = (
     if (kind !== "trash" || op.base !== 0 || op.value.dream === null) throw journalConflict()
     const life = journalAnchor(op.value, journalNoLife(), now)
     const value = journalCurrent(journalSettled(journalCurrent(op.value, now, policy), life, policy), now, policy)
-    return { value, conflicts: [], life: { ...life, trash: journalTrashEvent(eventId, at) }, wipe: false, purge: false, unchanged: false }
+    return { value, conflicts: [], life: { ...life, trash: journalTrashEvent(eventId, now) }, wipe: false, purge: false, unchanged: false }
   }
 
   const asItStands = staying(head, now, policy)
@@ -205,7 +207,7 @@ export const journalMerge = (
   if (trashed !== null) return asItStands
   const { action: _action, ...plain } = op
   const offered = op.value.dream === null ? asItStands : mergePlain(head, base, plain, now, policy)
-  return { ...offered, life: { ...offered.life, trash: journalTrashEvent(eventId, at) }, unchanged: false }
+  return { ...offered, life: { ...offered.life, trash: journalTrashEvent(eventId, now) }, unchanged: false }
 }
 
 const currentRecording = (head: JournalHead, now: number, policy: Policy): boolean =>

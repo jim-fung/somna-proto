@@ -97,13 +97,14 @@ export async function enqueue(
   // A trash, restore or purge travels with its intent and cites its exact event.
   if (action !== undefined) {
     await tx.run("DELETE FROM replica_actions WHERE owner_id = ? AND id = ?", ownerId, id)
+    const kind = action.kind === "purge" ? "confirmed-purge" : action.kind
     await tx.run(
       "INSERT INTO replica_actions (owner_id, id, operation_id, kind, event_id, at) VALUES (?, ?, ?, ?, ?, ?)",
       ownerId,
       id,
       operationId,
       (action.unpublished || (prior?.kind === "trash" && prior.event_id === action.eventId && action.kind !== "trash"))
-        ? "local-" + action.kind : action.kind,
+        ? "local-" + kind : kind,
       action.eventId,
       action.at,
     )
