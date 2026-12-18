@@ -14,7 +14,7 @@ import { accountForShown } from "./receipts.ts"
 
 export const ReminderStatus = Schema.Struct({
   state: Schema.Literals(["checking", "unsupported", "home", "offline", "unconfigured", "denied", "off",
-    "pending", "on", "paused", "unavailable", "signin", "expired", "limit", "removing"]),
+    "pending", "on", "paused", "unavailable", "deliveryFailed", "signin", "expired", "limit", "removing"]),
   wanted: Schema.Boolean,
   next: Schema.NullOr(Schema.Number),
   until: Schema.NullOr(Schema.Number)
@@ -207,7 +207,7 @@ async function reconcile(owner: string, requested?: PushSubscription) {
   if (!requested && local && local.channel === remote.channel && local.fingerprint === fingerprint &&
       local.renewAfter > now &&
       sameTimes(local.times.filter(t => t > now), times.filter(t => t < local.until))) {
-    return report(owner, remote.failed ? "unavailable" : "on", local)
+    return report(owner, remote.failed || local.displayFailed ? "deliveryFailed" : "on", local)
   }
 
   const channel = crypto.randomUUID()
@@ -288,7 +288,7 @@ export function startReminders(owner: string) {
   }, { signal })
   navigator.serviceWorker?.addEventListener("message", event => {
     if (event.source !== navigator.serviceWorker.controller) return
-    if (event.data?.type === "SOMNA_SUBSCRIPTION_CHANGED" || event.data?.type === "SOMNA_REMINDER_SHOWN") refresh()
+    if (["SOMNA_SUBSCRIPTION_CHANGED", "SOMNA_REMINDER_SHOWN", "SOMNA_REMINDER_FAILED"].includes(event.data?.type)) refresh()
   }, { signal })
   void navigator.permissions?.query({ name: "notifications" }).then(permission => {
     permission.addEventListener("change", refresh, { signal })

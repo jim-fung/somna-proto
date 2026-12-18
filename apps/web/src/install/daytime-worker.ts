@@ -76,10 +76,11 @@ const deliver = async (event: WorkerPushEvent): Promise<void> => {
   try {
     await scope.registration.showNotification("Somna", { body: "Time for a pause.", tag, icon: "/icon-192.png" })
   } catch {
-    await releaseReminder(push.channel, push.at)
+    await releaseReminder(push.channel, push.at, true)
+    await post({ type: "SOMNA_REMINDER_FAILED" })
     return
   }
-  if (await finishReminder(push.channel, push.at)) {
+  if (await finishReminder(push.channel, push.at, true)) {
     await post({ type: "SOMNA_REMINDER_SHOWN", at: push.at })
   } else {
     // Opt-out or a schedule replacement overtook the browser display call.

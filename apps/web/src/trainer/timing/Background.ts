@@ -33,7 +33,7 @@ class ChangeBackground extends Command.Service<ChangeBackground>()("somna/traine
 }
 
 /** The states that may have changed since they were last looked at. */
-const canRetry = new Set<Status["state"]>(["off", "offline", "unconfigured", "home", "denied", "unavailable", "limit", "removing", "signin", "on"])
+const canRetry = new Set<Status["state"]>(["off", "offline", "unconfigured", "home", "denied", "unavailable", "deliveryFailed", "limit", "removing", "signin", "on"])
 
 /** Show the local time zone beside the next delivery window. */
 const moment = (at: number): string =>
@@ -63,6 +63,8 @@ const describe = (status: Status): readonly [string, string] => {
       return ["Background reminders are paused", "Daytime reminders are paused on this device, so no times are booked."]
     case "unavailable":
       return ["Notifications are not working on this device", "The browser could not set up notifications. Check again."]
+    case "deliveryFailed":
+      return ["A recent background notification failed", "Reminders are still scheduled. Keep Somna open for in-app cues and check the notification settings on this device."]
     case "signin":
       return ["Sign in to continue", "Sign in to Somna again to keep background reminders working."]
     case "expired":
@@ -109,7 +111,7 @@ export const Background = Html.component({
         "Receive “Time for a pause” even when Somna is closed. This sends your push subscription and upcoming reminder times to Somna. Dream text and technique names stay out of notifications."),
       h.p.class("settings-help").attr("role", "status").children(title),
       help !== "" && h.p.class("settings-help").children(help),
-      status.state === "on" && h.div.class("settings-help").children(
+      (status.state === "on" || status.state === "deliveryFailed") && h.div.class("settings-help").children(
         status.next !== null && h.p.class("settings-help").children(`Next reminder · ${moment(status.next)}`),
         status.until !== null && h.p.class("settings-help").children(`Times are booked until ${moment(status.until)}.`),
         h.p.class("settings-help").children(status.next === null ? "No reminders are scheduled in this window." : "Open Somna regularly to refresh the schedule.")

@@ -3,7 +3,7 @@ import { DUE_WINDOW_MS, type ReminderWindow } from "../../../../packages/domain/
 // Shared by the page and its worker. No journal keys, account identifiers,
 // push credentials or technique labels are accessible through this store.
 export type LocalWindow = ReminderWindow & { readonly until: number, readonly fingerprint: string, readonly renewAfter: number }
-type Ledger = LocalWindow & { claimed: number[], shown: number[] }
+type Ledger = LocalWindow & { claimed: number[], shown: number[], displayFailed?: boolean }
 
 const open = () => new Promise<IDBDatabase>((resolve, reject) => {
   const request = indexedDB.open("somna-daytime", 1)
@@ -40,7 +40,7 @@ export const invalidateReminder = () => change<void>(() => [undefined, undefined
 
 export const activateReminder = (window: LocalWindow) => change<void>(row => {
   const prior = row?.channel === window.channel ? row : undefined
-  return [{ ...window, claimed: prior?.claimed ?? [], shown: prior?.shown ?? [] }, undefined]
+  return [{ ...window, claimed: prior?.claimed ?? [], shown: prior?.shown ?? [], displayFailed: prior?.displayFailed ?? false }, undefined]
 })
 
 export const claimReminder = (channel: string, at: number, now: number) => change<boolean>(row => {
@@ -49,10 +49,13 @@ export const claimReminder = (channel: string, at: number, now: number) => chang
   return [{ ...row, claimed: [...row.claimed, at] }, true]
 })
 
-export const releaseReminder = (channel: string, at: number) => change<void>(row =>
-  [row?.channel === channel ? { ...row, claimed: row.claimed.filter(t => t !== at) } : row, undefined])
+export const releaseReminder = (channel: string, at: number, failed = false) => change<void>(row => {
+  if (!row || row.channel !== channel || !row.claimed.includes(at)) return [row, undefined]
+  return [{ ...row, claimed: row.claimed.filter(t => t !== at), displayFailed: failed || !!row.displayFailed }, undefined]
+})
 
-export const finishReminder = (channel: string, at: number) => change<boolean>(row => {
+export const finishReminder = (channel: string, at: number, background = false) => change<boolean>(row => {
   if (row?.channel !== channel || !row.times.includes(at) || !row.claimed.includes(at)) return [row, false]
-  return [{ ...row, claimed: row.claimed.filter(t => t !== at), shown: [...row.shown, at] }, true]
+  return [{ ...row, claimed: row.claimed.filter(t => t !== at), shown: [...row.shown, at],
+    displayFailed: !background && !!row.displayFailed }, true]
 })
