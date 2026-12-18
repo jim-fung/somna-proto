@@ -26,6 +26,7 @@ import { Versions } from "../sync/Views.ts"
 import { Questions } from "../trainer/Questions.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { actOnTrash, trashAction } from "../privacy/Shared.ts"
+import { canKeep, KeepWords } from "../privacy/KeepWords.ts"
 
 const editBody = Html.ref("DreamBody", "textarea")
 const readArticle = Html.ref("DreamArticle", "article")
@@ -528,6 +529,8 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
           (dream.voice.scope === "cloud" ? ". This device keeps a private copy." : "."))
     ),
     dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+    // Explicit, edited preservation of an approved transcript; never an automatic conversion.
+    canKeep(dream) && KeepWords(h, { key: "keep:" + dream.id + ":" + dream.voice?.approvedAt, props: { ownerId, dream } }),
     model.justSaved && h.p.class("status-row").attr("role", "status").children(h.span.class("dot"), "Saved on this device"),
     h.div.class("reading-actions").children(
       Button(h, { variant: "tonal", onPress: DreamPageMessage.ClickedEdit() })

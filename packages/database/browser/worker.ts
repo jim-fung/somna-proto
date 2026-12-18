@@ -194,7 +194,7 @@ class JournalStore extends Context.Service<
         save: Effect.fn("JournalStore.save")((ownerId: string, input: typeof SaveInputSchema.Type) => {
           const prepared = prepareEntry(input)
           if (prepared === null) return Effect.fail(new JournalError("invalid"))
-          const entry = { operationId: input.operationId, id: input.id, createdAt: input.createdAt, baseRevision: input.baseRevision, ...prepared }
+          const entry = { ...input, ...prepared }
           return attempt(() => store.save(db, epoch, ownerId, entry))
         }),
         lookup: Effect.fn("JournalStore.lookup")((ownerId: string, operationId: string) =>

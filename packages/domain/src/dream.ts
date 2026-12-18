@@ -30,6 +30,8 @@ export type SaveInput = {
   tags: string[]
   createdAt: number
   baseRevision: number
+  /** A one-use eligibility check, never the temporary wording itself. */
+  preserveApproval?: { approvedAt: number, expiresAt: number }
 }
 
 /** An entry after trimming and tag normalization, ready to be stored. */
@@ -73,6 +75,7 @@ export const SaveInputSchema = Schema.Struct({
   tags: InputTags,
   createdAt: EpochMillis,
   baseRevision: Schema.Natural,
+  preserveApproval: Schema.optionalKey(Schema.Struct({ approvedAt: EpochMillis, expiresAt: EpochMillis })),
 })
 
 export const OwnerIdSchema = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, 128)))

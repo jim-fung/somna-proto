@@ -42,6 +42,8 @@ const RetentionModel = Schema.Struct({
   busy: Schema.Boolean,
   failed: Schema.NullOr(Schema.Literals(["preview", "apply", "backup"])),
   applied: Schema.Boolean,
+  /** The journal changed since the last preview: it must be made again before anything is applied. */
+  stale: Schema.Boolean,
   attempt: Schema.Number
 })
 
@@ -193,7 +195,7 @@ const previewView = (h: H, preview: Preview) =>
       item.lastField && h.p.class("settings-help").children(item.kind === "cloud"
         ? "Only devices that already have a copy will keep these words."
         : "No personal words or tags will remain. Only the date will be listed."),
-      item.lastField && item.id && h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: item.id } })).children("Open dream to add a personal note or tag before applying")
+      item.id && item.kind !== "audio" && h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: item.id } })).children("Open this dream to keep edited wording or add a note before applying")
     )),
     preview.audioDue > 0 && h.p.class("settings-help").children(
       "Check the original device first. If it’s lost, you could lose the last playable copy."
@@ -222,7 +224,7 @@ export const Retention = Html.component({
   message: RetentionMessage,
   restore: false
 }).make({
-  init: () => ({ load: Load.Loading(), draft: defaultPolicy, preview: null, busy: false, failed: null, applied: false, attempt: 0 }),
+  init: () => ({ load: Load.Loading(), draft: defaultPolicy, preview: null, busy: false, failed: null, applied: false, stale: false, attempt: 0 }),
   update: {
     // A draft the person is still changing survives a refresh; otherwise it follows the account.
     Loaded: ($, { settings, backup }) => {
@@ -232,28 +234,36 @@ export const Retention = Html.component({
     },
     LoadFailed: ($) => ({ ...$.model, load: Load.Failed() }),
     // Another phone may have shortened the policy: read it again before offering anything.
-    Refreshed: ($) => $.evolve({ attempt: (attempt) => attempt + 1 }),
+    // The journal changing here or elsewhere also undoes a preview: its counts and deadlines
+    // may no longer hold, so nothing is applied from it.
+    Refreshed: ($) =>
+      $.model.preview === null
+        ? $.evolve({ attempt: (attempt) => attempt + 1 })
+        : $.evolve({ attempt: (attempt) => attempt + 1, preview: null, stale: true }),
     ClickedRetryLoad: ($) => ({ ...$.model, load: Load.Loading(), attempt: $.model.attempt + 1 }),
     PickedAudioDays: ($, { value }) => ({
       ...$.model,
       draft: { ...$.model.draft, audioDays: value as PolicySettings["audioDays"] },
       preview: null,
       failed: null,
-      applied: false
+      applied: false,
+      stale: false
     }),
     PickedAiDays: ($, { value }) => ({
       ...$.model,
       draft: { ...$.model.draft, aiDays: value as PolicySettings["aiDays"] },
       preview: null,
       failed: null,
-      applied: false
+      applied: false,
+      stale: false
     }),
     PickedAiScope: ($, { value }) => ({
       ...$.model,
       draft: { ...$.model.draft, aiScope: value as PolicySettings["aiScope"] },
       preview: null,
       failed: null,
-      applied: false
+      applied: false,
+      stale: false
     }),
     PickedExisting: ($, { value }) => ({ ...$.model, draft: { ...$.model.draft, applyExisting: value }, preview: null, failed: null, applied: false }),
     PickedBackupAudio: ($, { value }) => ({
@@ -261,18 +271,19 @@ export const Retention = Html.component({
       draft: { ...$.model.draft, backupAudio: value },
       preview: null,
       failed: null,
-      applied: false
+      applied: false,
+      stale: false
     }),
     ClickedDiscardChanges: ($) =>
       $.model.load._tag !== "Ready"
         ? $.model
-        : { ...$.model, draft: $.model.load.settings.policy, preview: null, failed: null, applied: false },
+        : { ...$.model, draft: $.model.load.settings.policy, preview: null, failed: null, applied: false, stale: false },
     ClickedPreview: ($) =>
       $.model.load._tag !== "Ready" || $.model.busy
         ? $.model
         : $.evolve({ busy: true, failed: null }).run(PreviewPolicy.make({ ownerId: $.props.ownerId, policy: $.model.draft })),
-    Previewed: ($, { preview }) => $.evolve({ preview, busy: false }),
-    PreviewFailed: ($) => $.evolve({ busy: false, failed: "preview", preview: null }),
+    Previewed: ($, { preview }) => $.evolve({ preview, busy: false, stale: false }),
+    PreviewFailed: ($) => $.evolve({ busy: false, failed: "preview", preview: null, stale: false }),
     // Only the exact previewed policy can be applied.
     ClickedApply: ($) => {
       const preview = $.model.preview
@@ -289,12 +300,13 @@ export const Retention = Html.component({
             busy: false,
             failed: null,
             applied: true,
+            stale: false,
             // Audio may have joined or left the backup: read its state again.
             attempt: $.model.attempt + 1
           }
-        : { ...$.model, draft: settings.policy, preview: null, busy: false, failed: null, applied: true },
+        : { ...$.model, draft: settings.policy, preview: null, busy: false, failed: null, applied: true, stale: false },
     // Stale or refused: nothing was saved, and the change must be previewed again.
-    ApplyFailed: ($) => $.evolve({ busy: false, failed: "apply", preview: null }),
+    ApplyFailed: ($) => $.evolve({ busy: false, failed: "apply", preview: null, stale: false }),
     ClickedBackupNow: ($) =>
       $.model.busy || $.model.load._tag !== "Ready"
         ? $.model
@@ -392,6 +404,10 @@ export const Retention = Html.component({
           items: backupOptions,
           label: "Audio in backups",
           onPicked: (value) => RetentionMessage.PickedBackupAudio({ value: value === "on" })
+        }),
+        model.stale && dirty && Notice(h, {
+          tone: "info",
+          children: ["The journal changed since the last preview. Preview the changes again before applying them."]
         }),
         dirty && preview === null && h.div.class("pv-actions").children(
           Button(h, { variant: "primary", size: "sm", disabled: model.busy || load.backup === null, onPress: RetentionMessage.ClickedPreview() }).children("Preview changes"),

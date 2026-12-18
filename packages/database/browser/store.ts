@@ -325,7 +325,8 @@ const RECEIPT_COLUMNS = "input, text, tags, created_at, updated_at, revision"
 
 /** The normalized save intent a receipt answers, in one fixed shape. */
 export const canonicalInput = (input: SaveInput): string =>
-  JSON.stringify([input.id, input.text, input.tags, input.createdAt, input.baseRevision])
+  JSON.stringify([input.id, input.text, input.tags, input.createdAt, input.baseRevision,
+    ...(input.preserveApproval ? [input.preserveApproval.approvedAt, input.preserveApproval.expiresAt] : [])])
 
 export function parseTags(json: string): string[] {
   const tags: unknown = JSON.parse(json)
@@ -578,6 +579,17 @@ export async function applySave(tx: Tx, epoch: number, ownerId: string, input: S
   if (isSetAside(await lifecycleOf(tx, ownerId, input.id))) throw new JournalError("conflict")
 
   const current = await readStoredDream(tx, ownerId, input.id)
+  // Recheck the approved field inside the revision-checked write. Expiry can
+  // remove it without incrementing the revision of the person's own notes.
+  const source = input.preserveApproval
+  if (source) {
+    const field = current?.voice
+    const prefix = current?.text.trim() ? current.text.trim() + "\n\n" : ""
+    const edit = input.text.slice(prefix.length).trim()
+    if (!field || field.localOnly || !field.transcript.trim() || field.approvedAt !== source.approvedAt ||
+        field.expiresAt !== source.expiresAt || clockUncertain() || retentionNow() >= field.expiresAt ||
+        !input.text.startsWith(prefix) || !edit || edit === field.transcript.trim()) throw new JournalError("conflict")
+  }
   const committedAt = Date.now()
   let dream: Dream
   let kind: "create" | "edit"
