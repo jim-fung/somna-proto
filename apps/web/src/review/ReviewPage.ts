@@ -6,7 +6,7 @@ import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import type { PolicyState } from "../../../../packages/domain/src/retention.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { CheckRemote, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { AppendWords, CheckRemote, CopyWords, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import { reviewView } from "./ReviewView.ts"
 
@@ -17,9 +17,19 @@ const choices = (item: VoiceItem | null, defaults: PolicyState) => ({
   scope: item?.review?.scope ?? defaults.policy.aiScope
 })
 
-const edit = (model: ReviewModel, changes: Partial<VoiceItem>): ReviewModel => {
+/** `typed`: the person wrote this themselves, rather than accepting a suggestion. */
+const edit = (model: ReviewModel, changes: Partial<VoiceItem>, typed = false): ReviewModel => {
   if (!model.item || model.saving || model.uncertain || model.loading) return model
-  return { ...model, item: { ...model.item, ...changes }, dirty: true, error: null, info: null }
+  return { ...model, item: { ...model.item, ...changes }, dirty: true, authored: model.authored || typed, error: null, info: null }
+}
+
+/** What the person wrote is kept when the recording leaves. Audio, suggestions and unconfirmed
+ * corrections are not: they go with the recording. */
+const heldWords = (model: ReviewModel): ReviewModel["held"] => {
+  const item = model.item
+  if (!item || !model.authored) return null
+  const { text, tags } = finalContent(model, item)
+  return text || tags.length ? { text, tags } : null
 }
 
 const applyResult = (model: ReviewModel, purpose: "tone" | "transcribe", value: string): ReviewModel => {
@@ -43,10 +53,17 @@ export const ReviewPage = Html.component({
       ({ ...initial, item, permissions, online, liveSummary, defaults, ...choices(item, defaults), loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
-    Remote: ($, { item, now }) => {
+    Remote: ($, { item, entry, now }) => {
       const previous = $.model.item
+      // The words stay until the person copies or drops them. A later change only moves the dream on.
+      if ($.model.held) return item ? $.model : $.evolve({ entry })
       if (!previous || $.model.outcome || $.model.saving || $.model.cleanup || $.model.uncertain) return $.model
-      if (!item) return { ...initial, loading: false }
+      if (!item) {
+        const held = heldWords($.model)
+        return held
+          ? { ...initial, held, entry, dirty: true, online: $.model.online, loading: false }
+          : { ...initial, entry, loading: false }
+      }
       if (item.revision < previous.revision) return $.model
       if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestions.length || $.model.requests.length)) {
         return $.evolve({
@@ -70,20 +87,36 @@ export const ReviewPage = Html.component({
       return $.evolve({ item, dialog: null, requests: [], suggestions: [],
         info: "Updated from another device.", error: null, ...choices(item, $.model.defaults), editingTone: false })
     },
-    Failed: ($, { reason, uncertain }) => $.evolve({
-      error: reason, info: null, loading: false, dialog: null, saving: null,
-      uncertain: uncertain ? ($.model.saving === "trash" ? "trash" : "confirm") : null
+    Failed: ($, { reason, uncertain, recheck }) => {
+      const next = $.evolve({
+        error: reason, info: null, loading: false, dialog: null, saving: null,
+        uncertain: uncertain ? ($.model.saving === "trash" ? "trash" : "confirm") : null
+      })
+      return recheck ? next.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })) : next
+    },
+    Copy: $ => $.model.held?.text ? $.run(CopyWords.make({ text: $.model.held.text })) : $.model,
+    Append: $ => {
+      const { held, entry, saving } = $.model
+      if (!held || !entry || saving) return $.model
+      return $.evolve({ saving: "later" }).run(AppendWords.make({ owner: $.props.ownerId, entry, held }))
+    },
+    Appended: ($, { entry }) => ({ ...initial, entry, loading: false, dreamId: entry.id, outcome: "confirm" as const }),
+    Copied: ($, { ok }) => $.evolve({
+      info: ok ? "Words copied. Paste them where you want to keep them." : null,
+      error: ok ? null : "Couldn’t copy. Select your words and copy them yourself."
     }),
+    ShowDrop: ($) => $.evolve({ dialog: "words", info: null, error: null }),
+    Dropped: ($) => ({ ...initial, entry: $.model.entry, loading: false }),
     CleanupPending: ($, { action }) => $.evolve({
       cleanup: action, dirty: false, saving: null, uncertain: null, dialog: null
     }),
     Network: ($, { online }) => !online && $.model.online && $.model.requests.length
       ? $.evolve({ online, requests: [], info: "Connection lost. Audio may have reached the server. Tap again to retry." })
       : $.evolve({ online }),
-    UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
-    UpdatedTags: ($, { tags }) => edit($.model, { tags }),
+    UpdatedNotes: ($, { text }) => edit($.model, { notes: text }, true),
+    UpdatedTags: ($, { tags }) => edit($.model, { tags }, true),
     UpdatedTranscript: ($, { text }) => ({
-      ...edit($.model, { transcript: text }), edited: true, permanent: false
+      ...edit($.model, { transcript: text }, true), edited: true, permanent: false
     }),
     RemovedTranscript: ($) => ({
       ...edit($.model, { transcript: "" }), edited: false, permanent: false,
@@ -121,6 +154,8 @@ export const ReviewPage = Html.component({
       })),
     Preferences: ($, { permissions }) => $.evolve({ permissions, info: "Permission removed. You'll be asked again." }),
     Prepared: ($, { item, purpose, permissions }) => {
+      // The recording can leave while permission is being checked. Nothing is requested then.
+      if (!$.model.item) return $.model
       const serial = $.model.serial + 1
       return $.evolve({
         item: { ...item, ...$.model.item, revision: item.revision, analysisUntil: item.analysisUntil ?? 0 },
@@ -181,7 +216,7 @@ export const ReviewPage = Html.component({
       }))
     },
     Saved: ($, { action, item, dreamId }) => action === "keep"
-      ? $.evolve({ item, saving: null, dirty: false, info: "Recording saved on this device." })
+      ? $.evolve({ item, saving: null, dirty: false, authored: false, info: "Recording saved on this device." })
       : {
           ...initial, loading: false, outcome: action, dreamId,
           rescued: action === "confirm" && $.model.item?.state === "draft"
@@ -206,4 +241,4 @@ export const ReviewPage = Html.component({
     const playable = !away && status._tag === "Open" && !status.rechecking && status.ownerId === h.props.ownerId
     return reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins, playable ? visit : null)
   }
-}).pipe(Component.provide(Layer.mergeAll(CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer)))
+}).pipe(Component.provide(Layer.mergeAll(AppendWords.layer, CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer, CopyWords.layer)))

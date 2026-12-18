@@ -1,6 +1,6 @@
 import { Labels } from "../tags/Labels.ts"
 import type { Html } from "effect/ui/html"
-import { ArrowLeft, AudioLines, Check, ChevronRight, Clock3, Mic, NotebookPen, Trash2 } from "lucide"
+import { ArrowLeft, AudioLines, Check, ChevronRight, Clock3, Copy, Mic, NotebookPen, Trash2 } from "lucide"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import { Button, ChoiceGroup, Icon, Notice, Sheet, Spinner, TextArea, TextField } from "../../../../packages/ui/src/index.ts"
 import { formatStamp, DREAM_LIMITS } from "../domain/Dream.ts"
@@ -58,6 +58,7 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem, ownerId: string) => {
     case null: return null
     case "tone":
     case "transcribe": return consent(h, model.dialog, model.online)
+    case "words": return null
     case "leave": return Sheet(h, {
       open: true, title: "Leave this review?",
       description: "The recording stays here. Unsaved changes and pending requests will be lost.",
@@ -193,6 +194,74 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
   )
 }
 
+type Held = NonNullable<ReviewModel["held"]>
+
+/** Sheets for words that exist only on this screen. */
+const heldDialog = (h: H, model: ReviewModel) => {
+  const close = () => M.CloseDialog()
+  const keep = Button(h, { variant: "primary", onPress: M.CloseDialog() }).children("Keep my words")
+  switch (model.dialog) {
+    case "leave": return Sheet(h, {
+      open: true, title: "Leave without your words?",
+      description: "Your unsaved words exist only on this screen. Copy them before leaving, or stay to decide.",
+      onRequestClose: close, children: [
+        keep,
+        Button(h, { variant: "ghost", onPress: M.Leave() }).children("Leave and drop them")
+      ]
+    })
+    case "words": return Sheet(h, {
+      open: true, title: "Discard your unsaved words?",
+      description: "These words were never saved. After this they can’t be recovered.",
+      onRequestClose: close, children: [
+        keep,
+        Button(h, { variant: "danger", onPress: M.Dropped() }).children("Discard my words")
+      ]
+    })
+    default: return null
+  }
+}
+
+/** The recording left while the person was writing. Their own words stay to review, copy or drop. */
+const heldView = (h: H, model: ReviewModel, held: Held, ownerId: string) => {
+  const entry = model.entry
+  return h.div.class("page page-review").children(
+    h.header.class("page-head").children(back(h), h.h1.class("page-title").children("Recording removed")),
+    h.div.class("page-body vr-stack").children(
+      Notice(h, { tone: "info", alert: true, children: [
+        "The audio was removed on another device while you were writing. Your unsaved words are still here. They have not been saved."
+      ] }),
+      h.section.class("vr-section").children(
+        h.h2.class("vr-heading").children("Your words"),
+        h.p.class("vr-note").children("These changes exist only on this screen. Compare them with your journal below."),
+        held.text
+          ? h.textarea.class("mn-input mn-textarea").attrs({ readonly: "", rows: "5", "aria-label": "Your unsaved words" }).value(held.text)
+          : null,
+        held.tags.length > 0 && Labels(h, { key: "held-tags", props: { ownerId, tags: held.tags } }),
+        Button(h, { variant: "primary", size: "lg", disabled: !held.text, onPress: M.Copy() })
+          .children(Icon(h, Copy), "Copy my words"),
+        model.info && h.p.class("vr-note").attr("role", "status").children(model.info),
+        model.error && Notice(h, { tone: "error", alert: true, children: [model.error] })
+      ),
+      h.section.class("vr-section").children(
+        h.h2.class("vr-heading").children("Now in your journal"),
+        entry
+          ? h.div.class("vr-preview").children(
+              h.span.class("vr-label").children(formatStamp(entry.createdAt)),
+              entry.text && h.p.class("vr-words").children(entry.text.length > 240 ? entry.text.slice(0, 240) + "…" : entry.text),
+              entry.tags.length > 0 && Labels(h, { key: "entry-tags", props: { ownerId, tags: entry.tags } }),
+              h.a.class("mn-btn mn-btn-tonal").attr("href", AppRoute.Dream.href({ params: { id: entry.id } }))
+                .children("Review the dream", Icon(h, ChevronRight))
+            )
+          : h.p.class("vr-note").children("No dream from this recording is in your journal yet."),
+        entry && Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.Append() })
+          .children(model.saving ? "Adding…" : "Add my words and tags to this dream"),
+        Button(h, { variant: "quiet", class: "vr-discard", disabled: !!model.saving, onPress: M.ShowDrop() }).children(Icon(h, Trash2), "Discard my words")
+      ),
+      heldDialog(h, model)
+    )
+  )
+}
+
 const finished = (h: H, model: ReviewModel, ownerId: string) => h.div.class("empty vr-result").attr("role", "status").children(
   Icon(h, model.outcome === "later" ? Clock3 : Check),
   h.h1.class("empty-title").children(model.outcome === "queued" ? "Voice request queued" : model.outcome === "later" ? "Ready for later"
@@ -226,12 +295,15 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
     Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.ClickedAction({ action: model.cleanup }) })
       .children(model.saving ? "Checking…" : "Retry key removal")
   )
+  if (model.held) return heldView(h, model, model.held, ownerId)
   if (!item) return h.div.class("page").children(
     h.header.class("page-head").children(back(h)),
     h.div.class("empty").children(
       model.loading ? Spinner(h) : h.h1.class("empty-title").children(model.error ? "Couldn't open recording" : "Recording unavailable"),
       !model.loading && h.p.class("empty-text").children(model.error ?? "This recording is no longer in this journal."),
-      model.error && Button(h, { onPress: M.Reload() }).children("Try again")
+      model.error && Button(h, { onPress: M.Reload() }).children("Try again"),
+      !model.error && model.entry && h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.Dream.href({ params: { id: model.entry.id } }))
+        .children("Open the dream", Icon(h, ChevronRight))
     )
   )
   const kept = item.state === "kept"

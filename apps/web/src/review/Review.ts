@@ -1,9 +1,10 @@
 import { Effect, Schema, Stream } from "effect"
 import { Command, Router, Subscription, UiSchema } from "effect/ui"
 import { playableDuration } from "../../../../packages/audio/browser/capture.ts"
+import { journal } from "../../../../packages/database/browser/index.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
-import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
+import { DREAM_LIMITS, Dream, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
 import { cancelDeferred, cancelRequests, defer } from "./Deferred.ts"
 import { liveSummary } from "../capture/LiveHistory.ts"
@@ -13,15 +14,23 @@ import { defaultSettings, PolicyState, Scope } from "../../../../packages/domain
 
 const Action = Schema.Literals(["keep", "later", "confirm", "discard", "trash"])
 const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
-const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave", "trash"])
+const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave", "trash", "words"])
 const Days = Schema.Literals([7, 30, 90])
 const Request = Schema.Struct({ purpose: Purpose, serial: Schema.Number, language: VoiceLanguage })
 const Outcome = Schema.Literals(["discard", "confirm", "later", "queued", "trash"])
+/** The person's own words, kept when the recording leaves before they are saved. */
+const Held = Schema.Struct({ text: Schema.String, tags: Schema.Array(Schema.String) })
 
 export const ReviewModel = Schema.Struct({
   item: Schema.NullOr(VoiceItem),
   loading: Schema.Boolean,
   dirty: Schema.Boolean,
+  /** The person typed notes or tags, or corrected a transcript, since it was last stored. */
+  authored: Schema.Boolean,
+  /** Unsaved words kept after the recording was removed elsewhere. In memory only, so a lock ends them. */
+  held: Schema.NullOr(Held),
+  /** The dream that replaced the recording, when there is one. */
+  entry: Schema.NullOr(Dream),
   error: Schema.NullOr(Schema.String),
   info: Schema.NullOr(Schema.String),
   liveSummary: Schema.String,
@@ -52,11 +61,18 @@ export type ReviewModel = typeof ReviewModel.Type
 export const Message = UiSchema.TaggedEnum({
   Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean, liveSummary: Schema.String,
     defaults: PolicyState },
-  Failed: { reason: Schema.String, uncertain: Schema.Boolean },
   CleanupPending: { action: Schema.Literals(["confirm", "discard", "trash"]) },
   Reload: {},
   CheckRemote: {},
-  Remote: { item: Schema.NullOr(VoiceItem), now: Schema.Number },
+  Remote: { item: Schema.NullOr(VoiceItem), entry: Schema.NullOr(Dream), now: Schema.Number },
+  /** `recheck`: the recording may have been removed while this save was running. */
+  Failed: { reason: Schema.String, uncertain: Schema.Boolean, recheck: Schema.optionalKey(Schema.Boolean) },
+  Copied: { ok: Schema.Boolean },
+  Copy: {},
+  Append: {},
+  Appended: { entry: Dream },
+  ShowDrop: {},
+  Dropped: {},
   Network: { online: Schema.Boolean },
   ClickedAction: { action: Action },
   Saved: { action: Action, item: Schema.NullOr(VoiceItem), dreamId: Schema.NullOr(Schema.String) },
@@ -95,6 +111,7 @@ export type Message = typeof Message.Type
 export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, rescued: null, online: false, language: "auto",
+  authored: false, held: null, entry: null,
   permissions: { transcribe: false, tone: false }, requests: [], serial: 0, suggestions: [],
   liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: null, cleanup: null
 }
@@ -157,9 +174,43 @@ export class CheckRemote extends Command.Service<CheckRemote>()("somna/review/Ch
   args: { ownerId: Schema.String, id: Schema.String }, success: Message
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
-    Effect.tryPromise(() => voice.get(ownerId, id)).pipe(Effect.match({
-      onSuccess: (item) => Message.Remote({ item, now: Date.now() }),
+    Effect.tryPromise(async () => {
+      const item = await voice.get(ownerId, id)
+      // A recording removed elsewhere may have left a dream under the same id.
+      return { item, entry: item ? null : (await journal.list(ownerId, [id]))[0] ?? null }
+    }).pipe(Effect.match({
+      onSuccess: ({ item, entry }) => Message.Remote({ item, entry, now: Date.now() }),
       onFailure: (failure) => failed(failure.cause)
+    }))))
+}
+
+/** Only after comparing both versions. Append to the visible revision
+ * without touching the approved fields, media state or existing tags. */
+export class AppendWords extends Command.Service<AppendWords>()("somna/review/AppendWords", {
+  args: { owner: Schema.String, entry: Dream, held: Held }, success: Message,
+  invalidates: () => [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ owner, entry, held }) => Effect.tryPromise(async () => {
+    const text = entry.text === held.text ? entry.text : [entry.text, held.text].filter(Boolean).join("\n\n")
+    const tags = normalizeTags([...entry.tags, ...held.tags])
+    const saved = await journal.save(owner, {
+      operationId: crypto.randomUUID(), id: entry.id, createdAt: entry.createdAt, text, tags, baseRevision: entry.revision
+    })
+    localChange(owner, entry.id)
+    return Message.Appended({ entry: saved })
+  }).pipe(Effect.catch(() => Effect.succeed(Message.Failed({
+    reason: "Couldn’t add these changes. Check the latest dream or copy your words before leaving.", uncertain: false, recheck: true
+  }))))))
+}
+
+/** The words reach the clipboard only because of this press. Nothing is stored elsewhere. */
+export class CopyWords extends Command.Service<CopyWords>()("somna/review/Copy", {
+  args: { text: Schema.String }, success: Message
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ text }) =>
+    Effect.tryPromise(() => navigator.clipboard.writeText(text)).pipe(Effect.match({
+      onSuccess: () => Message.Copied({ ok: true }),
+      onFailure: () => Message.Copied({ ok: false })
     }))))
 }
 
@@ -223,7 +274,7 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
       return Effect.succeed(Message.Failed({ reason: uncertain
         ? action === "trash" ? "The deletion wasn’t confirmed. Check this same request before making other changes."
           : "The save wasn't confirmed. Retry this same save to check its receipt."
-        : reason(error), uncertain }))
+        : reason(error), uncertain, ...(code === "conflict" ? { recheck: true } : {}) }))
     }))))
 }
 
