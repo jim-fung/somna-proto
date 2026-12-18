@@ -350,6 +350,8 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
   const locked = model.busy
   const openConflict = topic === null ? undefined : conflictIn(value, topic)
   const earlier = earlierIn(value)
+  // This entry's own notes. Story connections belong to World Mythologies.
+  const own = value.notes.filter((note) => topicOf(note.key) !== undefined)
   const word = model.word._tag
   return h.div.class("tr-stack").children(
     locked && Notice(h, { tone: "info", children: [Spinner(h), "Saving on this device…"] }),
@@ -371,19 +373,21 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
       dismiss(h)
     ] }),
     // A note that changed on another device is never replaced quietly: both sides wait for a choice.
-    value.conflicts.filter((conflict) => conflict !== openConflict).map((conflict) => conflictView(h, conflict, locked)),
-    // My notes: each one reopens its prompt.
-    value.notes.length > 0 && h.section.class("tr-entry").attr("aria-label", "My notes").children(
+    // Conflicts on these prompts alone; a story's conflict is settled where the story is.
+    value.conflicts.filter((conflict) => conflict !== openConflict && topicOf(conflict.key) !== undefined)
+      .map((conflict) => conflictView(h, conflict, locked)),
+    // My notes: each one reopens its prompt. Only notes with a prompt here;
+    // a story connection alone never opens an empty section.
+    own.length > 0 && h.section.class("tr-entry").attr("aria-label", "My notes").children(
       h.h3.children("My notes"),
-      h.div.class("tr-actions").children(...value.notes.flatMap((note) => {
-        // A note of another kind has no prompt here and is left alone.
-        const of = topicOf(note.key)
-        if (of === undefined) return []
+      h.div.class("tr-actions").children(...own.map((note) => {
+        const of = topicOf(note.key)!
         const text = [note.feelings.join(" · "), note.text].filter(Boolean).join(" · ")
         return [Button(h, { variant: "quiet", size: "sm", disabled: locked, onPress: Message.ClickedTab({ topic: of }) })
           .children(`${promptOf(of).layer === "lens" ? "Jungian lens · " : ""}${promptOf(of).tab}: ${text.length > 80 ? text.slice(0, 80) + "…" : text}`)]
       })),
-      value.notes.some((note) => note.pending) && h.small.children("Waiting to sync")
+      // Only the notes listed here: a story note waiting to sync says nothing about these.
+      own.some((note) => note.pending) && h.small.children("Waiting to sync")
     ),
     model.layer === "personal"
       ? [
@@ -548,7 +552,8 @@ export const Reflection = Html.component({
   },
   view: (h, model) => {
     const value = loaded(h.queries.notes)
-    const count = value?.notes.length ?? 0
+    // Only this entry's own notes count. Story connections belong to World Mythologies.
+    const count = value?.notes.filter((note) => topicOf(note.key) !== undefined).length ?? 0
     return h.details.class("tr-card reflection").children(
       h.summary.children(
         // A flex row with the theme's spacing; the count sits apart from the label.

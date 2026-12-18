@@ -553,8 +553,8 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
     h.p.class("eyebrow").children("Explore this dream · Optional"),
     // It reads and writes notes beside the dream, never the dream.
     Reflection(h, { key: "reflection:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id } }),
-    // Also optional and collapsed: three curated stories to browse and read. It writes nothing.
-    Mythologies(h, { key: "myths:" + ownerId + ":" + dream.id, props: {} }),
+    // Also optional and collapsed: three curated stories to browse, read and connect to.
+    Mythologies(h, { key: "myths:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id, dreamText: dream.text } }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {
       open: model.trashOpen,
