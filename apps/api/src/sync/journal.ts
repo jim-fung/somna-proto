@@ -18,7 +18,7 @@ import {
   type Lifecycle,
   type PolicyState
 } from "../../../../packages/domain/src/retention.ts"
-import { ChangePage, SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
+import { ChangePage, SyncOperation, type OperationReceipt, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict, journalOpen, journalSeal } from "./journalCrypto.ts"
 import {
   journalAccepts,
@@ -58,6 +58,7 @@ export interface Journal {
   changes(owner: string, after: number): Promise<ChangePage>
   /** Applies one operation. A repeated operation id returns its first answer. */
   apply(owner: string, op: SyncOperation): Promise<SyncRecord>
+  receipt(owner: string, id: string, operationId: string): Promise<OperationReceipt>
   get(owner: string, id: string): Promise<SyncRecord | null>
   /** Every version of one entry, newest first. Empty while it sits in the trash. */
   history(owner: string, id: string): Promise<readonly SyncRecord[]>
@@ -490,6 +491,21 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     return record(entry, head.version, shown(head, Date.now(), policy), policy)
   }
 
+  // Check identity without asking the client for a second copy of the
+  // original payload. A later expiry, wipe or edit always wins on replay.
+  const receipt = async (owner: string, id: string, operationId: string): Promise<OperationReceipt> => {
+    const row = await db.get(
+      "select id, result from journal_receipt where owner = ? and operation = ?",
+      checkOwner(owner), checkId(operationId)
+    )
+    if (!present(row)) return { state: "missing" }
+    if (row.id !== checkId(id)) throw journalConflict()
+    const original = journalOpen<SyncRecord>(master, receiptAad(owner, operationId), row.result)
+    const head = await get(owner, id)
+    if (!head || head.version < original.version) throw journalConflict()
+    return { state: head.version === original.version ? "committed" : "superseded", record: head }
+  }
+
   const history = async (owner: string, id: string): Promise<ReadonlyArray<SyncRecord>> => {
     const account = checkOwner(owner)
     const entry = checkId(id)
@@ -687,6 +703,6 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
   }
 
   return {
-    snapshots: snapshotStore(db), owners, forgetOwner, training, practice, changes, apply, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
+    snapshots: snapshotStore(db), owners, forgetOwner, training, practice, changes, apply, receipt, get, history, publish, settings, preview, configure, sweep, close: () => db.close()
   }
 }

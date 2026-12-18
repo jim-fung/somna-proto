@@ -26,6 +26,15 @@ export const SyncOperation = Schema.Struct({
 })
 export type SyncOperation = typeof SyncOperation.Type
 
+/** Receipt lookup sends opaque identifiers only. A superseded operation is
+ * complete too, but its original content must never replace the current head. */
+export const ReceiptRequest = Schema.Struct({ id: Id, operationId: Id })
+export const OperationReceipt = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("missing") }),
+  Schema.Struct({ state: Schema.Literals(["committed", "superseded"]), record: SyncRecord })
+])
+export type OperationReceipt = typeof OperationReceipt.Type
+
 export const ChangePage = Schema.Struct({
   cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord),
   settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String)

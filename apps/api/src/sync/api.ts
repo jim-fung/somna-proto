@@ -7,7 +7,7 @@ import { type AccountsService } from "../accounts.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
 import { openAudio, TransferError } from "./audio.ts"
-import { Digest, MAX_VOICE_BYTES, PART_BYTES, SyncOperation } from "../../../../packages/domain/src/sync.ts"
+import { Digest, MAX_VOICE_BYTES, PART_BYTES, ReceiptRequest, SyncOperation } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
 import { PolicyChange, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
 import type { Journal } from "./journal.ts"
@@ -262,6 +262,18 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
           await preserve(owner)
           notify(owner)
           return jsonResponse(record, 200)
+        })
+      }
+      if (route === "receipt" && method === "POST") {
+        const { id, operationId } = await payload(request, ReceiptRequest)
+        if (!isId(id) || !isId(operationId)) return denied(422)
+        return await authorized(async () => {
+          const outcome = await journal.receipt(owner, id, operationId)
+          if (outcome.state !== "missing") {
+            const row = outcome.record
+            if (row.wiped || row.life?.audioExpired || row.life?.purged) await (await audio()).drop(owner, id)
+          }
+          return jsonResponse(outcome, 200)
         })
       }
       if (route === "operations" && method === "POST") {

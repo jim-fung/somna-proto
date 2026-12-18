@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { TrainingBatch, TrainingRecord, type TrainingEdit } from "../../../../packages/domain/src/training.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import {
-  ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, SyncRecord, type SyncOperation
+  ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, OperationReceipt, SyncRecord, type SyncOperation
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
 import { BackupStatus, PolicyPreview, PolicyState, type Policy } from "../../../../packages/domain/src/retention.ts"
@@ -102,6 +102,19 @@ export function transport(ownerId: string, signal: AbortSignal) {
     training: () => read(TrainingBatch, "training"),
     practice: (edit: TrainingEdit) => read(TrainingRecord, "training", post(edit)),
     history: (id: string) => read(Schema.Array(SyncRecord), "history?" + key(id)),
-    apply: (op: SyncOperation) => read(SyncRecord, "operations", post(op))
+    apply: async (op: SyncOperation) => {
+      // A restart cannot tell a first send from a lost reply. Resolve by ID
+      // before posting mutable rows, including after local payload expiry.
+      const receipt = await read(OperationReceipt, "receipt", post({ id: op.id, operationId: op.operationId }))
+      if (receipt.state !== "missing") return receipt.record
+      // The snapshot may have aged while another item was in flight. Let
+      // the worker redact and re-read it instead of sending expired fields.
+      const { dream, recording } = op.value
+      const now = Date.now()
+      if (dream?.voice && dream.voice.expiresAt <= now ||
+          recording?.analysisUntil !== undefined && recording.analysisUntil <= now &&
+          (recording.transcript || recording.tone || recording.toneApproved)) throw new SyncFailure(409)
+      return read(SyncRecord, "operations", post(op))
+    }
   }
 }
