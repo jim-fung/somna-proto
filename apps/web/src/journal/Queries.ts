@@ -1,3 +1,4 @@
+import { TrainingRecord } from "../../../../packages/domain/src/training.ts"
 import { Effect, Layer, Schema } from "effect"
 import { DREAM_PAGE_SIZE, DreamTime } from "../../../../packages/database/browser/index.ts"
 import { tagView } from "../tags/Catalogue.ts"
@@ -29,8 +30,7 @@ export type DreamTags = typeof DreamTags.Type
 
 // Aligned per stored tag, so a count can be followed from a key to its label
 // whatever the catalogue says today.
-const viewTagIds = async (ownerId: string, dreams: readonly Dream[]): Promise<readonly DreamTags[]> => {
-  const view = await readTagView(ownerId, dreams)
+const viewTagIds = (view: ReturnType<typeof tagView>, dreams: readonly Dream[]): readonly DreamTags[] => {
   return dreams.map((dream) => ({
     id: dream.id,
     tags: dream.tags.flatMap((name) => {
@@ -40,10 +40,6 @@ const viewTagIds = async (ownerId: string, dreams: readonly Dream[]): Promise<re
     })
   }))
 }
-
-// With no catalogue to read, a tag is its own key and label.
-const identityTags = (dreams: readonly Dream[]): readonly DreamTags[] =>
-  dreams.map((dream) => ({ id: dream.id, tags: dream.tags.map((name) => ({ name, key: name, label: name })) }))
 
 export class DreamNotFound extends Schema.TaggedError<DreamNotFound>()("somna/journal/NotFound", {}) {}
 
@@ -162,32 +158,36 @@ export class GetDream extends Query.Service<GetDream>()("somna/journal/Get", {
   }))
 }
 
-/**
- * The account's entries, each with the identity of its tags: the name as
- * stored, a key that survives renames and merges, and the current label. A
- * page that remembers a choice keeps the key and shows the label.
- */
-export class ListDreamTags extends Query.Service<ListDreamTags>()("somna/journal/Tags", {
+// Do not substitute raw tag names if the catalogue read fails. All views
+// must use the same local transaction and the same mapping for renamed tags.
+const Snapshot = Schema.Struct({
+  dreams: Schema.Array(Dream), tags: Schema.Array(DreamTags), records: Schema.Array(TrainingRecord),
+  revision: Schema.Number, generation: Schema.Number, attempt: Schema.Number
+})
+export type Snapshot = typeof Snapshot.Type
+
+export class ReadPatterns extends Query.Service<ReadPatterns>()("somna/journal/Patterns", {
   args: { ownerId: Schema.String, attempt: Schema.Number },
-  success: Schema.Array(DreamTags),
+  success: Snapshot,
   error: JournalFailure,
-  staleTime: "30 seconds",
+  staleTime: 0,
+  idleTimeToLive: 0,
   tags: [JournalTag]
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const journal = yield* Journal
-    return ({ ownerId }) =>
-      journal.list(ownerId).pipe(
-        Effect.flatMap((dreams) =>
-          Effect.tryPromise(() => viewTagIds(ownerId, dreams)).pipe(
-            Effect.catch(() => Effect.succeed(identityTags(dreams)))
-          ))
-      )
+    return ({ ownerId, attempt }) => journal.patterns(ownerId).pipe(Effect.map(snapshot => {
+      const view = tagView(snapshot.records, snapshot.dreams)
+      return {
+        ...snapshot, attempt, tags: viewTagIds(view, snapshot.dreams),
+        dreams: snapshot.dreams.map(d => ({ ...d, tags: view.labels(d.tags) }))
+      }
+    }))
   }))
 }
 
 export const journalLayers = Layer.mergeAll(
-  ProbeJournal.layer, ListDreams.layer, ListDreamTags.layer, DreamTimes.layer, JournalPage.layer, GetDream.layer
+  ProbeJournal.layer, ListDreams.layer, ReadPatterns.layer, DreamTimes.layer, JournalPage.layer, GetDream.layer
 ).pipe(
   Layer.provide(Journal.layer)
 )

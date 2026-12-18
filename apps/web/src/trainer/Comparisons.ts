@@ -1,13 +1,12 @@
 import { Schema } from "effect"
-import { AsyncResult } from "effect/reactivity"
 import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button } from "../../../../packages/ui/src/index.ts"
-import { Technique, techniques } from "../../../../packages/domain/src/training.ts"
+import { Technique, techniques, TrainingRecord } from "../../../../packages/domain/src/training.ts"
 import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { ListTraining, stamp } from "./Data.ts"
+import { stamp } from "./Data.ts"
 import { library } from "./Lessons.ts"
 import { targetSession } from "./TargetProgress.ts"
 import { observePractice, type Observation } from "./Observations.ts"
@@ -18,14 +17,13 @@ const Pick = UiSchema.TaggedEnum({ Technique: { technique: Technique }, Measure:
 export const Comparisons = Html.component({
   name: "TrainerComparisons",
   props: Schema.Struct({
-    ownerId: Schema.String, all: Schema.Array(Dream), matching: Schema.Array(Dream), tag: Schema.NullOr(Schema.String),
+    records: Schema.Array(TrainingRecord), all: Schema.Array(Dream), matching: Schema.Array(Dream), tag: Schema.NullOr(Schema.String),
     /** Dreams in this journal that exist only on this phone, already left out of `all` and `matching`. */
     excluded: Schema.Number
   }),
   model: Schema.Struct({ technique: Technique, measure: Measure }),
   message: Pick, restore: false,
-  reads: { preferences: PreferencesProvider },
-  queries: { records: { query: ListTraining, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) } }
+  reads: { preferences: PreferencesProvider }
 }).make({
   init: () => ({ technique: "wbtb", measure: "lucid" }),
   update: {
@@ -33,14 +31,12 @@ export const Comparisons = Html.component({
     Measure: ($, { measure }) => $.evolve({ measure })
   },
   view: (h, model) => {
-    const { records } = h.queries
-    if (!AsyncResult.isSuccess(records)) return h.p.class("tr-note").children(
-      AsyncResult.isFailure(records) ? "Practice history unavailable on this device." : "Reading practice…")
-    if (!records.value.some(r => !r.item.deleted && (r.item.kind === "practice" || r.item.kind === "routine")))
+    const { records } = h.props
+    if (!records.some(r => !r.item.deleted && (r.item.kind === "practice" || r.item.kind === "routine")))
       return h.span.attr("hidden","")
     const { all, matching, tag } = h.props
     const measure = model.measure === "tag" && !tag ? "lucid" : model.measure
-    const result = observePractice(all, matching, records.value, h.reads.preferences.prefs.sleep, model.technique, measure, tag)
+    const result = observePractice(all, matching, records, h.reads.preferences.prefs.sleep, model.technique, measure, tag)
     const cohort = (title: string, rows: Observation[]) => {
       const total = rows.filter(r => r.response === "yes" || r.response === "no").length
       const yes = rows.filter(r => r.response === "yes").length

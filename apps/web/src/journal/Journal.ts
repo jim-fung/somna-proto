@@ -76,6 +76,7 @@ const attempt = <A>(work: () => Promise<A>): Effect.Effect<A, JournalFailure> =>
  */
 export class Journal extends Context.Service<Journal, {
   readonly probe: (ownerId: string) => Effect.Effect<void, JournalFailure>
+  readonly patterns: (ownerId: string) => Effect.Effect<Awaited<ReturnType<typeof journal.patterns>>, JournalFailure>
   readonly times: (ownerId: string, page?: number) => Effect.Effect<Chronology, JournalFailure>
   readonly list: (ownerId: string, ids?: readonly string[]) => Effect.Effect<ReadonlyArray<Dream>, JournalFailure>
   readonly save: (ownerId: string, input: SaveInput) => Effect.Effect<Dream, JournalFailure>
@@ -87,6 +88,7 @@ export class Journal extends Context.Service<Journal, {
     Journal,
     Journal.of({
       probe: (ownerId) => attempt(() => journal.probe(ownerId)),
+      patterns: ownerId => attempt(() => journal.patterns(ownerId)),
       times: (ownerId, page) => attempt(() => journal.times(ownerId, page)),
       list: (ownerId, ids) => attempt(() => journal.list(ownerId, ids)),
       save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })).pipe(

@@ -142,6 +142,7 @@ class JournalStore extends Context.Service<
     readonly checkOwner: JournalVoid
     readonly probe: JournalVoid
     readonly unlock: (ownerId: string) => JournalVoid
+    readonly patterns: (ownerId: string) => Attempt<{ dreams: Dream[], records: ReadonlyArray<TrainingRecord> }>
     readonly list: (ownerId: string, ids?: readonly string[]) => Attempt<Dream[]>
     readonly times: (ownerId: string, page?: number) => Attempt<Chronology>
     readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
@@ -181,6 +182,12 @@ class JournalStore extends Context.Service<
         checkOwner: attempt(() => store.assertOwner(db, epoch)),
         probe: attempt(() => store.verifyProbe(db, epoch, marker)),
         unlock: (ownerId) => isUnlocked(ownerId) ? Effect.void : guarded(tx => unlockContent(tx, ownerId)),
+        // One guarded transaction for all numerators, source rows and tag identities.
+        patterns: ownerId => guarded(async tx => {
+          const dreams = await store.list(tx, ownerId)
+          const { records } = await training.state(tx, ownerId)
+          return { dreams, records }
+        }),
         list: Effect.fn("JournalStore.list")((ownerId: string, ids?: readonly string[]) => guarded(tx => store.list(tx, ownerId, ids))),
         times: Effect.fn("JournalStore.times")((ownerId: string, page?: number) => guarded(tx => store.times(tx, ownerId, page))),
         save: Effect.fn("JournalStore.save")((ownerId: string, input: typeof SaveInputSchema.Type) => {
@@ -262,6 +269,8 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.probe
       case "list":
         return yield* journal.list(request.ownerId, request.ids)
+      case "patterns":
+        return { ...(yield* journal.patterns(request.ownerId)), revision: request.id, generation: request.generation }
       case "times":
         return yield* journal.times(request.ownerId, request.page)
       case "save":

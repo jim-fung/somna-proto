@@ -176,7 +176,7 @@ export async function rebaselineTraining(tx: Tx, ownerId: string, records: Reado
 
 /** The collection as this phone holds it, and what still has to be sent. A clear is not part of the collection; it only travels. */
 export async function state(
-  db: Database,
+  db: Executor,
   ownerId: string,
 ): Promise<{ records: ReadonlyArray<TrainingRecord>; pending: ReadonlyArray<TrainingEdit> }> {
   const rows: Array<ItemRow & MetaRow> = await db.all(

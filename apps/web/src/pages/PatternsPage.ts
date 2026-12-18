@@ -1,11 +1,12 @@
+import { onReplicaChange } from "../sync/Session.ts"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Head, Subscription } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Reflection, Sheet, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatMonth, headingOf, parseDream, type Dream } from "../domain/Dream.ts"
-import { failureText, ListDreams } from "../journal/Status.ts"
-import { ListDreamTags, type DreamTags } from "../journal/Queries.ts"
+import { failureText } from "../journal/Status.ts"
+import { ReadPatterns, type Snapshot } from "../journal/Queries.ts"
 import { AppRoute } from "../routes.ts"
 import {
   analyse,
@@ -55,8 +56,8 @@ type Updater<D> = D extends Component.Definition<
 type UpdateSelection = Updater<typeof PatternsDef>
 
 /** The tag identities the journal has given; none yet while it is being read. */
-const identities = (result: AsyncResult.AsyncResult<ReadonlyArray<DreamTags>, unknown>): Identity =>
-  identityOf(AsyncResult.isSuccess(result) ? result.value : [])
+const identities = (result: AsyncResult.AsyncResult<Snapshot, unknown>): Identity =>
+  identityOf(AsyncResult.isSuccess(result) ? result.value.tags : [])
 
 /**
  * The choices as they count now. Chosen tags are keys: a rename changes only
@@ -65,7 +66,7 @@ const identities = (result: AsyncResult.AsyncResult<ReadonlyArray<DreamTags>, un
  * not decided here.
  */
 const carried = ($: UpdateSelection): Selection =>
-  $.model.selection.dataset === "sample" ? $.model.selection : resolveSelection($.model.selection, identities($.queries.tags)).selection
+  $.model.selection.dataset === "sample" ? $.model.selection : resolveSelection($.model.selection, identities($.queries.snapshot)).selection
 
 const keep = ($: UpdateSelection, patch: Partial<Selection>) => {
   const selection: Selection = { ...carried($), ...patch }
@@ -141,8 +142,11 @@ const PatternsDef = Html.component({
   message: PatternsMessage,
   restore: false,
   queries: {
-    dreams: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) },
-    tags: { query: ListDreamTags, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) }
+    snapshot: {
+      query: ReadPatterns, dropPrevious: true, restore: false,
+      args: ({ props, model }) => model.selection.dataset === "sample"
+        ? undefined : { ownerId: props.ownerId, attempt: model.attempt }
+    }
   }
 })
 
@@ -183,7 +187,7 @@ export const PatternsPage = PatternsDef.make({
       const selection = carried($)
       const key = which === "first" ? "custom" : "second"
       const dreams = selection.dataset === "sample" ? sampleDreams :
-        AsyncResult.isSuccess($.queries.dreams) ? $.queries.dreams.value.filter(sharedContent) : []
+        AsyncResult.isSuccess($.queries.snapshot) ? $.queries.snapshot.value.dreams.filter(sharedContent) : []
       const period = periodOf(dreams, selection.range, selection.custom)
       const current = selection[key] ?? (which === "first" && period
         ? { from: isoDay(period.from), to: isoDay(period.to) }
@@ -197,11 +201,17 @@ export const PatternsPage = PatternsDef.make({
     ChoseGroup: ($, { group }) => keep($, { group }),
     ClickedClear: ($) => keep($, { include: [], exclude: [], focus: null, group: null })
   },
-  subscriptions: () => [Subscription.make("restore", Stream.make(PatternsMessage.RequestedRestore()))],
+  subscriptions: ({ props }) => [
+    Subscription.make("restore", Stream.make(PatternsMessage.RequestedRestore())),
+    onReplicaChange(props.ownerId, null, PatternsMessage.ClickedRetry())
+  ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Patterns")],
   view: (h, model) => {
     const sample = model.selection.dataset === "sample"
     const opened = sample ? sampleDreams.find(d => d.id === model.sampleId) : undefined
+    const snapshot = h.queries.snapshot
+    const counting = snapshot.waiting || AsyncResult.isInitial(snapshot) ||
+      (AsyncResult.isSuccess(snapshot) && snapshot.value.attempt !== model.attempt)
     const reading = h.div.class("skeleton").attr("role", "status").attr("aria-label", "Reading the journal").children(
       h.div.class("skeleton-line"),
       h.div.class("skeleton-line"),
@@ -209,7 +219,7 @@ export const PatternsPage = PatternsDef.make({
     )
     // `all` holds only what every device can see. `here` holds the dreams that
     // exist only on this phone: counted nowhere, listed so they stay reachable.
-    const content = (all: ReadonlyArray<Dream>, identity: Identity, here: ReadonlyArray<Dream>) => {
+    const content = (all: ReadonlyArray<Dream>, identity: Identity, here: ReadonlyArray<Dream>, records: Snapshot["records"] = []) => {
       const analysis: Analysis | null = analyse(all, model.selection, identity)
       if (analysis === null) return nothingKept(h, sample)
       // The trainer's comparison reads dreams by their labels, as the journal shows them.
@@ -235,7 +245,7 @@ export const PatternsPage = PatternsDef.make({
         analysis.selection.list ? tagsCard(h, analysis) : mapCard(h, analysis),
         comparisonCard(h, analysis),
         analysis.selection.group !== null && sourcesCard(h, analysis),
-        !sample && Comparisons(h, { key: "observations", props: { ownerId: h.props.ownerId, all,
+        !sample && Comparisons(h, { key: "observations", props: { records, all,
           matching: analysis.matching.map((dream) => shown.get(dream.id) ?? dream),
           tag: analysis.selection.focus === null ? null : analysis.label(analysis.selection.focus),
           excluded: here.length
@@ -261,29 +271,31 @@ export const PatternsPage = PatternsDef.make({
           h.h1.class("hero-title").children("Patterns"),
           sample
             ? h.p.class("hero-sub").children(sampleSummary())
-            : AsyncResult.match(h.queries.dreams, {
+            : counting ? h.p.class("hero-sub").attr("role", "status").children("Updating counts… Your filters are kept.")
+            : AsyncResult.match(snapshot, {
                 onInitial: () => h.p.class("hero-sub").children("Reading your entries…"),
                 onFailure: () => h.p.class("hero-sub").children("Couldn't read the journal on this phone"),
-                onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value.filter(sharedContent)))
+                onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value.dreams.filter(sharedContent)),
+                  " · Device snapshot " + value.generation + "." + value.revision)
               })
         )
       ),
       h.div.class("page-body").children(
         sample
           ? content(sampleDreams, identityOf([]), [])
-          : AsyncResult.match(h.queries.dreams, {
+          : counting ? reading : AsyncResult.match(snapshot, {
               onInitial: () => reading,
               onFailure: (failure) =>
                 h.div.class("empty").children(
-                  h.h2.class("empty-title").children("Couldn't read the journal"),
+                  h.h2.class("empty-title").attr("role", "alert").children("Recount interrupted"),
                   h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
-                  h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", PatternsMessage.ClickedRetry()).children("Try again")
+                  h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", PatternsMessage.ClickedRetry()).children("Try counting again"),
+                  h.a.class("quiet-link").attr("href", AppRoute.Logbook.href()).children("Read the Logbook")
                 ),
               // The dreams and the identity of their tags are read together: until both are
               // in, a renamed tag could look like a missing one and widen the list for a moment.
               onSuccess: ({ value }) => {
-                if (!AsyncResult.isSuccess(h.queries.tags)) return reading
-                const all = value.filter(hasContent)
+                const all = value.dreams.filter(hasContent)
                 // Compared: what every device can see. On this phone only: nothing but an
                 // approved suggestion that expired in the cloud, kept in the journal and out of the counts.
                 const kept = all.filter(sharedContent)
@@ -303,7 +315,7 @@ export const PatternsPage = PatternsDef.make({
                         h.button.class("mn-btn mn-btn-ghost mn-btn-md").on("click", PatternsMessage.ChoseDataset({ dataset: "sample" })).children("Open the sample")
                       )
                     )
-                  : content(kept, identities(h.queries.tags), here)
+                  : content(kept, identityOf(value.tags), here, value.records)
               }
             })
       )

@@ -6,7 +6,7 @@ import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/tra
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 
-export const PROTOCOL = 3
+export const PROTOCOL = 4
 export const DREAM_PAGE_SIZE = 24
 const Protocol = Schema.Literal(PROTOCOL)
 const Positive = Schema.Int.check(Schema.isGreaterThan(0))
@@ -15,6 +15,10 @@ const OperationId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, 64
 const RecordingId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength)))
 const NonNegative = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
 export const DreamTime = Schema.Struct({ id: RecordingId, createdAt: NonNegative })
+export const PatternSnapshot = Schema.Struct({
+  dreams: Schema.Array(DreamSchema), records: Schema.Array(TrainingRecord), revision: Positive, generation: Positive
+})
+export type PatternSnapshot = typeof PatternSnapshot.Type
 export const Chronology = Schema.Struct({ rows: Schema.Array(DreamTime), total: NonNegative })
 export type Chronology = typeof Chronology.Type
 const VoiceText = Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.textMaxLength)))
@@ -48,6 +52,7 @@ export const VoicePatchSchema = Schema.Struct({
 /** Everything the page may ask the database worker to do. Decoded again in the worker. */
 export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ ...Header, type: Schema.Literal("probe"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ ...Header, type: Schema.Literal("patterns"), ownerId: OwnerIdSchema }),
   Schema.Struct({ ...Header, type: Schema.Literal("times"), ownerId: OwnerIdSchema, page: Schema.optionalKey(NonNegative) }),
   Schema.Struct({
     ...Header, type: Schema.Literal("list"), ownerId: OwnerIdSchema,
@@ -141,6 +146,7 @@ const Result = {
   close: Schema.Null,
   list: Schema.Array(DreamSchema),
   times: Chronology,
+  patterns: PatternSnapshot,
   save: DreamSchema,
   lookup: Schema.NullOr(DreamSchema),
   "voice-begin": VoiceItem,
@@ -212,6 +218,9 @@ export function matches(request: JournalRequest, response: Reply): boolean {
   if (!Schema.is(Result[request.type])(result) || response.revision !== revision(result)) return false
   if (request.type === "times" && request.page !== undefined) {
     return Schema.is(Chronology)(result) && result.rows.length <= DREAM_PAGE_SIZE
+  }
+  if (request.type === "patterns") {
+    return Schema.is(PatternSnapshot)(result) && result.revision === request.id && result.generation === request.generation
   }
   if (request.type === "list" && request.ids) {
     const requested = new Set(request.ids)

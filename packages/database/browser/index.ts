@@ -26,6 +26,8 @@ export const journal = Object.freeze({
   probe: async (ownerId: string): Promise<void> => {
     await request({ type: "probe", ownerId })
   },
+  patterns: async (ownerId: string) =>
+    (await request({ type: "patterns", ownerId }, 30_000)) as import("./protocol.ts").PatternSnapshot,
   list: async (ownerId: string, ids?: readonly string[]): Promise<Dream[]> =>
     (await request({ type: "list", ownerId, ...(ids ? { ids } : {}) })) as Dream[],
   times: async (ownerId: string, page?: number) =>
