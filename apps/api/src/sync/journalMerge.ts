@@ -105,8 +105,50 @@ const mergeRecording = (
   return { recording, conflict: overflow || notes.conflict || transcript.conflict || tone.conflict }
 }
 
-/** The tags an earlier version carried, whichever kind of value it was. */
-const tagsOf = (value: SyncValue | null): ReadonlyArray<string> => value?.dream?.tags ?? value?.recording?.tags ?? []
+/** Convert only manual notes and tags. All voice fields come from the approval. */
+const reconcileNotes = (
+  approved: DreamValue,
+  recording: RecordingValue,
+  reviewed: RecordingValue | null,
+  conflicts: ReadonlyArray<SyncValue>
+) => {
+  const localTags = recording.tags.map(tag => tag.trim().slice(0, DREAM_LIMITS.tagMaxLength)).filter(Boolean)
+  const tags = mergeTags(reviewed?.tags ?? [], approved.tags, localTags)
+  const overflow = tags.length > DREAM_LIMITS.maxTags
+  const notes = recording.notes.trim().slice(0, DREAM_LIMITS.textMaxLength)
+  const changed = notes !== "" && notes !== reviewed?.notes.trim() && notes !== approved.text.trim()
+  const dream = {
+    ...approved,
+    text: changed && !approved.text ? notes : approved.text,
+    tags: overflow ? approved.tags : tags
+  }
+  const value = { dream, recording: null, wiped: true }
+  if (overflow || (changed && notes !== dream.text)) {
+    const alternative = {
+      ...dream,
+      text: changed ? notes : dream.text,
+      tags: overflow ? [...new Set(localTags)].slice(0, DREAM_LIMITS.maxTags) : dream.tags
+    }
+    conflicts = propose(conflicts, { dream: alternative, recording: null, wiped: true })
+  }
+  return { value, conflicts }
+}
+
+/** Recording proposals must be converted before the journal scrubs earlier versions. */
+const keepManual = (conflicts: ReadonlyArray<SyncValue>, value: SyncValue, reviewed: RecordingValue | null): ReadonlyArray<SyncValue> => {
+  let kept = journalPurgedConflicts(conflicts)
+  if (value.dream) {
+    for (const { recording } of conflicts) {
+      if (!recording) continue
+      const result = reconcileNotes(value.dream, recording, reviewed, kept)
+      // A single alternative holds both the conflicting words and their tags.
+      const notes = recording.notes.trim()
+      const conflict = notes && notes !== reviewed?.notes.trim() && value.dream.text && notes !== value.dream.text.trim()
+      kept = conflict || same(result.value, value) ? result.conflicts : propose(result.conflicts, result.value)
+    }
+  }
+  return kept
+}
 
 export interface JournalHead {
   readonly version: number
@@ -229,6 +271,9 @@ const mergePlain = (
   }
   if (op.base > head.version) throw journalConflict()
   const current = journalCurrent(head.value, now, policy)
+  // A recording offered after its audio ended. It can never come back; its
+  // manual notes and tags may still be owed to the approved dream.
+  let late: RecordingValue | null = null
   if (base) base = journalCurrent(base, now, policy)
   let offer = journalCurrent(op.value, now, policy)
   let wiped = current.wiped
@@ -252,12 +297,16 @@ const mergePlain = (
   // still in flight for the recording, whatever version it was based on.
   if (offer.dream === null && offer.recording === null) wiped = true
   if (offer.dream !== null && (offer.wiped || current.recording !== null)) wiped = true
-  if (current.wiped && offer.recording !== null) offer = { dream: null, recording: null, wiped: true }
+  if (current.wiped && offer.recording !== null) {
+    late = offer.recording
+    offer = { dream: null, recording: null, wiped: true }
+  }
   // An entry typed without audio never gains a recording afterwards.
   if (current.dream !== null && !current.wiped && offer.recording !== null) offer = current
 
   // An older resolution must merge like any offline edit. It cannot settle newer conflicts.
-  if (op.resolve && op.base === head.version) {
+  // A late recording is no resolution of a wiped entry.
+  if (op.resolve && op.base === head.version && late === null) {
     const value = withWipe(offer, wiped)
     return settled(value, [], head, now, policy, wiped && !current.wiped, same(value, current) && head.conflicts.length === 0)
   }
@@ -267,16 +316,18 @@ const mergePlain = (
   if (offer.dream === null && offer.recording === null) {
     // The audio fence: what was typed survives, the recording does not.
     value = { dream: current.dream, recording: null, wiped: true }
+    // A recording that arrives after the approval was never reviewed. Only a dream
+    // that exists can take its notes and tags; a discard, a trash or a purge revives nothing.
+    if (late !== null && current.dream !== null) {
+      ;({ value, conflicts } = reconcileNotes(current.dream, late, base?.recording ?? null, conflicts))
+    }
   } else if (same(offer, current)) {
     value = current
   } else if (op.base === head.version || (current.wiped && !current.dream && offer.dream)) {
     // An offline confirmation can race a discard. Keep the intentional entry, never the audio.
     value = offer
   } else if (current.recording !== null && offer.dream !== null) {
-    // Confirmation over a recording another device had annotated: the approved words
-    // stand, the tags combine, and nothing of the recording survives.
-    const tags = mergeTags(tagsOf(base), current.recording.tags, offer.dream.tags)
-    value = { dream: tags.length > DREAM_LIMITS.maxTags ? offer.dream : { ...offer.dream, tags }, recording: null, wiped: true }
+    ;({ value, conflicts } = reconcileNotes(offer.dream, current.recording, base?.recording ?? null, conflicts))
   } else if (current.dream !== null && offer.dream !== null) {
     const merged = mergeDream(base?.dream ?? null, current.dream, offer.dream)
     if (merged.conflict) conflicts = propose(conflicts, offer)
@@ -289,7 +340,7 @@ const mergePlain = (
     throw journalConflict()
   }
   value = withWipe(value, wiped)
-  if (wiped) conflicts = journalPurgedConflicts(conflicts)
+  if (wiped) conflicts = keepManual(conflicts, value, base?.recording ?? null)
   return settled(value, conflicts, head, now, policy, wiped && !current.wiped, false)
 }
 

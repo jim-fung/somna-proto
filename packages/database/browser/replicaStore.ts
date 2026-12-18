@@ -7,7 +7,7 @@
  * feeds back pages and acknowledgements. Nothing here opens a connection.
  */
 import type { Database } from "@tursodatabase/database-wasm"
-import type { Dream } from "../../domain/src/dream.ts"
+import { DREAM_LIMITS, type Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
@@ -248,8 +248,26 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
 
   if (record.wiped) {
     isWiped = true
-    // A removal heard from the server is final. The audio, its key and a
-    // queued upload go, whatever was edited here.
+    // Pull runs before push. Carry unsent personal annotations across an
+    // approval before removing the recording. A discard has no dream.
+    if (queued && record.dream && !life?.trash && !local?.purged && !local?.trash) {
+      const review = await current(tx, ownerId, record.id)
+      if (review?.state === "kept") {
+        const approved = record.dream
+        const notes = review.notes.trim()
+        const tags = [...new Set([...approved.tags, ...review.tags])]
+        if ((notes && notes !== approved.text) || tags.length > approved.tags.length) {
+          // A new payload needs a fresh identity. Keep the old base so that
+          // differing words become a choice alongside the approved dream.
+          await applyRemoteDream(tx, ownerId, {
+            ...approved,
+            text: notes || approved.text,
+            tags: tags.length > DREAM_LIMITS.maxTags ? review.tags : tags,
+          })
+          await replicaQueue.enqueue(tx, ownerId, record.id, crypto.randomUUID())
+        }
+      }
+    }
     await removeKept(tx, ownerId, record.id, wiped)
     // An intent that also carries an entry keeps it: only its audio part is stale.
     const dream = await tx.get("SELECT owner_id FROM dreams WHERE owner_id = ? AND id = ?", ownerId, record.id)
