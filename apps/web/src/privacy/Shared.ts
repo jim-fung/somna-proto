@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import {
   type BackupStatus,
-  type Policy,
+  type PolicyChange as Policy,
   type PolicyPreview,
   type PolicyState,
   type TrashAction,
@@ -71,7 +71,7 @@ export const scopeName = (scope: "cloud" | "all"): string => scope === "cloud" ?
 export const countOf = (count: number, one: string, many: string): string => count === 1 ? `1 ${one}` : `${count} ${many}`
 
 export const samePolicy = (a: Policy, b: Policy): boolean =>
-  a.audioDays === b.audioDays && a.aiDays === b.aiDays && a.aiScope === b.aiScope && a.backupAudio === b.backupAudio
+  a.audioDays === b.audioDays && a.aiDays === b.aiDays && a.aiScope === b.aiScope && a.backupAudio === b.backupAudio && !!a.applyExisting === !!b.applyExisting
 
 /** The first words of an entry, for a list row. */
 export const previewText = (text: string, max = 160): string => {

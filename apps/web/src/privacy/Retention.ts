@@ -5,13 +5,14 @@ import { Button, ChoiceGroup, Notice, Spinner } from "../../../../packages/ui/sr
 import {
   BackupStatus,
   defaultPolicy,
-  Policy,
+  PolicyChange as Policy,
   PolicyPreview,
   PolicyState,
   type BackupStatus as BackupState,
   type Policy as PolicySettings,
   type PolicyPreview as Preview
 } from "../../../../packages/domain/src/retention.ts"
+import { AppRoute } from "../routes.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import {
   aiRule,
@@ -52,6 +53,7 @@ export const RetentionMessage = UiSchema.TaggedEnum({
   PickedAudioDays: { value: Schema.Number },
   PickedAiDays: { value: Schema.Number },
   PickedAiScope: { value: Schema.String },
+  PickedExisting: { value: Schema.Boolean },
   PickedBackupAudio: { value: Schema.Boolean },
   ClickedDiscardChanges: {},
   ClickedPreview: {},
@@ -160,6 +162,9 @@ const row = (h: H, label: string, rule: string, counts: string, nextAt: number) 
 const previewView = (h: H, preview: Preview) =>
   h.div.class("pv-preview").children(
     h.h4.class("pv-preview-title").children("What this changes"),
+    h.p.class("settings-help").children(preview.policy.applyExisting
+      ? "The new duration and scope will also apply to the existing approvals listed below, measured from first approval."
+      : "Only future approvals use the new AI settings. Existing approvals keep their deadlines and scope."),
     row(
       h,
       "Cloud audio",
@@ -187,7 +192,8 @@ const previewView = (h: H, preview: Preview) =>
       h.p.class("pv-meta").children(item.due ? "Removed on apply" : "Expires " + localStamp(item.expiresAt)),
       item.lastField && h.p.class("settings-help").children(item.kind === "cloud"
         ? "Only devices that already have a copy will keep these words."
-        : "No personal words or tags will remain. Only the date will be listed.")
+        : "No personal words or tags will remain. Only the date will be listed."),
+      item.lastField && item.id && h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: item.id } })).children("Open dream to add a personal note or tag before applying")
     )),
     preview.audioDue > 0 && h.p.class("settings-help").children(
       "Check the original device first. If it’s lost, you could lose the last playable copy."
@@ -249,6 +255,7 @@ export const Retention = Html.component({
       failed: null,
       applied: false
     }),
+    PickedExisting: ($, { value }) => ({ ...$.model, draft: { ...$.model.draft, applyExisting: value }, preview: null, failed: null, applied: false }),
     PickedBackupAudio: ($, { value }) => ({
       ...$.model,
       draft: { ...$.model.draft, backupAudio: value },
@@ -350,7 +357,7 @@ export const Retention = Html.component({
         }),
         h.h3.class("pv-heading").children("Approved AI text"),
         h.p.class("settings-help").children(
-          "Time starts at first approval. Changing the duration or scope here also updates that choice for existing suggestions. Editing keeps the deadline. Choose Keep as journal text in Review to keep edited words."
+          "Editing keeps the original approval date. Choose whether to change existing approvals too. Expired suggestions cannot be recovered."
         ),
         ChoiceGroup(h, {
           key: "ai-days",
@@ -369,6 +376,12 @@ export const Retention = Html.component({
         h.p.class("settings-help").children(draft.aiScope === "cloud"
           ? "Cloud only keeps existing device copies private after expiry. They won’t sync again."
           : "Everywhere removes suggestions from the server and each device. Personal notes and tags stay."),
+        ChoiceGroup(h, {
+          key: "ai-existing", label: "Apply AI settings to",
+          items: [{ value: "future", label: "New approvals only" }, { value: "all", label: "Include existing approvals" }],
+          value: draft.applyExisting ? "all" : "future",
+          onPicked: value => RetentionMessage.PickedExisting({ value: value === "all" })
+        }),
         h.h3.class("pv-heading").children("Audio in backups"),
         h.p.class("settings-help").children(
           "Somna automatically backs up your synced journal. Including unreviewed audio is optional. Turning it off revokes access to backed-up audio and leaves your live recordings alone."

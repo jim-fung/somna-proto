@@ -10,6 +10,7 @@ import { OwnerIdSchema } from "../../../../packages/domain/src/dream.ts"
 import {
   DAY_MS,
   Policy,
+  PolicyChange,
   PolicyPreview,
   defaultPolicy,
   defaultSettings,
@@ -65,7 +66,7 @@ export interface Journal {
   /** The account's retention policy; the default until it is configured. */
   settings(owner: string): Promise<PolicyState>
   /** What a policy would end. Its token holds for exactly this account, revision and set of entries. */
-  preview(owner: string, policy: Policy): Promise<PolicyPreview>
+  preview(owner: string, policy: PolicyChange): Promise<PolicyPreview>
   /** Installs a policy shown by `preview`. A token from another revision or another set of entries is refused. */
   configure(owner: string, preview: PolicyPreview): Promise<PolicyState>
   /**
@@ -407,9 +408,9 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       .map((head) => ({ id: head.id, version: head.version, publishedAt: head.life.publishedAt, approvedAt: head.life.approvedAt }))
 
   /** The token names the account, the revision it was shown at, the policy it was shown for and the entries it would touch. */
-  const tokenFor = (owner: string, revision: number, policy: Policy, anchored: ReadonlyArray<Anchored>): string =>
+  const tokenFor = (owner: string, revision: number, policy: PolicyChange, anchored: ReadonlyArray<Anchored>): string =>
     createHmac("sha256", master)
-      .update(JSON.stringify({ owner, revision, policy: Schema.encodeSync(Policy)(policy), anchored }))
+      .update(JSON.stringify({ owner, revision, policy: Schema.encodeSync(PolicyChange)(policy), anchored }))
       .digest("hex")
 
   const changes = async (owner: string, after: number): Promise<ChangePage> => {
@@ -536,9 +537,9 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
 
   const settings = async (owner: string): Promise<PolicyState> => readPolicy(db, checkOwner(owner))
 
-  const preview = async (owner: string, policy: Policy): Promise<PolicyPreview> => {
+  const preview = async (owner: string, policy: PolicyChange): Promise<PolicyPreview> => {
     const account = checkOwner(owner)
-    if (!Schema.is(Policy)(policy)) throw journalConflict()
+    if (!Schema.is(PolicyChange)(policy)) throw journalConflict()
     const now = Date.now()
     const state = await readPolicy(db, account)
     const heads = await scan(db, account)
@@ -561,13 +562,13 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
           else nextAudioAt = soonest(nextAudioAt, at)
         }
       }
-      if (head.life.approvedAt !== null && !head.life.aiExpired && head.value.dream?.voice) {
+      if (policy.applyExisting && head.life.approvedAt !== null && !head.life.aiExpired && head.value.dream?.voice) {
         aiCount += 1
-        const at = state.policy.aiDays === policy.aiDays && head.life.approvedUntil !== undefined
-          ? head.life.approvedUntil : head.life.approvedAt + policy.aiDays * DAY_MS
-        const kind = state.policy.aiScope === policy.aiScope ? head.life.scope ?? policy.aiScope : policy.aiScope
+        const at = head.life.approvedAt + policy.aiDays * DAY_MS
+        const kind = policy.aiScope
+        if (at === head.life.approvedUntil && kind === head.life.scope) continue
         const dream = head.value.dream
-        impacts.push({ kind, createdAt: dream.createdAt, expiresAt: at, due: at <= now, lastField: !dream.text.trim() && !dream.tags.length })
+        impacts.push({ id: head.id, kind, createdAt: dream.createdAt, expiresAt: at, due: at <= now, lastField: !dream.text.trim() && !dream.tags.length })
         if (at <= now) aiDue += 1
         else nextAiAt = soonest(nextAiAt, at)
       }
@@ -576,7 +577,7 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       revision: state.revision,
       policy,
       token: tokenFor(account, state.revision, policy, anchoredOf(heads)),
-      impacts: impacts.sort((a, b) => a.expiresAt - b.expiresAt).slice(0, 12),
+      impacts: impacts.sort((a, b) => a.expiresAt - b.expiresAt),
       impactCount: impacts.length,
       lastFieldsDue: impacts.filter(item => item.lastField && item.due).length,
       audioCount,
@@ -598,7 +599,8 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     policy: Policy,
     now: number,
     changed: Array<JournalChange>,
-    previous?: Policy
+    previous?: Policy,
+    applyExisting = false
   ): Promise<void> => {
     for (const head of await scan(txn, owner)) {
       const { id, life } = head
@@ -614,10 +616,10 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       // publication timestamp, so its first observed verified state anchors it.
       let next = journalAnchor(head.value, life, now)
       if (head.ready && head.value.recording && next.publishedAt === null) next = { ...next, publishedAt: now }
-      if (next.approvedAt !== null && !next.aiExpired && previous) next = {
-        ...next,
-        ...(previous.aiDays !== policy.aiDays ? { approvedUntil: next.approvedAt + policy.aiDays * DAY_MS } : {}),
-        ...(previous.aiScope !== policy.aiScope ? { scope: policy.aiScope } : {})
+      if (next.approvedAt !== null && !next.aiExpired && previous) {
+        next = applyExisting
+          ? { ...next, approvedUntil: next.approvedAt + policy.aiDays * DAY_MS, scope: policy.aiScope }
+          : { ...next, scope: next.scope ?? previous.aiScope }
       }
       const view = shown({ ...head, life: next }, now, policy)
       const deadlineChanged = previous && previous.audioDays !== policy.audioDays && !!head.value.recording && !life.audioExpired
@@ -673,12 +675,13 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
       }
       // Whatever ended under the outgoing policy ends for good before a longer deadline could revive it.
       await enforce(txn, account, current.policy, now, [])
-      const next: PolicyState = { revision: current.revision + 1, policy: shown.policy }
+      const { applyExisting, ...policy } = shown.policy
+      const next: PolicyState = { revision: current.revision + 1, policy }
       await txn.run(
         "insert into journal_policy (owner, revision, policy) values (?, ?, ?) on conflict (owner) do update set revision = excluded.revision, policy = excluded.policy",
         account, next.revision, seal(policyAad(account), next.policy)
       )
-      await enforce(txn, account, next.policy, now, [], current.policy)
+      await enforce(txn, account, next.policy, now, [], current.policy, applyExisting)
       return next
     })
   }

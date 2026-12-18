@@ -9,7 +9,7 @@ import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts
 import { openAudio, TransferError } from "./audio.ts"
 import { Digest, MAX_VOICE_BYTES, PART_BYTES, SyncOperation } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
-import { Policy, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
+import { PolicyChange, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
 import type { Journal } from "./journal.ts"
 import { backups } from "../recovery/backup.ts"
 import { TrainingEdit } from "../../../../packages/domain/src/training.ts"
@@ -214,7 +214,7 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
         return jsonResponse(await authorized(() => journal.settings(owner)), 200)
       }
       if (route === "preview" && method === "POST") {
-        const policy = await payload(request, Policy)
+        const policy = await payload(request, PolicyChange)
         return await authorized(async () => {
           await expire(owner)
           return jsonResponse(await journal.preview(owner, policy), 200)

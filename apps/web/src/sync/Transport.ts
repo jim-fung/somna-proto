@@ -95,7 +95,7 @@ export function transport(ownerId: string, signal: AbortSignal) {
     },
     settings: () => read(PolicyState, "privacy"),
     preview: (policy: Policy) => read(PolicyPreview, "preview", post(policy)),
-    configure: (preview: PolicyPreview) => read(PolicyState, "configure", post(preview)),
+    configure: (preview: PolicyPreview) => read(PolicyState, "configure", post({ ...preview, impacts: [] })),
     backup: (mode: "status" | "create" | "verify") =>
       read(BackupStatus, "backup", mode === "status" ? undefined : post({ mode })),
     changes: (cursor: number) => read(ChangePage, "changes?after=" + cursor),
