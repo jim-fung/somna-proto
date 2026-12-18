@@ -1,3 +1,4 @@
+import { privateSignal } from "../account/Privacy.ts"
 import { Manifest } from "../../../../packages/domain/src/sync.ts"
 import { VOICE_CONSENT, voiceRecipient } from "../../../../packages/domain/src/processing.ts"
 import { Schema } from "effect"
@@ -75,7 +76,9 @@ export type AnalysisRequest = {
 }
 
 /** Called only after the user deliberately requests one operation on an already-kept clip. */
-export async function analyze(storage: VoiceService, request: AnalysisRequest, signal: AbortSignal, beforeSend?: () => void) {
+export async function analyze(storage: VoiceService, request: AnalysisRequest, scope: AbortSignal, beforeSend?: () => void) {
+  const signal = AbortSignal.any([scope, privateSignal()])
+  signal.throwIfAborted()
   const { ownerId, item, purpose, language } = request
   const epochKey = "somna.sync.epoch:" + ownerId
   const epoch = () => localStorage.getItem(epochKey) ?? "initial"

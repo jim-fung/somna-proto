@@ -12,6 +12,7 @@
  * applied here first and acknowledged only once that succeeded, so a failed
  * cleanup is simply tried again. Nothing here puts a token in a URL or a log.
  */
+import { currentVisit } from "./Privacy.ts"
 import { Schema } from "effect"
 import { journal, JournalError } from "../../../../packages/database/browser/index.ts"
 import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
@@ -216,7 +217,7 @@ const deviceLabel = (): string => {
 
 // ---- Asking the server -----------------------------------------------------------------------
 
-let running: Promise<void> | null = null
+let running: { visit: number, done: Promise<void> } | null = null
 let watching = false
 
 const whenReachable = () => { if (!document.hidden) void checkDevices() }
@@ -362,13 +363,14 @@ async function poll(): Promise<void> {
 /** Polls now for every account that left a credential here, and applies any lock or removal. Safe to call often. */
 export function checkDevices(): Promise<void> {
   watch()
-  if (running !== null) return running
-  running = poll()
-    .catch(() => undefined)
-    .finally(() => {
-      running = null
-    })
-  return running
+  // A poll started before a suspension cannot certify a restored page.
+  const visit = currentVisit()
+  if (running?.visit === visit) return running.done
+  const done = poll().catch(() => undefined).finally(() => {
+    if (running?.done === done) running = null
+  })
+  running = { visit, done }
+  return done
 }
 
 /** Whether this device holds a credential for the account. */

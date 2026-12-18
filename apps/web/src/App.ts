@@ -47,20 +47,10 @@ const fieldVisibility = () => Subscription.make("editing-viewport",
 const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ChangedAppearance: { dark: Schema.Boolean },
-  Ticked: { minutes: Schema.Number },
-  WentHidden: {},
-  /** The page came back to the foreground after having been away. */
-  Resumed: {}
+  Ticked: { minutes: Schema.Number }
 })
 
-/**
- * Keeps synchronization alive for as long as this phone is unlocked for the
- * account, whatever page is open: Help and sign-in no longer end it, and
- * leaving for the background does not either. A lock removes the unlocked
- * account, which releases it. An account change re-keys it, and so does each
- * return to the foreground, so every resumption starts with a new identity
- * rather than resuming a session that was left behind.
- */
+/** Keep sync across routes. A fresh visit starts only after access revalidation. */
 const SyncKeeper = Html.component({
   name: "SyncKeeper",
   props: Schema.Struct({ ownerId: Schema.String, session: Schema.String }),
@@ -206,22 +196,16 @@ export const App = Html.component({
     // Null until the clock has been read: nothing is assumed about the hour.
     minutes: Schema.NullOr(Schema.Number),
     // Choosing the home screen again at wake-up could unmount a half-written dream.
-    openedAt: Schema.NullOr(Schema.Number),
-    // Whether the page is away, and how often it has come back. Each return gives sync a new identity.
-    hidden: Schema.Boolean,
-    resumes: Schema.Number
+    openedAt: Schema.NullOr(Schema.Number)
   }),
   message: AppMessage,
   reads: { access: Access, preferences: PreferencesProvider }
 }).make({
-  init: ($) => ({ route: $.props.route, dark: false, minutes: null, openedAt: null, hidden: false, resumes: 0 }),
+  init: ($) => ({ route: $.props.route, dark: false, minutes: null, openedAt: null }),
   update: {
     ChangedRoute: ($, { route }) => ({ ...$.model, route, openedAt: $.model.minutes }),
     ChangedAppearance: ($, { dark }) => ({ ...$.model, dark }),
-    Ticked: ($, { minutes }) => ({ ...$.model, minutes, openedAt: $.model.openedAt ?? minutes }),
-    WentHidden: ($) => ({ ...$.model, hidden: true }),
-    // Only a return from having been away counts. The report at launch is not a resumption.
-    Resumed: ($) => ({ ...$.model, hidden: false, resumes: $.model.hidden ? $.model.resumes + 1 : $.model.resumes })
+    Ticked: ($, { minutes }) => ({ ...$.model, minutes, openedAt: $.model.openedAt ?? minutes })
   },
   subscriptions: ({ model }) => [
     fieldVisibility(),
@@ -233,8 +217,7 @@ export const App = Html.component({
         Effect.sync(() => AppMessage.Ticked({ minutes: localMinutes(Date.now()) })),
         Schedule.spaced("30 seconds")
       )
-    ),
-    HtmlSubscription.onVisibility((visible) => (visible ? AppMessage.Resumed() : AppMessage.WentHidden()))
+    )
   ],
   head: () => [Head.title("Somna"), HtmlHead.lang("en")],
   view: (h, model) => {
@@ -251,7 +234,7 @@ export const App = Html.component({
     const clock = model.minutes === null ? "" : formatClockTime(model.minutes)
     const status = access.status
     const open = status._tag === "Open" ? status : null
-    const shielded = open !== null && open.rechecking
+    const shielded = access.away || (open !== null && open.rechecking)
     const route = model.route
     const isPublic = route._tag === "Help" || route._tag === "NotFound"
 
@@ -277,11 +260,11 @@ export const App = Html.component({
     return h.div.class("app").children(
       prefs.loaded && ThemeHost(h, { key: "theme", props: { theme } }),
       // Outside the route switch: an unlocked account keeps syncing on Help and sign-in too.
-      open !== null && SyncKeeper(h, {
+      open !== null && !shielded && SyncKeeper(h, {
         key: `sync:${access.generation}:${open.ownerId}`,
-        props: { ownerId: open.ownerId, session: `${open.session._tag}:${model.resumes}` }
+        props: { ownerId: open.ownerId, session: `${open.session._tag}:${access.visit}` }
       }),
-      h.div.class("app-card").children(
+      h.div.key("content").class("app-card").children(
         isPublic && !open
           ? h.main.class("main").id("main").children(publicPage)
           : h.div.class("app-live").class(shielded && "is-shielded").children(

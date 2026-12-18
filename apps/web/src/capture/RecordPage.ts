@@ -1,7 +1,8 @@
+import { privateSignal, suspendedEvent } from "../account/Privacy.ts"
 import { CircleStop, Mic, Square } from "lucide"
-import { Effect, Layer, Schema } from "effect"
-import { Command, Component, Head, Router, UiSchema } from "effect/ui"
-import { Html, HtmlSubscription } from "effect/ui/html"
+import { Effect, Layer, Schema, Stream } from "effect"
+import { Command, Component, Head, Router, Subscription, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
 import { Button, Icon, Notice, Sheet, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
 import {
   CaptureFailureReason,
@@ -80,7 +81,7 @@ class StartCapture extends Command.Service<StartCapture>()("somna/record/Start",
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const capture = yield* VoiceCaptureService
     return ({ ownerId, tags, live, request }) =>
-      capture.start(ownerId, tags, live).pipe(
+      capture.start(ownerId, tags, live, privateSignal()).pipe(
         Effect.match({
           onSuccess: (started) =>
             RecordPageMessage.Started({ id: started.id, mime: started.mime, startedAt: started.startedAt, request }),
@@ -362,7 +363,7 @@ export const RecordPage = Html.component({
       if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
       return phase._tag !== "Recording"
         ? $.model
-        : $.evolve({ phase: Phase.Stopping({ id: phase.id }) }).run(StopCapture.make({ reason: "hidden" }))
+        : $.evolve({ phase: Phase.Stopping({ id: phase.id }) })
     },
     AttemptedLeave: ($, { attempt }) =>
       $.model.phase._tag === "Idle" ? $.model : $.evolve({ leaveOpen: true, leaving: attempt }),
@@ -385,7 +386,8 @@ export const RecordPage = Html.component({
         RecordPageMessage.LivePreview({ interval: model.interval, id: model.phase._tag === "Recording" ? model.phase.id : "", words })),
     model.phase._tag === "Stopping" && Router.blocked("record-stop"),
     model.phase._tag === "Recording" && captureClock((elapsedMs) => RecordPageMessage.Ticked({ elapsedMs })),
-    HtmlSubscription.onVisibility((visible) => (visible ? undefined : RecordPageMessage.WentHidden())),
+    Subscription.make("suspend-capture", Stream.fromEventListener(window, suspendedEvent)
+      .pipe(Stream.map(() => RecordPageMessage.WentHidden()))),
     // While audio is being captured, leaving always asks first.
     model.phase._tag === "Recording" && Router.blocked("record", (attempt) => RecordPageMessage.AttemptedLeave({ attempt }))
   ],

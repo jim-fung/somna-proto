@@ -1,6 +1,7 @@
 import { Effect, Layer, Queue, Schema, Stream } from "effect"
 import { Command, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
+import { currentVisit, reveal, watchVisits } from "./Privacy.ts"
 import { Account, Auth } from "./Auth.ts"
 import { journal } from "../../../../packages/database/browser/index.ts"
 import { Binding, bindingKey, lockKey, parseBinding, parseLock } from "./Binding.ts"
@@ -48,20 +49,23 @@ export type OpenAccess = Extract<AccessStatus, { readonly _tag: "Open" }>
 
 export const AccessMessage = UiSchema.TaggedEnum({
   RequestedSessionCheck: { shield: Schema.Boolean },
-  ResolvedSession: { account: Schema.NullOr(Account), bound: Schema.NullOr(Schema.String) },
-  FailedSessionCheck: { bound: Schema.NullOr(Schema.String) },
+  ResolvedSession: { visit: Schema.Number, account: Schema.NullOr(Account), bound: Schema.NullOr(Schema.String) },
+  FailedSessionCheck: { visit: Schema.Number, bound: Schema.NullOr(Schema.String) },
   SignedIn: { account: Account },
   RequestedSignOut: {},
-  ResolvedSignOut: {},
+  ResolvedSignOut: { visit: Schema.Number },
   ChangedBinding: { ownerId: Schema.NullOr(Schema.String) },
   ChangedConnectivity: { online: Schema.Boolean },
-  Resumed: {}
+  Visit: { visit: Schema.Number, away: Schema.Boolean },
+  Superseded: {}
 })
 
 const AccessModel = Schema.Struct({
   status: AccessStatus,
   generation: Schema.Number,
   started: Schema.Boolean,
+  visit: Schema.Number,
+  away: Schema.Boolean,
   /** An explicit sign-out holds. Only a fresh explicit login lifts it. */
   locked: Schema.Boolean,
   /** The generation whose session check is awaited, or null when none is. */
@@ -85,30 +89,40 @@ const wantsCheck = (model: AccessModel): boolean => {
 }
 
 class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckSession", {
+  args: { visit: Schema.Number },
   success: AccessMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
     const auth = yield* Auth
     const binding = yield* Binding
-    return () =>
+    return ({ visit }) =>
       Effect.gen(function* () {
+        if (visit !== currentVisit()) return AccessMessage.Superseded()
         // A lock or a removal waiting on the server is applied before anything
         // private is shown, whether this tab is signed in or not.
         yield* Effect.promise(checkDevices)
+        if (visit !== currentVisit()) return AccessMessage.Superseded()
         // A sign-out the server has not confirmed is asked again in the background. The lock holds either way.
         yield* Effect.sync(() => { void retrySignOut() })
         // An explicit sign-out holds until a fresh explicit login: nothing is
         // asked of the network, and a session the server may still hold is not let in.
-        if (binding.locked()) return AccessMessage.ResolvedSignOut()
+        if (binding.locked()) return AccessMessage.ResolvedSignOut({ visit })
         const settled = yield* auth.inspection.pipe(
           Effect.match({
             onSuccess: (found) => ({ verified: true as const, found }),
             onFailure: () => ({ verified: false as const })
           })
         )
+        if (visit !== currentVisit()) return AccessMessage.Superseded()
         // Signed out in another tab while this check was in flight.
-        if (binding.locked()) return AccessMessage.ResolvedSignOut()
-        if (!settled.verified) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
+        if (binding.locked()) return AccessMessage.ResolvedSignOut({ visit })
+        const local = binding.read()
+        if (local && isRevoked(local)) {
+          binding.lockBound()
+          binding.announceLock()
+          return AccessMessage.ResolvedSignOut({ visit })
+        }
+        if (!settled.verified) return AccessMessage.FailedSessionCheck({ visit, bound: local })
         const found = settled.found
         const account = found?.account ?? null
         // When the server says this session ends is what tells its expiry from an earlier end.
@@ -119,15 +133,16 @@ class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckS
           if (binding.read() === account.id) {
             binding.lockBound()
             binding.announceLock()
-            return AccessMessage.ResolvedSignOut()
+            return AccessMessage.ResolvedSignOut({ visit })
           }
-          return AccessMessage.ResolvedSession({ account: null, bound: binding.read() })
+          return AccessMessage.ResolvedSession({ visit, account: null, bound: binding.read() })
         }
         if (account !== null && !hasDevice(account.id)) {
           const owner = account.id
           const registered = yield* Effect.tryPromise(() => registerDevice(owner)).pipe(Effect.isSuccess)
-          if (binding.locked()) return AccessMessage.ResolvedSignOut()
-          if (!registered) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
+          if (binding.locked()) return AccessMessage.ResolvedSignOut({ visit })
+          if (visit !== currentVisit()) return AccessMessage.Superseded()
+          if (!registered) return AccessMessage.FailedSessionCheck({ visit, bound: binding.read() })
         }
         if (found === null) {
           const bound = binding.read()
@@ -135,9 +150,9 @@ class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckS
           // or it was ended before. Each is named here, in its own words.
           const ended = binding.locked() || bound === null ? null : endedOutcome(bound)
           if (ended !== null) yield* Effect.sync(() => noteOutcome(ended))
-          return AccessMessage.ResolvedSession({ account: null, bound })
+          return AccessMessage.ResolvedSession({ visit, account: null, bound })
         }
-        return AccessMessage.ResolvedSession({ account, bound: binding.read() })
+        return AccessMessage.ResolvedSession({ visit, account, bound: binding.read() })
       })
   }))
 }
@@ -218,16 +233,17 @@ export const Access = Html.component({
   model: AccessModel,
   message: AccessMessage,
   shares: {
-    value: ({ model }) => ({ status: model.status, generation: model.generation }),
+    value: ({ model }) => ({ status: model.status, generation: model.generation, visit: model.visit, away: model.away }),
     receives: ["SignedIn", "RequestedSignOut", "RequestedSessionCheck"]
   },
   restore: false
 }).make({
-  init: () => ({ status: AccessStatus.Checking(), generation: 0, started: false, locked: false, checking: null }),
+  init: () => ({ status: AccessStatus.Checking(), generation: 0, started: false, locked: false, checking: null, visit: 0, away: false }),
   update: {
     RequestedSessionCheck: ($, { shield }) => {
+      if ($.model.away) return $.model
       if (!$.model.started) {
-        return $.evolve({ started: true, checking: $.model.generation }).run(CheckSession.make())
+        return $.evolve({ started: true, checking: $.model.generation }).run(CheckSession.make({ visit: $.model.visit }))
       }
       const open = openOf($.model.status)
       if (open === null || open.rechecking || $.model.locked) return $.model
@@ -235,16 +251,17 @@ export const Access = Html.component({
       // check settles; without one the journal stays in view.
       if ($.model.checking !== null) return shield ? $.evolve({ status: AccessStatus.Open({ ...open, rechecking: true }) }) : $.model
       const settled = shield ? { status: AccessStatus.Open({ ...open, rechecking: true }) } : {}
-      return $.evolve({ ...settled, checking: $.model.generation }).run(CheckSession.make())
+      return $.evolve({ ...settled, checking: $.model.generation }).run(CheckSession.make({ visit: $.model.visit }))
     },
-    ResolvedSession: ($, { account, bound }) => {
+    ResolvedSession: ($, { visit, account, bound }) => {
+      if (visit !== $.model.visit || $.model.away) return $.model
       const open = openOf($.model.status)
       if (dropped($)) {
         if ($.model.checking === null) return $.model
         // A sign-out holds, or the account changed while the answer was in
         // flight. A check the status still waits for restarts for the current scope.
         return wantsCheck($.model)
-          ? $.evolve({ checking: $.model.generation }).run(CheckSession.make())
+          ? $.evolve({ checking: $.model.generation }).run(CheckSession.make({ visit: $.model.visit }))
           : $.evolve({ checking: null })
       }
       if (account !== null) {
@@ -279,20 +296,26 @@ export const Access = Html.component({
         ? $.evolve({ status: AccessStatus.SignedOut(), checking: null })
         : $.evolve({ status: AccessStatus.SignedOut(), locked: true, generation: nextGeneration, checking: null })
     },
-    FailedSessionCheck: ($, { bound }) => {
+    FailedSessionCheck: ($, { visit, bound }) => {
+      if (visit !== $.model.visit || $.model.away) return $.model
       const open = openOf($.model.status)
       if (dropped($)) {
         if ($.model.checking === null) return $.model
         return wantsCheck($.model)
-          ? $.evolve({ checking: $.model.generation }).run(CheckSession.make())
+          ? $.evolve({ checking: $.model.generation }).run(CheckSession.make({ visit: $.model.visit }))
           : $.evolve({ checking: null })
       }
-      // Network loss alone cannot lock the journal.
-      if (open !== null) {
+      // A network failure alone still allows offline work. A lost or
+      // replaced local binding cannot expose the previous account.
+      if (open !== null && bound === open.ownerId) {
         return $.evolve({
           status: AccessStatus.Open({ ...open, session: SessionState.Unreachable(), rechecking: false }),
           checking: null
         })
+      }
+      if (bound === null && open !== null) {
+        return $.evolve({ status: AccessStatus.SignedOut(), generation: nextGeneration, checking: null })
+          .run(ReleaseJournal.make())
       }
       return bound === null
         ? $.evolve({ status: AccessStatus.SignedOut(), checking: null })
@@ -303,6 +326,7 @@ export const Access = Html.component({
               session: SessionState.Unreachable(),
               rechecking: false
             }),
+            generation: nextGeneration,
             checking: null
           })
     },
@@ -334,8 +358,8 @@ export const Access = Html.component({
         checking: null
       }).run(SignOut.make())
     },
-    ResolvedSignOut: ($) =>
-      $.model.checking === null ? $.model :
+    ResolvedSignOut: ($, { visit }) =>
+      visit !== $.model.visit || $.model.away || $.model.checking === null ? $.model :
         $.evolve({ status: AccessStatus.SignedOut(), locked: true, generation: nextGeneration, checking: null }).run(ReleaseJournal.make()),
     ChangedBinding: ($, { ownerId }) => {
       const open = openOf($.model.status)
@@ -353,7 +377,7 @@ export const Access = Html.component({
       // Another account on this installation, or a fresh login elsewhere that
       // lifted the lock: verify it before showing anything. Any check in
       // flight answered for the previous scope.
-      if ($.model.checking !== null) {
+      if ($.model.away || $.model.checking !== null) {
         return $.evolve({ status: AccessStatus.Checking(), locked: false, generation: nextGeneration })
       }
       return $.evolve({
@@ -361,26 +385,47 @@ export const Access = Html.component({
         locked: false,
         generation: nextGeneration,
         checking: $.model.generation + 1
-      }).run(CheckSession.make())
+      }).run(CheckSession.make({ visit: $.model.visit }))
     },
     ChangedConnectivity: ($, { online }) => {
       const open = openOf($.model.status)
       // A returning network never lifts a sign-out lock, and the journal stays in view.
-      if (!online || open === null || open.rechecking || open.session._tag === "Verified") return $.model
+      if ($.model.away || !online || open === null || open.rechecking || open.session._tag === "Verified") return $.model
       if ($.model.checking !== null) return $.model
-      return $.evolve({ checking: $.model.generation }).run(CheckSession.make())
+      return $.evolve({ checking: $.model.generation }).run(CheckSession.make({ visit: $.model.visit }))
     },
-    // Back from the background: recheck behind a shield before revealing data.
-    Resumed: ($) => {
+    Superseded: $ => $.model,
+    Visit: ($, { visit, away }) => {
       const open = openOf($.model.status)
-      if (open === null || open.rechecking) return $.model
-      if ($.model.checking !== null) return $.evolve({ status: AccessStatus.Open({ ...open, rechecking: true }) })
-      return $.evolve({ status: AccessStatus.Open({ ...open, rechecking: true }), checking: $.model.generation }).run(CheckSession.make())
+      const status = open ? AccessStatus.Open({ ...open, rechecking: true }) : $.model.status
+      // Preserve drafts in the mounted tree. A returning window always
+      // needs a new check, even if a previous one was still running.
+      if (away) return $.evolve({ visit, away, status, checking: null })
+      if (status._tag === "SignedOut" || $.model.locked) return $.evolve({ visit, away })
+      return $.evolve({ visit, away, status, started: true, checking: $.model.generation })
+        .run(CheckSession.make({ visit }))
     }
   },
-  subscriptions: () => [
+  subscriptions: ({ model }) => [
+    Subscription.make("page-lifecycle", Stream.callback<typeof AccessMessage.Type>(Effect.fnUntraced(function*(queue) {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => watchVisits((visit, away) => Queue.offerUnsafe(queue, AccessMessage.Visit({ visit, away })))),
+        end => Effect.sync(end)
+      )
+      yield* Effect.never
+    }))),
+    // Release only after the current tree has had a chance to replace any
+    // old private nodes. A new suspension invalidates a queued release.
+    model.visit > 0 && !model.away && !wantsCheck(model) &&
+      Subscription.make("eligible", [model.visit, model.generation] as const, ([visit]) =>
+        Stream.callback<never>(Effect.fnUntraced(function*() {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => requestAnimationFrame(() => reveal(visit))),
+            frame => Effect.sync(() => cancelAnimationFrame(frame))
+          )
+          yield* Effect.never
+        }))),
     Subscription.make("launch", Stream.make(AccessMessage.RequestedSessionCheck({ shield: true }))),
-    HtmlSubscription.onVisibility((visible) => (visible ? AccessMessage.Resumed() : undefined)),
     HtmlSubscription.onConnectivity((online) => AccessMessage.ChangedConnectivity({ online })),
     watchBinding
   ]

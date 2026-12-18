@@ -217,7 +217,7 @@ const finished = (h: H, model: ReviewModel, ownerId: string) => h.div.class("emp
   h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.Logbook.href()).children("Back to Logbook")
 )
 
-export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>) => {
+export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>, visit: number | null) => {
   const item = model.item
   if (model.outcome) return finished(h, model, ownerId)
   if (model.cleanup) return h.div.class("empty vr-result").attr("role", "alert").children(
@@ -247,8 +247,8 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
     h.div.class("page-body vr-stack").children(
       h.section.class("vr-player").children(
         h.div.class("vr-meta").children(Icon(h, Mic), formatStamp(item.createdAt), " · ", recordingLength(item)),
-        !missing && item.chunks > 0 && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
-        kept && !rescue && AudioStatus(h, { key: item.id, props: { ownerId, id: item.id } }),
+        visit !== null && !missing && item.chunks > 0 && Player(h, { key: visit + ":" + item.id, props: { ownerId, id: item.id } }),
+        visit !== null && kept && !rescue && AudioStatus(h, { key: visit + ":" + item.id, props: { ownerId, id: item.id } }),
         h.p.class("vr-note").children(missing ? "No audio was saved. You can still keep your own words or tags."
           : !kept && !item.playableMs ? "Couldn’t verify playable audio here. Keep just your notes or tags, or leave this as a draft."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."

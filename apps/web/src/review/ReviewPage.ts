@@ -1,3 +1,4 @@
+import { Access } from "../account/Access.ts"
 import { Layer, Schema } from "effect"
 import { Command, Component, Head, Router } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
@@ -34,7 +35,7 @@ export const ReviewPage = Html.component({
   model: ReviewModel,
   message: Message,
   restore: false,
-  reads: { preferences: PreferencesProvider }
+  reads: { preferences: PreferencesProvider, access: Access }
 }).make({
   init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
@@ -200,5 +201,9 @@ export const ReviewPage = Html.component({
       Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],
-  view: (h, model) => reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins)
+  view: (h, model) => {
+    const { status, away, visit } = h.reads.access
+    const playable = !away && status._tag === "Open" && !status.rechecking && status.ownerId === h.props.ownerId
+    return reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins, playable ? visit : null)
+  }
 }).pipe(Component.provide(Layer.mergeAll(CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer)))

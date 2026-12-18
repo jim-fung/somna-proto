@@ -1,3 +1,4 @@
+import { privateSignal } from "../account/Privacy.ts"
 import { Schema } from "effect"
 import { TrainingBatch, TrainingRecord, type TrainingEdit } from "../../../../packages/domain/src/training.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
@@ -29,7 +30,8 @@ const Received = Schema.Struct({ received: Schema.Int })
 const key = (id: string) => "id=" + encodeURIComponent(id)
 
 /** One bound owner, with no background credential or upload outside this scope. */
-export function transport(ownerId: string, signal: AbortSignal) {
+export function transport(ownerId: string, scope: AbortSignal) {
+  const signal = AbortSignal.any([scope, privateSignal()])
   const guard = () => checkBinding(ownerId, signal)
   const epochKey = "somna.sync.epoch:" + ownerId
   let epoch = localStorage.getItem(epochKey) ?? "initial"

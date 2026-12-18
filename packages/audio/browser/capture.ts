@@ -171,6 +171,14 @@ export class VoiceCapture {
   // that arrives late is recognised and released untouched.
   private attempt = 0
   private stream: MediaStream | null = null
+  private foreground: AbortSignal | undefined
+
+  // The page can freeze before the UI handles its next message. Stop the
+  // microphone here while the recorder drains its final local checkpoint.
+  private readonly suspend = () => {
+    this.autoStop("hidden")
+    if (this.stream) stopTracks(this.stream)
+  }
   private live = false
   private preview = ""
   private recorder: MediaRecorder | null = null
@@ -234,7 +242,8 @@ export class VoiceCapture {
    * Asks for the microphone and starts recording. Resolves once the draft
    * exists on this device; rejects with a reason, never with audio.
    */
-  async start(ownerId: string, tags: ReadonlyArray<string>, live = false): Promise<StartedCapture> {
+  async start(ownerId: string, tags: ReadonlyArray<string>, live = false, foreground?: AbortSignal): Promise<StartedCapture> {
+    if (foreground?.aborted || document.hidden) throw new CaptureError("cancelled")
     if (this.phase !== "idle" && this.phase !== "stopped") throw new CaptureError("busy")
     if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       throw new CaptureError("unsupported")
@@ -252,7 +261,7 @@ export class VoiceCapture {
       throw new CaptureError(failureOf(error))
     }
     // The request was cancelled while the prompt was open: the stream is released untouched.
-    if (attempt !== this.attempt || document.hidden) {
+    if (attempt !== this.attempt || document.hidden || foreground?.aborted) {
       stopTracks(stream)
       if (attempt === this.attempt) this.phase = "idle"
       throw new CaptureError("cancelled")
@@ -266,6 +275,8 @@ export class VoiceCapture {
       this.phase = "idle"
       throw new CaptureError("unsupported")
     }
+    this.foreground = foreground
+    foreground?.addEventListener("abort", this.suspend, { once: true })
     this.stream = stream
     this.recorder = recorder
     this.ownerId = ownerId
@@ -305,7 +316,7 @@ export class VoiceCapture {
       if (attempt === this.attempt) this.cancelRequest()
       throw new CaptureError("storage")
     }
-    if (attempt !== this.attempt || document.hidden || !stream.active) {
+    if (attempt !== this.attempt || document.hidden || foreground?.aborted || !stream.active) {
       // Another start may already own the recorder. Only discard this empty draft.
       if (attempt === this.attempt) this.cancelRequest()
       await this.writer.discard(ownerId, id, item.revision).catch(() => undefined)
@@ -552,6 +563,8 @@ export class VoiceCapture {
 
   /** Every track, timer and listener goes, whatever ended the capture. */
   private teardown(): void {
+    this.foreground?.removeEventListener("abort", this.suspend)
+    this.foreground = undefined
     this.preview = ""
     this.live = false
     if (this.stopTimer !== null) clearTimeout(this.stopTimer)

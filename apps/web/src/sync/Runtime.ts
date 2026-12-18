@@ -1,3 +1,4 @@
+import { eligibleEvent, privateSignal, suspendedEvent } from "../account/Privacy.ts"
 import { Schema } from "effect"
 import { JournalError } from "../../../../packages/database/browser/errors.ts"
 import { replica } from "../../../../packages/database/browser/replica.ts"
@@ -62,12 +63,11 @@ class Coordinator {
     const { signal } = this.scope
     window.addEventListener("online", this.wake, { signal })
     window.addEventListener("offline", this.pause, { signal })
-    window.addEventListener("pageshow", this.wake, { signal })
-    window.addEventListener("pagehide", this.pause, { signal })
+    window.addEventListener(eligibleEvent, this.wake, { signal })
+    window.addEventListener(suspendedEvent, this.pause, { signal })
     window.addEventListener("storage", (e) => {
       if (e.key === bindingKey || e.key === lockKey || e.key === null) this.pause()
     }, { signal })
-    document.addEventListener("visibilitychange", () => document.hidden ? this.pause() : this.wake(), { signal })
     this.schedule(0)
   }
 
@@ -100,7 +100,7 @@ class Coordinator {
 
   private schedule(ms: number) {
     clearTimeout(this.timer)
-    if (!this.scope.signal.aborted && !document.hidden) this.timer = setTimeout(() => void this.run(), ms)
+    if (!this.scope.signal.aborted && !privateSignal().aborted && !document.hidden) this.timer = setTimeout(() => void this.run(), ms)
   }
 
   wake = () => {
@@ -123,7 +123,7 @@ class Coordinator {
   }
 
   private connect() {
-    if (this.socket || this.scope.signal.aborted || document.hidden) return
+    if (this.socket || this.scope.signal.aborted || privateSignal().aborted || document.hidden) return
     const url = new URL("/api/sync/events", location.origin)
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:"
     const socket = this.socket = new WebSocket(url)
@@ -169,7 +169,7 @@ class Coordinator {
   }
 
   private async run() {
-    if (this.work || document.hidden || this.scope.signal.aborted) return
+    if (this.work || document.hidden || this.scope.signal.aborted || privateSignal().aborted) return
     const job = this.work = new AbortController()
     const { signal } = job
     const wire = transport(this.owner, signal)

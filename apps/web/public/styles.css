@@ -1197,6 +1197,22 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .account { overflow-wrap: anywhere; }
 .app-card:has(.page-auth) { background: transparent; box-shadow: none; border-color: transparent; }
 .app-live.is-shielded { visibility: hidden; }
+/* Dialog portals may live outside the app root. Keep the whole old page
+   out of rendering, focus order and accessibility while access is checked. */
+#privacy-shield { display: none; }
+html[data-suspended] body > :not(#privacy-shield) { display: none !important; }
+html[data-suspended] #privacy-shield {
+  display: flex;
+  justify-content: safe center;
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 1.5rem;
+}
+#privacy-shield details { max-width: 24rem; }
+#privacy-shield summary { min-height: 44px; padding: .65rem; cursor: pointer; color: var(--accent); }
 .app-card { position: relative; }
 .app-card > .shield { position: absolute; inset: 0; z-index: 40; min-height: 0; }
 

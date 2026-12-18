@@ -1,3 +1,4 @@
+import { suspendedEvent } from "../account/Privacy.ts"
 import { Effect, Queue, Schema, Stream } from "effect"
 import { Subscription } from "effect/ui"
 import { VoiceCaptureService } from "../../../../packages/audio/browser/index.ts"
@@ -115,8 +116,7 @@ function listen(ownerId: string, id: string, mime: string, startedAt: number, pr
     recordWindow()
   }
   window.addEventListener("offline", fail, { signal })
-  window.addEventListener("pagehide", close, { signal })
-  document.addEventListener("visibilitychange", () => { if (document.hidden) close() }, { signal })
+  window.addEventListener(suspendedEvent, close, { signal })
   void start().catch(fail)
   return close
 }

@@ -1,3 +1,4 @@
+import { privateSignal } from "./Privacy.ts"
 import { Effect, Redacted, Schema } from "effect"
 
 /** One installation signed in to the account, as the account service lists it. */
@@ -49,7 +50,7 @@ const send = (ownerId: string, request: Request) =>
       },
       credentials: "same-origin",
       ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-      signal: AbortSignal.timeout(10_000)
+      signal: AbortSignal.any([privateSignal(), AbortSignal.timeout(10_000)])
     })
   ).pipe(Effect.catch(() => Effect.fail(unavailable())))
 
