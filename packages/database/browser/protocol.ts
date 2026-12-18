@@ -76,6 +76,7 @@ export const JournalRequestSchema = Schema.Union([
     text: VoiceText,
     tags: VoiceTags,
     approval: Schema.optionalKey(VoiceApproval),
+    moveToTrash: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-discard"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-state"), ownerId: OwnerIdSchema }),

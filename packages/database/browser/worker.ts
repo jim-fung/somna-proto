@@ -55,6 +55,7 @@ interface VoiceApi {
     text: string,
     tags: ReadonlyArray<string>,
     approval: VoiceApproval | undefined,
+    moveToTrash: boolean,
   ) => Attempt<Dream>
   readonly discard: (ownerId: string, id: string, expectedRevision: number) => JournalVoid
 }
@@ -173,8 +174,8 @@ class JournalStore extends Context.Service<
           list: (ownerId) => attempt(() => voice.list(db, ownerId)),
           get: (ownerId, id) => attempt(() => voice.get(db, ownerId, id)),
           audio: (ownerId, id) => withKeys((keys) => voice.audio(db, keys, ownerId, id)),
-          confirm: (ownerId, id, expectedRevision, operationId, text, tags, approval) =>
-            withKeys((keys) => voice.confirm(db, epoch, keys, ownerId, id, expectedRevision, operationId, text, tags, approval)),
+          confirm: (ownerId, id, expectedRevision, operationId, text, tags, approval, moveToTrash) =>
+            withKeys((keys) => voice.confirm(db, epoch, keys, ownerId, id, expectedRevision, operationId, text, tags, approval, moveToTrash)),
           discard: (ownerId, id, expectedRevision) => withKeys((keys) => voice.discard(db, epoch, keys, ownerId, id, expectedRevision)).pipe(Effect.asVoid),
         },
         replica: {
@@ -261,6 +262,7 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
           request.text,
           request.tags,
           request.approval,
+          request.moveToTrash === true,
         )
       case "voice-discard":
         return yield* journal.voice.discard(request.ownerId, request.recordingId, request.expectedRevision)

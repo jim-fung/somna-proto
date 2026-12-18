@@ -10,12 +10,12 @@ import { localChange } from "../sync/Runtime.ts"
 import { replica } from "../../../../packages/database/browser/replica.ts"
 import { defaultSettings, PolicyState, Scope } from "../../../../packages/domain/src/retention.ts"
 
-const Action = Schema.Literals(["keep", "later", "confirm", "discard"])
+const Action = Schema.Literals(["keep", "later", "confirm", "discard", "trash"])
 const Permissions = Schema.Struct({ transcribe: Schema.Boolean, tone: Schema.Boolean })
-const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave"])
+const Dialog = Schema.Literals(["transcribe", "tone", "discard", "confirm", "leave", "trash"])
 const Days = Schema.Literals([7, 30, 90])
 const Request = Schema.Struct({ purpose: Purpose, serial: Schema.Number, language: VoiceLanguage })
-const Outcome = Schema.Literals(["discard", "confirm", "later", "queued"])
+const Outcome = Schema.Literals(["discard", "confirm", "later", "queued", "trash"])
 
 export const ReviewModel = Schema.Struct({
   item: Schema.NullOr(VoiceItem),
@@ -42,8 +42,8 @@ export const ReviewModel = Schema.Struct({
   scope: Scope,
   defaults: PolicyState,
   previewAt: Schema.Number,
-  uncertain: Schema.Boolean,
-  cleanup: Schema.NullOr(Schema.Literals(["confirm", "discard"]))
+  uncertain: Schema.NullOr(Schema.Literals(["confirm", "trash"])),
+  cleanup: Schema.NullOr(Schema.Literals(["confirm", "discard", "trash"]))
 })
 export type ReviewModel = typeof ReviewModel.Type
 
@@ -51,7 +51,7 @@ export const Message = UiSchema.TaggedEnum({
   Loaded: { item: Schema.NullOr(VoiceItem), permissions: Permissions, online: Schema.Boolean, liveSummary: Schema.String,
     defaults: PolicyState },
   Failed: { reason: Schema.String, uncertain: Schema.Boolean },
-  CleanupPending: { action: Schema.Literals(["confirm", "discard"]) },
+  CleanupPending: { action: Schema.Literals(["confirm", "discard", "trash"]) },
   Reload: {},
   CheckRemote: {},
   Remote: { item: Schema.NullOr(VoiceItem), now: Schema.Number },
@@ -84,6 +84,7 @@ export const Message = UiSchema.TaggedEnum({
   CloseDialog: {},
   Preview: { at: Schema.Number, defaults: PolicyState },
   ShowDiscard: {},
+  ShowTrash: {},
   TryLeave: { attempt: Router.Attempt },
   Leave: {}
 })
@@ -93,7 +94,7 @@ export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, online: false, language: "auto",
   permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
-  liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: false, cleanup: null
+  liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: null, cleanup: null
 }
 
 export const finalContent = (model: ReviewModel, item: VoiceItem) => {
@@ -168,11 +169,17 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
     Effect.tryPromise({
       try: async () => {
         const { id, revision, notes, tags, transcript, tone, toneApproved } = item
-        cancelDeferred(ownerId, id)
+        if (action !== "trash") cancelDeferred(ownerId, id)
         switch (action) {
           case "discard":
             await voice.discard(ownerId, id, revision)
             if (item.state === "kept") localChange(ownerId, id)
+            return Message.Saved({ action, item: null, dreamId: null })
+          case "trash":
+            await voice.confirm(ownerId, id, revision, "trash-" + id + "-" + revision,
+              notes.trim(), normalizeTags(tags), undefined, true)
+            cancelDeferred(ownerId, id)
+            localChange(ownerId, id)
             return Message.Saved({ action, item: null, dreamId: null })
           case "confirm": {
             const operationId = "review-" + id + "-" + revision
@@ -194,13 +201,15 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
       catch: (error) => error
     }).pipe(Effect.catch((error): Effect.Effect<Message> => {
       const code = error && typeof error === "object" && "code" in error ? error.code : ""
-      if (code === "cleanup_pending" && (action === "confirm" || action === "discard")) {
+      if (code === "cleanup_pending" && (action === "confirm" || action === "discard" || action === "trash")) {
+        if (action === "trash") cancelDeferred(ownerId, item.id)
         return Effect.succeed(Message.CleanupPending({ action }))
       }
-      const uncertain = action === "confirm" && !(error instanceof AnalysisIssue) &&
+      const uncertain = (action === "confirm" || action === "trash") && !(error instanceof AnalysisIssue) &&
         !["conflict", "invalid", "quota", "operation_mismatch"].includes(String(code))
       return Effect.succeed(Message.Failed({ reason: uncertain
-        ? "The save wasn't confirmed. Retry this same save to check its receipt."
+        ? action === "trash" ? "The deletion wasn’t confirmed. Check this same request before making other changes."
+          : "The save wasn't confirmed. Retry this same save to check its receipt."
         : reason(error), uncertain }))
     }))))
 }

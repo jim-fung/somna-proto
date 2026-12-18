@@ -3,7 +3,8 @@ import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
-import { noteVoiceLife, settings } from "./lifecycle.ts"
+import { TRASH_MS } from "../../domain/src/retention.ts"
+import { noteVoiceLife, setLifecycle, settings } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
 import { generateVoiceKey, openChunk, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
@@ -393,7 +394,9 @@ export async function confirm(
   text: string,
   tags: ReadonlyArray<string>,
   approval: VoiceApproval | undefined,
+  moveToTrash = false,
 ): Promise<Dream> {
+  if (moveToTrash && approval) throw new JournalError("invalid")
   const prepared = prepareEntry({ text, tags })
   // Words, tags, or approved machine fields: an approval alone is an entry.
   if (prepared === null && approval === undefined) throw new JournalError("invalid")
@@ -404,7 +407,7 @@ export async function confirm(
     approval.transcript, approval.tone, approval.days, approval.scope, approval.policyRevision
   ] : null])
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(decision))
-  const canonical = "v2." + btoa(String.fromCharCode(...new Uint8Array(digest)))
+  const canonical = (moveToTrash ? "trash.v2." : "v2.") + btoa(String.fromCharCode(...new Uint8Array(digest)))
   const dream = await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
@@ -424,6 +427,7 @@ export async function confirm(
       if (receipt) throw new JournalError("operation_mismatch")
       const row = await readOwned(tx, ownerId, id)
       if (!row || row.revision !== expectedRevision) throw new JournalError("conflict")
+      if (moveToTrash && row.state !== "kept") throw new JournalError("conflict")
       if (approval?.policyRevision !== undefined && approval.policyRevision !== (await settings(tx, ownerId)).revision) {
         throw new JournalError("conflict")
       }
@@ -465,7 +469,16 @@ export async function confirm(
       await replicaQueue.queueWipe(tx, ownerId, id)
       // Local confirmation receipts can share the same item revision on
       // different devices. Their server operations must remain distinct.
-      await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
+      if (moveToTrash) {
+        // Keep only the personal remainder under its original ID. The wipe
+        // and its matching trash event must both commit or both roll back.
+        const eventId = crypto.randomUUID()
+        await setLifecycle(tx, ownerId, id, { trash: { eventId, deletedAt: committedAt, purgeAt: committedAt + TRASH_MS } })
+        await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), undefined, false,
+          { kind: "trash", eventId, at: committedAt })
+      } else {
+        await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
+      }
       await replicaQueue.dropMedia(tx, ownerId, id)
       await tx.run(
         "INSERT INTO voice_receipts (owner_id, operation_id, recording_id, dream_id, input, confirmed_at) VALUES (?, ?, ?, ?, ?, ?)",

@@ -60,7 +60,7 @@ export interface VoiceService {
   get(ownerId: string, id: string): Promise<VoiceItem | null>
   audio(ownerId: string, id: string): Promise<Blob>
   /** Commit approved words/tags and remove the audio in one transaction. Replays return the original result. */
-  confirm(ownerId: string, id: string, expectedRevision: number, operationId: string, text: string, tags: ReadonlyArray<string>, approval?: VoiceApproval): Promise<Dream>
+  confirm(ownerId: string, id: string, expectedRevision: number, operationId: string, text: string, tags: ReadonlyArray<string>, approval?: VoiceApproval, moveToTrash?: boolean): Promise<Dream>
   /** Explicit, irreversible discard. Never use as a fallback for a failed confirmation. */
   discard(ownerId: string, id: string, expectedRevision: number): Promise<void>
 }

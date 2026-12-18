@@ -68,10 +68,11 @@ export const ReviewPage = Html.component({
         info: "Updated from another device.", error: null, ...choices(item, $.model.defaults), editingTone: false })
     },
     Failed: ($, { reason, uncertain }) => $.evolve({
-      error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
+      error: reason, info: null, loading: false, dialog: null, saving: null,
+      uncertain: uncertain ? ($.model.saving === "trash" ? "trash" : "confirm") : null, request: null
     }),
     CleanupPending: ($, { action }) => $.evolve({
-      cleanup: action, dirty: false, saving: null, uncertain: false, dialog: null
+      cleanup: action, dirty: false, saving: null, uncertain: null, dialog: null
     }),
     Network: ($, { online }) => !online && $.model.online && $.model.request
       ? $.evolve({ online, request: null, info: "Connection lost. Audio may have reached the server. Tap again to retry." })
@@ -147,12 +148,15 @@ export const ReviewPage = Html.component({
     DismissSuggestion: ($) => $.evolve({ suggestion: null }),
     CloseDialog: ($) => $.evolve({ dialog: null, leaving: null }),
     Preview: ($, { at, defaults }) => $.evolve({ loading: false, defaults, dialog: "confirm", previewAt: at }),
+    ShowTrash: ($) => $.evolve({ dialog: "trash" }),
     ShowDiscard: ($) => $.evolve({ dialog: "discard" }),
     ClickedAction: ($, { action }) => {
       const item = $.model.item
       if (!item || $.model.saving || $.model.request || $.model.loading) return $.model
       if (action === "discard" && $.model.dialog !== "discard" && $.model.cleanup !== action) return $.model
-      if ($.model.uncertain && action !== "confirm") return $.model
+      if ($.model.uncertain && action !== $.model.uncertain) return $.model
+      if (action === "trash" && (item.state !== "kept" || (!item.notes.trim() && !item.tags.length) ||
+          ($.model.dialog !== "trash" && $.model.cleanup !== action && $.model.uncertain !== action))) return $.model
       const content = finalContent($.model, item)
       if (action === "confirm") {
         if (!content.valid) return $.model

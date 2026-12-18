@@ -21,12 +21,13 @@ async function confirm(
   text: string,
   tags: ReadonlyArray<string>,
   approval: VoiceApproval | undefined,
+  moveToTrash = false,
 ): Promise<Dream> {
   const command = approval === undefined
     ? { type: "voice-confirm" as const, ownerId, recordingId: id, expectedRevision, operationId, text, tags: [...tags] }
     : { type: "voice-confirm" as const, ownerId, recordingId: id, expectedRevision, operationId, text, tags: [...tags], approval }
   try {
-    return (await request(command)) as Dream
+    return (await request({ ...command, moveToTrash })) as Dream
   } catch (error) {
     // The operation id lets the page ask the journal whether this confirmation committed.
     if (error instanceof JournalError) throw new JournalError(error.code, operationId)
