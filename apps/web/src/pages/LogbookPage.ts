@@ -148,7 +148,7 @@ export const LogbookPage = Html.component({
               Button(h, { variant: "quiet", size: "sm", onPress: LogbookMessage.Reset() }).children("Clear filters"))
           )
         ),
-        h.div.ref(Results).attrs({ tabindex: "-1", role: "region", "aria-label": "Dream entries" }).children(
+        h.div.key("journal-results").ref(Results).attrs({ tabindex: "-1", role: "region", "aria-label": "Dream entries" }).children(
           AsyncResult.match(h.queries.dreams, {
             onInitial: () =>
               h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the journal").children(
