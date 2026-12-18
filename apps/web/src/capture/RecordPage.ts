@@ -67,7 +67,9 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
   AttemptedLeave: { attempt: Router.Attempt },
   ConfirmedLeave: {},
   CancelledLeave: {},
-  ClickedDismissNotice: {}
+  ClickedDismissNotice: {},
+  /** Works the hold, slide and release with the microphone off. */
+  ToggledRehearsal: {}
 })
 
 class StartCapture extends Command.Service<StartCapture>()("somna/record/Start", {
@@ -158,7 +160,8 @@ const home = {
   lastError: null,
   draft: null,
   leaving: null,
-  leaveOpen: false
+  leaveOpen: false,
+  rehearsing: false
 }
 
 const RecordPageModel = Schema.Struct({
@@ -182,7 +185,8 @@ const RecordPageModel = Schema.Struct({
     complete: Schema.Boolean
   })),
   leaving: Schema.NullOr(Router.Attempt),
-  leaveOpen: Schema.Boolean
+  leaveOpen: Schema.Boolean,
+  rehearsing: Schema.Boolean
 })
 type RecordPageModel = typeof RecordPageModel.Type
 
@@ -226,6 +230,8 @@ const describeInterruption = (reason: Interruption): string => {
  * Foreground voice capture. Nothing records until Start is pressed, and no
  * stop ever keeps a recording: a deliberate Stop opens the draft in Review
  * for an explicit keep or discard, and an interrupted one waits there.
+ * While a take runs, its pins keep the place they had when it began, and a
+ * rehearsal works the gesture with the microphone off.
  */
 export const RecordPage = Html.component({
   name: "RecordPage",
@@ -237,7 +243,7 @@ export const RecordPage = Html.component({
 }).make({
   init: () => home,
   update: {
-    LiveConsent: ($, { open }) => $.model.phase._tag === "Idle" ? $.evolve({ consent: open }) : $.model,
+    LiveConsent: ($, { open }) => $.model.phase._tag === "Idle" && !$.model.rehearsing ? $.evolve({ consent: open }) : $.model,
     LivePreview: ($, { id, words }) => {
       const { phase, live } = $.model
       if (!live || phase._tag !== "Recording" || id !== phase.id) return $.model
@@ -247,23 +253,38 @@ export const RecordPage = Html.component({
     },
     StopPreview: ($) => $.evolve({ live: false, notice: "Live text is off. Recording continues on this device." }),
     RequestedStart: ($, { live }) => {
-      if ($.model.phase._tag !== "Idle" || (live && !$.model.consent)) return $.model
+      if ($.model.phase._tag !== "Idle" || $.model.rehearsing || (live && !$.model.consent)) return $.model
       const request = crypto.randomUUID()
       return $.set({ ...home, request, live, phase: Phase.Requesting(), tags: $.model.tags }).run(
         StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live, request }))
     },
     Hold: ($, { pointerId, y }) => {
       if ($.model.phase._tag !== "Idle") return $.model
+      // A rehearsal works the same gesture and asks for nothing.
+      if ($.model.rehearsing) return $.evolve({ held: { pointerId, y }, notice: "" })
       const request = crypto.randomUUID()
       return $.set({ ...home, request, held: { pointerId, y }, phase: Phase.Requesting(), tags: $.model.tags }).run(
         StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live: false, request }))
     },
-    Slide: ($, { pointerId, y }) =>
-      $.model.held?.pointerId === pointerId && $.model.phase._tag === "Recording" && $.model.held.y - y >= 64
-        ? $.evolve({ held: null, notice: "Hands-free. Tap Stop to review the local draft." }) : $.model,
+    Slide: ($, { pointerId, y }) => {
+      const { held } = $.model
+      if (held?.pointerId !== pointerId || held.y - y < 64) return $.model
+      if ($.model.rehearsing) return $.evolve({ held: null, notice: "Slide rehearsed. In a real take, sliding up keeps recording without holding." })
+      return $.model.phase._tag === "Recording"
+        ? $.evolve({ held: null, notice: "Hands-free. Tap Stop to review the local draft." }) : $.model
+    },
     Release: ($, { pointerId, y, cancelled }) => {
       const { phase, held } = $.model
       if (!held || pointerId !== held.pointerId) return $.model
+      if ($.model.rehearsing) {
+        return $.set({
+          ...$.model,
+          held: null,
+          notice: cancelled
+            ? "Rehearsal ended. Nothing was recorded."
+            : "Release rehearsed. In a real take, releasing saves the recording for review and sync."
+        })
+      }
       if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags,
         notice: "Released before recording started. Try again when ready." }).run(CancelRequest.make())
       if (phase._tag !== "Recording") return $.model
@@ -340,7 +361,12 @@ export const RecordPage = Html.component({
       return $.evolve({ phase: Phase.Stopping({ id: $.model.phase.id }), leaveOpen: false }).run(StopCapture.make({ reason: "left" }))
     },
     CancelledLeave: ($) => $.evolve({ leaveOpen: false, leaving: null }),
-    ClickedDismissNotice: ($) => ({ ...$.model, draft: null, lastError: null })
+    ClickedDismissNotice: ($) => ({ ...$.model, draft: null, lastError: null }),
+    // Only between takes, never with a finger already on the button.
+    ToggledRehearsal: ($) =>
+      $.model.phase._tag !== "Idle" || $.model.held !== null
+        ? $.model
+        : $.evolve({ rehearsing: !$.model.rehearsing, notice: "" })
   },
   subscriptions: ({ model, props }) => [
     captureEvents(eventToMessage),
@@ -356,10 +382,19 @@ export const RecordPage = Html.component({
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Record")],
   view: (h, model) => {
     const phase = model.phase
+    // The take runs from the first tap until the draft is closed. Its pins and
+    // their order hold still for that long; a change waits for the next take.
+    const take = phase._tag === "Idle" ? null : model.request
     const tags = TagPicker(h, {
       key: "tags",
-      props: { ownerId: h.props.ownerId, selected: model.tags, pins: h.reads.preferences.prefs.pins, label: "Tags",
-        recording: phase._tag === "Recording" },
+      props: {
+        ownerId: h.props.ownerId,
+        selected: model.tags,
+        pins: h.reads.preferences.prefs.pins,
+        label: "Tags",
+        recording: phase._tag === "Recording",
+        ...(take === null ? {} : { take })
+      },
       onEmit: {
         Toggled: ({ value }) => RecordPageMessage.ToggledTags({ value }),
         Stop: () => RecordPageMessage.RequestedStop()
@@ -388,11 +423,12 @@ export const RecordPage = Html.component({
         })
       : null
 
-    return h.div.class("page vc-page").children(
+    return h.div.class("page vc-page", take !== null && "is-taking").children(
       h.section.class("vc-stage").children(
         h.h1.class("vc-title").children(
           phase._tag === "Idle"
-            ? model.draft === null ? "Record your dream" : "Recording stopped early"
+            ? model.rehearsing ? "Rehearse the gesture"
+            : model.draft === null ? "Record your dream" : "Recording stopped early"
             : phase._tag === "Requesting"
             ? "Waiting for the microphone"
             : phase._tag === "Recording"
@@ -406,6 +442,8 @@ export const RecordPage = Html.component({
               : model.held ? "Release to keep and sync. Slide up for hands-free." : model.notice || "Audio stays here until you choose Keep recording."
             : phase._tag === "Requesting"
             ? "Allow the microphone to record. Nothing is captured yet."
+            : model.rehearsing && model.notice === ""
+            ? "The microphone stays off. Hold the button, slide up, then let go."
             : model.notice || (h.reads.preferences.prefs.holdToRecord ? "Release to keep and sync. Slide up for hands-free." : "Speak, then stop. A few words are enough.")
         ),
         h.div.class("vc-timer").attrs({ role: "timer", "aria-label": `Recording time ${formatDuration(model.elapsedMs)}` }).children(
@@ -416,7 +454,7 @@ export const RecordPage = Html.component({
           value: String(Math.min(model.elapsedMs, MAX_DURATION_MS)),
           "aria-hidden": "true"
         }),
-        (h.reads.preferences.prefs.holdToRecord || model.held !== null) && h.button.class("mn-btn mn-btn-primary mn-btn-lg vc-hold")
+        (h.reads.preferences.prefs.holdToRecord || model.held !== null || model.rehearsing) && h.button.class("mn-btn mn-btn-primary mn-btn-lg vc-hold")
           .attrs({ type: "button", "aria-pressed": model.held ? "true" : "false" })
           .disabled(model.held === null && phase._tag !== "Idle")
           .on("keydown", ({ key }) => key === " " || key === "Enter"
@@ -429,8 +467,8 @@ export const RecordPage = Html.component({
           .on("pointermove", ({ pointerId, y }) => RecordPageMessage.Slide({ pointerId, y }))
           .on("pointerup", ({ pointerId, y }) => RecordPageMessage.Release({ pointerId, y, cancelled: false }))
           .on("pointercancel", ({ pointerId, y }) => RecordPageMessage.Release({ pointerId, y, cancelled: true }))
-          .children(model.held ? "Release to keep ↑" : phase._tag === "Recording" ? "Hands-free" : "Hold to record"),
-        h.div.class("vc-orb-row").children(
+          .children(model.held ? "Release to keep ↑" : phase._tag === "Recording" ? "Hands-free" : model.rehearsing ? "Hold to rehearse" : "Hold to record"),
+        !model.rehearsing && h.div.class("vc-orb-row").children(
           phase._tag === "Idle"
             ? h.button.attrs({ type: "button", class: "vc-orb", "aria-label": "Start recording" }).on(
                 "click",
@@ -449,7 +487,7 @@ export const RecordPage = Html.component({
                 .on("click", () => (phase._tag === "Recording" ? RecordPageMessage.RequestedStop() : undefined))
                 .children(Icon(h, phase._tag === "Recording" ? Square : CircleStop))
         ),
-        h.p.class("vc-orb-label").children(
+        !model.rehearsing && h.p.class("vc-orb-label").children(
           phase._tag === "Idle"
             ? "Start recording"
             : phase._tag === "Requesting"
@@ -467,10 +505,18 @@ export const RecordPage = Html.component({
             ? "Writing the last seconds to this phone…"
             : phase._tag === "Requesting"
             ? "The microphone is off until you allow it."
+            : model.rehearsing
+            ? "Rehearsal only. The microphone is off and nothing is kept."
             : "The microphone is off."
         ),
-        phase._tag === "Idle" &&
+        phase._tag === "Idle" && !model.rehearsing &&
           Button(h, { variant: "ghost", onPress: RecordPageMessage.LiveConsent({ open: true }) }).children("Live transcription"),
+        phase._tag === "Idle" &&
+          Button(h, {
+            variant: "ghost",
+            onPress: RecordPageMessage.ToggledRehearsal(),
+            disabled: model.held !== null
+          }).children(model.rehearsing ? "Done rehearsing" : "Rehearse the gesture"),
         phase._tag === "Recording" && model.live &&
           h.div.class("vc-live").children(
             h.p.attr("aria-live", "polite").children(model.preview.length > 88

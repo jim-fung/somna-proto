@@ -3,8 +3,8 @@ import { ListDreams } from "./Queries.ts"
 import { tagView } from "../tags/Catalogue.ts"
 import { ListTraining } from "../trainer/Data.ts"
 import { Feather } from "lucide"
-import { Schema } from "effect"
-import { UiSchema } from "effect/ui"
+import { Schema, Stream } from "effect"
+import { Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Icon, Sheet, TextField, TagGroup } from "../../../../packages/ui/src/index.ts"
 import { normalizeTags } from "../domain/Dream.ts"
@@ -24,12 +24,15 @@ const TagPickerMessage = UiSchema.TaggedEnum({
   ClickedDone: {},
   ChangedSearch: { search: Schema.String },
   ChangedDraft: { name: Schema.String },
-  SubmittedDraftForm: {}
+  SubmittedDraftForm: {},
+  /** A new take began: keep the pins as they are right now until it ends. */
+  TakeBegan: {}
 })
 
 /**
  * The selected tags as chips, with the pins first and a sheet for the rest
  * of the catalogue. The selection is the caller's; this only reports it.
+ * Given a `take`, the pins and their order hold still until the take ends.
  */
 export const TagPicker = Html.component({
   name: "TagPicker",
@@ -38,9 +41,17 @@ export const TagPicker = Html.component({
     selected: Schema.Array(Schema.String),
     pins: Schema.Array(Schema.String),
     recording: Schema.optionalKey(Schema.Boolean),
-    label: Schema.String
+    label: Schema.String,
+    /** An opaque id for the current take. While set, the pins and their order stay as they were when the take began. */
+    take: Schema.optionalKey(Schema.String)
   }),
-  model: Schema.Struct({ open: Schema.Boolean, search: Schema.String, draft: Schema.String }),
+  model: Schema.Struct({
+    open: Schema.Boolean,
+    search: Schema.String,
+    draft: Schema.String,
+    /** The pins a take began with. A change that arrives during it waits for the next take. */
+    take: Schema.NullOr(Schema.Struct({ id: Schema.String, pins: Schema.Array(Schema.String) }))
+  }),
   message: TagPickerMessage,
   events: TagPickerEvents,
   queries: {
@@ -49,7 +60,7 @@ export const TagPicker = Html.component({
   },
   restore: (model) => ({ ...model, open: false })
 }).make({
-  init: () => ({ open: false, search: "", draft: "" }),
+  init: () => ({ open: false, search: "", draft: "", take: null }),
   update: {
     Stop: ($) => $.evolve({ open: false }).emit(TagPickerEvents.Stop()),
     ToggledPins: ($, { value }) => $.emit(TagPickerEvents.Toggled({ value })),
@@ -66,13 +77,29 @@ export const TagPicker = Html.component({
       const view = tagView(AsyncResult.isSuccess($.queries.tags) ? $.queries.tags.value : [], [])
       const next = view.keys([...$.props.selected, tag])
       return $.evolve({ draft: "" }).emit(TagPickerEvents.Toggled({ value: normalizeTags(next) }))
+    },
+    // Pins and catalogue order are read once, here, so nothing that changes
+    // during the take can move a chip under a finger.
+    TakeBegan: ($) => {
+      const take = $.props.take
+      if (take === undefined || $.model.take?.id === take) return $.model
+      const { tags, dreams } = $.queries
+      const view = tagView(AsyncResult.isSuccess(tags) ? tags.value : [], AsyncResult.isSuccess(dreams) ? dreams.value : [])
+      return $.evolve({ take: { id: take, pins: [...(view.pins ?? view.options($.props.pins))] } })
     }
   },
+  subscriptions: ({ props }) => [
+    Subscription.make("take", props.take ?? "", () => Stream.make(TagPickerMessage.TakeBegan()))
+  ],
   view: (h, model) => {
     const { tags, dreams } = h.queries
     const view = tagView(AsyncResult.isSuccess(tags) ? tags.value : [], AsyncResult.isSuccess(dreams) ? dreams.value : [])
-    const selected = view.labels(h.props.selected)
-    const shown = normalizeTags([...(view.pins ?? view.options(h.props.pins)), ...selected])
+    const take = h.props.take
+    // Mid-take, the pins are the ones the take began with; a tag chosen since follows them.
+    const frozen = take !== undefined && model.take !== null && model.take.id === take ? model.take.pins : null
+    const selected = view.labels(h.props.selected).map(label =>
+      frozen?.find(pin => view.labels([pin])[0] === label) ?? label)
+    const shown = normalizeTags([...(frozen ?? view.pins ?? view.options(h.props.pins)), ...selected])
     const match = (tag: string) => tag.toLocaleLowerCase().includes(model.search.trim().toLocaleLowerCase())
     const own = view.custom.filter(match)
     const kinds: ReadonlyArray<TagKind> = ["feeling", "person", "place", "symbol"]

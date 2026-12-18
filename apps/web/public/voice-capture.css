@@ -183,3 +183,24 @@
   margin-block: .6rem;
 }
 .vc-hold[aria-pressed="true"] { outline: .22rem solid var(--accent-soft); }
+
+/* Keep the microphone control and the first four pins in the usable area.
+   Reserve two rows even if a selected tag is added during a take. */
+.is-taking .vc-tags .mn-tags {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.is-taking .vc-tags .mn-chip { justify-content: center; overflow-wrap: anywhere; min-height: 44px; }
+@media (max-height: 760px) {
+  .is-taking .vc-stage { gap: .375rem; padding: .5rem 0; }
+  .is-taking .vc-title { font-size: 1.5rem; }
+  .is-taking .vc-sub { font-size: .875rem; line-height: 1.25; }
+  .is-taking .vc-timer { margin: 0; font-size: 2rem; }
+  .is-taking .vc-orb { width: 5rem; height: 5rem; }
+  .is-taking .vc-orb-row, .is-taking .vc-orb-label { margin-top: .5rem; }
+  .is-taking .vc-tags { gap: .375rem; padding: .5rem 0; }
+  .is-taking .vc-live { font-size: .95rem; }
+  .is-taking .vc-live p { max-height: 2.9em; }
+  .is-taking:has(.vc-live, .vc-hold) .vc-sub { display: none; }
+}
