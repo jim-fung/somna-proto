@@ -1,3 +1,4 @@
+import { attempts, pending, reconcile, requestWithdrawal } from "./Attempts.ts"
 import { Schema } from "effect"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceLanguage, type VoiceItem } from "../../../../packages/domain/src/voice.ts"
@@ -48,6 +49,7 @@ export function cancelDeferred(owner: string, id: string, expected?: string, onl
     const prior = read(owner, id, purpose)
     if (!prior || (expected && prior.nonce !== expected)) continue
     active.get(prior.nonce)?.abort()
+    if (prior.state !== "waiting") void requestWithdrawal(owner, prior.nonce)
     localStorage.removeItem(key(owner, id, purpose))
     notify()
   }
@@ -76,6 +78,10 @@ export async function defer(owner: string, item: VoiceItem, purpose: Purpose, la
  * never resend a job whose response could have been lost. The normal sync
  * coordinator keeps running while the worker is busy, including for wipes. */
 export async function dispatchNext(owner: string, signal: AbortSignal, blocked: Set<string>, changed: (id: string) => void) {
+  for (const attempt of attempts(owner).filter(pending)) {
+    if (signal.aborted || document.hidden || !navigator.onLine) return
+    await reconcile(owner, attempt)
+  }
   for (const t of waiting(owner)) {
     if (signal.aborted || document.hidden || !navigator.onLine) return
     const { id, nonce, purpose, language } = t

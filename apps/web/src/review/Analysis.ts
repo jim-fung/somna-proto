@@ -1,3 +1,4 @@
+import { attempts, pending, reconcile, trackAttempt } from "./Attempts.ts"
 import { privateSignal } from "../account/Privacy.ts"
 import { Manifest } from "../../../../packages/domain/src/sync.ts"
 import { VOICE_CONSENT, voiceRecipient } from "../../../../packages/domain/src/processing.ts"
@@ -89,6 +90,9 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
     throw new AnalysisIssue("The analysis period ended. You can still save your own words.")
   }
   requireOwner(ownerId)
+  const unsettled = () => attempts(ownerId).filter(a => a.id === item.id && a.purpose === purpose && pending(a))
+  for (const prior of unsettled()) await reconcile(ownerId, prior)
+  if (unsettled().length) throw new AnalysisIssue("Check the previous request before sending this recording again.")
   const session = Schema.decodeUnknownSync(Session)(await send("/api/account", signal))
   if (session.user.id !== ownerId) throw problem(401)
   const available = Schema.decodeUnknownSync(Capabilities)(await send("/api/voice/status", signal))
@@ -118,23 +122,21 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
     "X-Somna-Generation": generation.transfer, "X-Somna-Consent": VOICE_CONSENT,
     "X-Somna-Recipient": recipient, "X-Somna-Until": String(item.analysisUntil)
   }
-  // Withdrawing one operation never cancels the other purpose or ordinary sync.
-  const withdraw = () => {
-    void send("/api/voice/cancel", AbortSignal.timeout(5_000), { method: "POST", headers, keepalive: true })
-      .catch(() => undefined)
-  }
-  signal.addEventListener("abort", withdraw, { once: true })
+  const finish = trackAttempt(ownerId, {
+    id: item.id, attempt, purpose, generation: generation.transfer, consent: VOICE_CONSENT,
+    recipient, at: Date.now(), until: item.analysisUntil, state: "sending"
+  }, signal)
   const response = Schema.decodeUnknownSync(ResponseBody)(await send("/api/voice/analyze", signal, {
     method: "POST", headers: { ...headers, "Content-Type": audio.type || item.mime }, body: audio
-  }).finally(() => signal.removeEventListener("abort", withdraw)).catch(async error => {
-    if (signal.aborted || error instanceof AnalysisIssue) throw error
-    // A lost response is not a new grant. Inspect only the attempt metadata.
-    const receipt = await send("/api/voice/attempt", AbortSignal.timeout(5_000), {
-      method: "POST", headers: identity
-    }).catch(() => null)
-    if (Schema.is(Schema.Struct({ outcome: Schema.Struct({ phase: Schema.Literal("completed") }) }))(receipt)) {
-      throw new AnalysisIssue("Processing finished but the reply was lost. No result was saved or automatically requested again.")
-    }
+  }).then(value => {
+    finish(true)
+    return value
+  }, async error => {
+    finish(false)
+    if (signal.aborted) throw error
+    const prior = unsettled().find(a => a.attempt === attempt)
+    if (prior) await reconcile(ownerId, prior)
+    if (error instanceof AnalysisIssue) throw error
     throw new AnalysisIssue("Audio may have reached the server. No automatic retry was made.")
   }))
   signal.throwIfAborted()
