@@ -293,6 +293,13 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    id: 12,
+    name: "approval-origin-queue",
+    // Declare the new receipt format before opening the journal to writes.
+    // Older shells cannot distinguish explicit choices from stale defaults.
+    sql: "INSERT INTO meta (key, value) VALUES ('approval_origin_version', '2')",
+  },
 ]
 
 interface EntryColumns {

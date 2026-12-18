@@ -8,7 +8,7 @@ import {
 import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
 import { receiveTraining, trainingState } from "../trainer/Storage.ts"
-import { releaseReadable } from "../install/Release.ts"
+import { releaseProven } from "../install/Release.ts"
 import { cancelRequests, dispatchNext } from "../review/Deferred.ts"
 
 const policyKey = (owner: string) => "somna.sync.download.v1:" + owner
@@ -149,7 +149,6 @@ class Coordinator {
       this.refresh(state.expiredIds)
     }
     const training = await trainingState(this.owner)
-    if (!this.scope.signal.aborted) releaseReadable()
     const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
     this.show({
       clockUncertain: state.clockUncertain, pending: new Set([...state.pending, ...state.decisions].map(row => row.id)).size + training.pending.length,
@@ -283,6 +282,10 @@ class Coordinator {
       }
       for (const id of this.requested) if (!final.media.some((m) => m.id === id)) this.requested.delete(id)
       if (failed) throw new SyncFailure(503)
+      // Both authenticated feeds and the reopened local queues must work.
+      // Keep the previous shell if the server refuses an older operation.
+      wire.guard()
+      if (!final.pending.length && !final.decisions.length && this.status.pending === 0) releaseProven()
       this.failures = 0
       this.show({ phase: "current", lastChecked: Date.now(), message: "", transferring: "" })
       if (!this.analysis && !signal.aborted) {

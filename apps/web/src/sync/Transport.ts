@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { TrainingBatch, TrainingRecord, type TrainingEdit } from "../../../../packages/domain/src/training.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import {
-  ChangePage, type DownloadStep, Manifest, MAX_VOICE_BYTES, PART_BYTES, OperationReceipt, SyncRecord, type SyncOperation
+  ChangePage, syncFormats, type DownloadStep, Manifest, MAX_VOICE_BYTES, PART_BYTES, OperationReceipt, SyncRecord, type SyncOperation
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
 import { BackupStatus, PolicyPreview, PolicyState, type Policy } from "../../../../packages/domain/src/retention.ts"
@@ -69,7 +69,8 @@ export function transport(ownerId: string, scope: AbortSignal) {
       if (resume) headers.set("X-Somna-Window", JSON.stringify(resume))
       if (replacing) headers.set("X-Somna-Baseline", "1")
       const page = await read(ChangePage, "changes?after=" + cursor, { headers })
-      if (!page.epoch || !page.window) throw new SyncFailure(409)
+      if (!page.epoch || !page.window || page.formats?.api !== syncFormats.api ||
+          page.formats.operations !== syncFormats.operations) throw new SyncFailure(409)
       if (page.epoch !== readingEpoch || page.cursor < cursor) {
         if (replacing) throw new SyncFailure(409)
         readingEpoch = page.epoch

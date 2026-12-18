@@ -10,6 +10,7 @@
  * URL, so they sit flat next to db-worker.js. Bun runs this from the repo root,
  * after scripts/build.ts has set SOMNA_RELEASE_TOKEN.
  */
+import { syncFormats } from "../packages/domain/src/sync.ts"
 import { PROTOCOL } from "../packages/database/browser/protocol.ts"
 import { createHash } from "node:crypto"
 import { copyFile, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises"
@@ -89,8 +90,14 @@ const API = [
 const OPERATIONS = [
   "packages/database/browser/replicaQueue.ts", "packages/database/browser/replicaStore.ts",
   "packages/database/browser/trainingStore.ts", "packages/database/browser/lifecycle.ts",
+  "packages/database/browser/voiceStore.ts", "packages/domain/src/dream.ts",
 ]
 const BINDING = { protocolDigest: await digestOf(WIRE), api: await digestOf(API), operations: await digestOf(OPERATIONS) }
+
+// Build revisions include a random token and are never Git commit IDs.
+// The previous writer recorded only protocol 4 and migration 11. This is
+// the one legacy queue for which we provide an explicit upgrade path.
+const MIGRATES = ["4/11/legacy"]
 
 // Turso engine: the package's own binary, copied under the name the bundle asks for.
 const packageDir = dirname(Bun.resolveSync("@tursodatabase/database-wasm/package.json", root))
@@ -139,7 +146,9 @@ const cache = `${CACHE_PREFIX}${revision}`
 /**
  * The release record ties together what has to agree on one phone: the shell,
  * the database worker, the protocol between them, the journal schema the
- * worker applies, the server API and the format of pending operations.
+ * worker applies, the server API and the format of pending operations. The
+ * api and operations digests declare the formats this release understands;
+ * migrates names the predecessor releases it can take over from.
  */
 const manifest = {
   revision,
@@ -147,6 +156,8 @@ const manifest = {
   protocol: PROTOCOL,
   migration: MIGRATION,
   ...BINDING,
+  formats: syncFormats,
+  migrates: MIGRATES,
   shell: Object.fromEntries(entries.filter((entry) => !/^\/(db-worker\.js|worker\.js|turso\.wasm32-wasi\.wasm)$/.test(entry.url)).map((entry) => [entry.url, entry.integrity])),
   worker: Object.fromEntries(entries.filter((entry) => /^\/(db-worker\.js|worker\.js|turso\.wasm32-wasi\.wasm)$/.test(entry.url)).map((entry) => [entry.url, entry.integrity])),
 }
@@ -191,7 +202,7 @@ const surface = () => new Response(SURFACE, { headers: HEADERS });
 // opened the journal and how far that release had moved it, and whether
 // nothing cached may be served until a release has proved itself.
 let state = null;
-const empty = () => ({ release: null, proven: null, predecessor: null, recovery: false });
+const empty = () => ({ release: null, proven: null, predecessor: null, recovery: false, incompatible: false });
 const loaded = async () => {
   if (state !== null) return state;
   const cache = await caches.open(STATE_CACHE);
@@ -208,8 +219,24 @@ const precaches = async () => (await caches.keys()).filter(key => key.startsWith
 const reply = (event, message) => {
   if (event.ports && event.ports[0]) event.ports[0].postMessage(message);
 };
+// The deployment must still declare the compatibility this release was built with.
+const sameMigrates = list => Array.isArray(list) && list.length === RELEASE.migrates.length &&
+  RELEASE.migrates.every(id => list.includes(id));
 // Each open tab is served the release it was opened with, while that release is still kept.
 const openedWith = new Map();
+const writer = {
+  revision: RELEASE.revision, migration: RELEASE.migration, protocol: RELEASE.protocol,
+  protocolDigest: RELEASE.protocolDigest, api: RELEASE.api, operations: RELEASE.operations,
+  formats: RELEASE.formats
+};
+const sameFormats = formats => formats?.api === RELEASE.formats.api && formats.operations === RELEASE.formats.operations;
+const understands = prior => {
+  if (!prior) return true;
+  if (prior.protocol > RELEASE.protocol || prior.migration > RELEASE.migration) return false;
+  if (prior.api === RELEASE.api && prior.operations === RELEASE.operations && sameFormats(prior.formats)) return true;
+  const pair = prior.api == null && prior.operations == null ? "legacy" : prior.api + "/" + prior.operations;
+  return RELEASE.migrates.includes(prior.protocol + "/" + prior.migration + "/" + pair);
+};
 const intact = async (cache, entry) => {
   const response = await cache.match(entry.url);
   if (!response || !response.ok) return false;
@@ -236,16 +263,19 @@ self.addEventListener("activate", (event) => {
     const candidates = (await precaches()).filter(key => key !== CACHE);
     const predecessor = stored.proven ? PREVIOUS + stored.proven.revision :
       stored.predecessor || candidates.at(-1) || null;
-    // A journal another release has already moved forward cannot be opened by this one.
-    // Such a release is never served: only what the network has, or else the protected surface.
+    // Even a provisional shell could have accepted offline edits. Its reader
+    // requirements persist until a complete authenticated round trip.
     const floor = Math.max(stored.floor || 0, stored.proven?.migration || 0);
     const older = floor > RELEASE.migration || (stored.proven?.protocol || 0) > RELEASE.protocol;
+    const incompatible = !older && (!understands(stored.proven) || !understands(stored.writer));
     state = {
       release: RELEASE.revision,
       proven: stored.proven,
-      floor: Math.max(floor, RELEASE.migration),
+      writer: older || incompatible ? stored.writer : writer,
+      floor: older || incompatible ? floor : Math.max(floor, RELEASE.migration),
       predecessor: predecessor === CACHE ? null : predecessor,
-      recovery: older
+      recovery: older || (incompatible && stored.writer && stored.writer.revision !== stored.proven?.revision),
+      incompatible
     };
     try { await save(); } catch { state.recovery = true; return; }
     await self.clients.claim();
@@ -273,7 +303,7 @@ self.addEventListener("message", event => {
       event.source.postMessage({
         type: "SOMNA_STATUS", revision: RELEASE.revision, migration: RELEASE.migration, protocol: RELEASE.protocol,
         missing: missing.map(entry => entry.url), waiting: !!self.registration.waiting,
-        predecessor: !!state.predecessor, recovery: !!state.recovery
+        predecessor: !!state.predecessor, recovery: !!state.recovery || !!state.incompatible
       });
     }));
     return;
@@ -282,19 +312,23 @@ self.addEventListener("message", event => {
   if (data.token !== RELEASE.token) return;
   if (data.type === "SOMNA_READY") {
     event.waitUntil(loaded().then(async current => {
-      if (current.recovery || current.release !== RELEASE.revision) return;
+      if (current.recovery || current.incompatible || current.release !== RELEASE.revision) return;
       try {
         const response = await fetch("/release.json", { cache: "no-store", credentials: "omit", redirect: "error" });
         const deployed = await response.json();
         if (!response.ok || deployed.token !== RELEASE.token || deployed.api !== RELEASE.api ||
+          deployed.revision !== RELEASE.revision || deployed.protocolDigest !== RELEASE.protocolDigest ||
           deployed.protocol !== RELEASE.protocol || deployed.operations !== RELEASE.operations ||
-          deployed.migration !== RELEASE.migration) return;
+          !sameFormats(deployed.formats) ||
+          deployed.migration !== RELEASE.migration || !sameMigrates(deployed.migrates)) return;
         const cache = await caches.open(CACHE);
         if (!(await Promise.all(PRECACHE.map(entry => intact(cache, entry)))).every(Boolean)) return;
-        const proven = { revision: RELEASE.revision, migration: RELEASE.migration, protocol: RELEASE.protocol };
-        state = { ...current, proven, predecessor: null };
+        // The page only asks here once it has re-read the pending journal
+        // behind an authenticated pull, so these formats are proved against
+        // the server and the previous shell's cache may finally be retired.
+        state = { ...current, proven: writer, predecessor: null };
         await save();
-        for (const key of await precaches()) if (key !== CACHE && key === current.predecessor) await caches.delete(key);
+        if (current.predecessor && current.predecessor !== CACHE) await caches.delete(current.predecessor);
         reply(event, { type: "SOMNA_READY" });
       } catch {
         // Keep the last working cache if the deployment changed or storage ran out.
@@ -311,11 +345,16 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin || BYPASS.test(url.pathname)) return;
   event.respondWith(loaded().then(async current => {
     // Recovery: nothing of a release is served. What the network has is, or else the protected surface.
-    if (current.recovery || current.release !== RELEASE.revision) {
+    // The same answer when the last usable shell has been lost underneath us.
+    if (current.recovery || current.release !== RELEASE.revision ||
+        (current.incompatible && (!current.predecessor || !await caches.has(current.predecessor)))) {
       return request.mode === "navigate" ? surface() : Response.error();
     }
     let name = CACHE;
-    if (current.predecessor && request.mode !== "navigate" && event.clientId) {
+    // An incompatible predecessor keeps the last usable shell for every
+    // request, navigations included, until a compatible release is confirmed.
+    if (current.incompatible) name = current.predecessor;
+    else if (current.predecessor && request.mode !== "navigate" && event.clientId) {
       const origin = openedWith.get(event.clientId);
       if (origin && await caches.has(origin)) name = origin;
     }
@@ -323,7 +362,10 @@ self.addEventListener("fetch", event => {
     const cache = await caches.open(name);
     const cached = await cache.match(url, { ignoreSearch: true });
     if (cached) return cached;
-    if (name !== CACHE) return Response.error();
+    if (name !== CACHE) {
+      if (request.mode === "navigate") return (await cache.match(SHELL)) || surface();
+      return Response.error();
+    }
     const entry = PRECACHE.find(item => item.url === url.pathname);
     if (entry) {
       const fresh = await fetch(asset(entry));
@@ -355,5 +397,5 @@ let total = 0
 for (const file of await listFiles(dist)) total += (await stat(file)).size
 console.log(
   `generated sw.js and ${RELEASE_FILE}: revision ${revision}, protocol ${PROTOCOL}, journal migration ${MIGRATION}, ` +
-  `${entries.length} precached files, dist is ${(total / 1_048_576).toFixed(1)} MB`,
+  `migrates from ${MIGRATES.join(", ") || "nothing"}, ${entries.length} precached files, dist is ${(total / 1_048_576).toFixed(1)} MB`,
 )

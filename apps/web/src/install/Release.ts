@@ -1,15 +1,18 @@
 /** The controlling release remains provisional until this tab has read the
- * real account's pending operations from the reopened journal. Never create
- * a synthetic account or take the journal lock just to register a release. */
+ * real account's pending operations from the reopened journal and received an
+ * authenticated server pull. Only that proves the queued-operation formats of
+ * this release against the server API, so only then may the worker retire the
+ * previous shell's cache. Never create a synthetic account or take the
+ * journal lock just to register a release. */
 declare const SOMNA_RELEASE_TOKEN: string
 const token = typeof SOMNA_RELEASE_TOKEN === "string" ? SOMNA_RELEASE_TOKEN : ""
-let readable = false
+let syncVerified = false
 let confirmed = false
 let checking = false
 
 async function confirmRelease() {
   const worker = navigator.serviceWorker?.controller
-  if (!worker || !readable || confirmed || checking || !navigator.onLine || !token) return
+  if (!worker || !syncVerified || confirmed || checking || !navigator.onLine || !token) return
   checking = true
   const channel = new MessageChannel()
   const timer = setTimeout(() => { channel.port1.close(); checking = false }, 12_000)
@@ -28,8 +31,8 @@ async function confirmRelease() {
   }
 }
 
-export function releaseReadable() {
-  readable = true
+export function releaseProven() {
+  syncVerified = true
   void confirmRelease()
 }
 

@@ -6,7 +6,7 @@ import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/tra
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 
-export const PROTOCOL = 4
+export const PROTOCOL = 5
 export const DREAM_PAGE_SIZE = 24
 const Protocol = Schema.Literal(PROTOCOL)
 const Positive = Schema.Int.check(Schema.isGreaterThan(0))

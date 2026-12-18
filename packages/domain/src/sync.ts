@@ -59,7 +59,11 @@ export type OperationReceipt = typeof OperationReceipt.Type
 // Only the server mints the opaque continuation for a specific cursor.
 export const SyncWindow = Schema.Struct({ upper: Count, expiresAt: Count, token: Schema.String })
 export type SyncWindow = typeof SyncWindow.Type
+/** The authenticated feed advertises the API and queued operation versions
+ * understood by this server. Bump when a writer needs a new reader. */
+export const syncFormats = { api: 2, operations: 2 } as const
 export const ChangePage = Schema.Struct({
+  formats: Schema.optionalKey(Schema.Struct({ api: Count, operations: Count })),
   serverNow: Schema.optionalKey(Count),
   cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord),
   settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String),
