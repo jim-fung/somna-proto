@@ -12,12 +12,16 @@ import {
   renameDevice,
   revokeDevices
 } from "./AccountApi.ts"
-import { checkDevices, clearDevice } from "./Devices.ts"
+import { checkDevices, clearDevice, ClearChanged, ClearUnavailable, previewClear } from "./Devices.ts"
+import { retry } from "../sync/Runtime.ts"
 import { AccountSheet } from "./AccountForms.ts"
 import {
+  AccountPanelModel,
   AccountPanelMessage,
+  ClearState,
   LockTarget,
   SheetKind,
+  clearLook,
   describeFailure,
   describeNote,
   emptySecret,
@@ -26,7 +30,6 @@ import {
   sheetDescription,
   sheetStart,
   sheetTitle,
-  AccountPanelModel,
   type Failure
 } from "./AccountState.ts"
 
@@ -109,13 +112,59 @@ class CheckDevices extends Command.Service<CheckDevices>()("somna/account/CheckD
   static readonly layer = this.toLayer(Effect.sync(() => () => Effect.tryPromise(() => checkDevices()).pipe(Effect.catch(() => Effect.void))))
 }
 
-/** Clears what this phone holds for the signed-in account, and only ever that account's data. */
-class ClearDevice extends Command.Service<ClearDevice>()("somna/account/ClearDevice", {
-  args: { ownerId: Schema.String }
+/** Looks at what clearing this phone would discard. A journal that cannot answer gives nothing to confirm. */
+class InspectClear extends Command.Service<InspectClear>()("somna/account/InspectClear", {
+  args: { ownerId: Schema.String },
+  success: AccountPanelMessage
 }) {
-  static readonly layer = this.toLayer(Effect.sync(() => ({ ownerId }) =>
-    Effect.tryPromise(() => clearDevice(ownerId)).pipe(Effect.catch(() => Effect.void))
-  ))
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId }) =>
+    Effect.tryPromise(() => previewClear(ownerId)).pipe(
+      Effect.match({
+        onSuccess: (seen) => AccountPanelMessage.Inspected({ look: clearLook(seen), changed: false }),
+        onFailure: () => AccountPanelMessage.InspectFailed()
+      })
+    )))
+}
+
+/** Wakes sync, gives it a moment to send, and looks again. */
+class ReconnectAndSync extends Command.Service<ReconnectAndSync>()("somna/account/ReconnectAndSync", {
+  args: { ownerId: Schema.String },
+  success: AccountPanelMessage
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId }) =>
+    Effect.gen(function*() {
+      yield* Effect.sync(() => retry(ownerId))
+      yield* Effect.sleep("5 seconds")
+      const seen = yield* Effect.tryPromise(() => previewClear(ownerId))
+      return AccountPanelMessage.Inspected({ look: clearLook(seen), changed: false })
+    }).pipe(
+      Effect.catch(() => Effect.succeed(AccountPanelMessage.InspectFailed()))
+    )))
+}
+
+/**
+ * The clear itself, with the token of the inspection that was shown. Nothing
+ * is cleared if the journal changed since, or cannot say: the phone stays as
+ * it is. A clear that finished locked this phone, so nothing is left to tell.
+ */
+class ClearDevice extends Command.Service<ClearDevice>()("somna/account/ClearDevice", {
+  args: { ownerId: Schema.String, token: Schema.Redacted(Schema.String) },
+  success: AccountPanelMessage
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, token }) =>
+    Effect.tryPromise({ try: () => clearDevice(ownerId, Redacted.value(token)), catch: error => error }).pipe(
+      Effect.match({
+        onSuccess: () => AccountPanelMessage.Cleared(),
+        onFailure: (error) =>
+          AccountPanelMessage.ClearRefused({
+            reason: error instanceof ClearChanged
+              ? "changed"
+              : error instanceof ClearUnavailable
+              ? "unavailable"
+              : "failed"
+          })
+      })
+    )))
 }
 
 const row = (
@@ -149,7 +198,9 @@ export const AccountPanel = Html.component({
     // A sheet opens clean. Devices also get the decisions waiting for this phone applied first.
     ClickedOpen: ($, { sheet }) => {
       if (sheet._tag === "None" || $.model.busy) return $.model
-      return sheet._tag === "Devices" ? $.set(sheetStart(sheet)).run(CheckDevices.make()) : $.set(sheetStart(sheet))
+      // Devices first get the decisions waiting for this phone applied. Clearing is looked at before it can be confirmed.
+      if (sheet._tag === "Devices") return $.set(sheetStart(sheet)).run(CheckDevices.make())
+      return sheet._tag === "Clear" ? $.set(sheetStart(sheet)).run(InspectClear.make({ ownerId: $.props.ownerId })) : $.set(sheetStart(sheet))
     },
     // A note outlives its sheet: the panel keeps saying what was done.
     ClickedClose: ($) => ($.model.busy ? $.model : { ...sheetStart(SheetKind.None()), note: $.model.note }),
@@ -225,11 +276,53 @@ export const AccountPanel = Html.component({
     CancelledLock: ($) => $.evolve({ locking: null }),
     ConfirmedSignOut: ($) =>
       $.model.busy ? $.model : $.set(sheetStart(SheetKind.None())).send(Access, AccessMessage.RequestedSignOut()),
-    // Clearing removes only what this phone holds for the signed-in account, and only after this confirmation.
-    ConfirmedClear: ($) =>
-      $.model.busy
+    // Clearing: look first, then confirm what was seen. Unsent removals need their own step.
+    ClickedInspect: ($) =>
+      $.model.busy || $.model.sheet._tag !== "Clear"
         ? $.model
-        : $.set({ ...sheetStart(SheetKind.Clear()), busy: true }).run(ClearDevice.make({ ownerId: $.props.ownerId })),
+        : $.evolve({ clear: ClearState.Checking({ again: false }) }).run(InspectClear.make({ ownerId: $.props.ownerId })),
+    Inspected: ($, { look, changed }) => {
+      // A look that follows a refusal says why it was needed.
+      const again = $.model.clear._tag === "Checking" && $.model.clear.again
+      return { ...$.model, clearArmed: false, clear: ClearState.Ready({ look, changed: changed || again }) }
+    },
+    // Nothing may be confirmed when the journal cannot say what would be lost.
+    InspectFailed: ($) => ({ ...$.model, clearArmed: false, clear: ClearState.Unavailable() }),
+    ClickedReconnectSync: ($) =>
+      $.model.busy || ($.model.clear._tag !== "Ready" && $.model.clear._tag !== "Unavailable")
+        ? $.model
+        : $.evolve({ clearArmed: false, clear: ClearState.Checking({ again: false }) }).run(
+            ReconnectAndSync.make({ ownerId: $.props.ownerId })
+          ),
+    ClickedAbandon: ($) =>
+      $.model.busy || $.model.clear._tag !== "Ready"
+        ? $.model
+        : $.evolve({ clearArmed: false, clear: ClearState.Abandon({ look: $.model.clear.look }) }),
+    ToggledClearArmed: ($, { armed }) => $.evolve({ clearArmed: armed }),
+    ClickedBackToLook: ($) =>
+      $.model.clear._tag !== "Abandon" ? $.model : { ...$.model, clearArmed: false, clear: ClearState.Ready({ look: $.model.clear.look, changed: false }) },
+    ConfirmedClear: ($) => {
+      const clear = $.model.clear
+      if ($.model.busy || $.model.sheet._tag !== "Clear") return $.model
+      // With removals still on their way, the only way is the separate step that accepts abandoning them.
+      if (clear._tag === "Ready" && clear.look.wipes > 0) return $.model
+      if (clear._tag === "Abandon" && !$.model.clearArmed) return $.model
+      const look = clear._tag === "Ready" || clear._tag === "Abandon" ? clear.look : null
+      return look === null ? $.model : $.evolve({ busy: true }).run(ClearDevice.make({ ownerId: $.props.ownerId, token: look.token }))
+    },
+    // Changed: nothing was cleared, and the phone is looked at again before anything else.
+    ClearRefused: ($, { reason }) =>
+      reason === "changed"
+        ? $.evolve({ busy: false, clearArmed: false, clear: ClearState.Checking({ again: true }) }).run(
+            InspectClear.make({ ownerId: $.props.ownerId })
+          )
+        : {
+            ...$.model,
+            busy: false,
+            clearArmed: false,
+            clear: reason === "unavailable" ? ClearState.Unavailable() : ClearState.Failed()
+          },
+    Cleared: ($) => ({ ...$.model, busy: false }),
     PasswordChanged: ($) => ({ ...sheetStart(SheetKind.None()), note: "passwordChanged" }),
     DevicesLoaded: ($, { devices }) => ({ ...$.model, devices, busy: false, renaming: null, locking: null }),
     // A list that was read before stays on screen with the failure; it is not drawn as empty.
@@ -303,6 +396,8 @@ export const AccountPanel = Html.component({
       RevokeDevices.layer,
       CloseAccount.layer,
       CheckDevices.layer,
+      InspectClear.layer,
+      ReconnectAndSync.layer,
       ClearDevice.layer
     ).pipe(Layer.provide(Auth.layer))
   )

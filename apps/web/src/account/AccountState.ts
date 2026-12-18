@@ -1,7 +1,44 @@
 import { Redacted, Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Device } from "./AccountApi.ts"
+import type { ClearPreview } from "./Devices.ts"
 import { NEW_PASSWORD_MIN, PASSWORD_MAX } from "./Auth.ts"
+
+/**
+ * What the journal said clearing this phone would discard. The token is its
+ * word for exactly that state; it is kept redacted and shown nowhere.
+ */
+export const ClearLook = Schema.Struct({
+  wipes: Schema.Number,
+  pending: Schema.Number,
+  drafts: Schema.Number,
+  token: Schema.Redacted(Schema.String)
+})
+export type ClearLook = typeof ClearLook.Type
+
+export const clearLook = (seen: ClearPreview): ClearLook => ({
+  wipes: seen.wipes,
+  pending: seen.pending,
+  drafts: seen.drafts,
+  token: Redacted.make(seen.token)
+})
+
+/** Where clearing this phone stands. It is looked at before anything can be confirmed. */
+export const ClearState = UiSchema.TaggedEnum({
+  /** Reading what this phone holds. `again`: the data changed since the last look. */
+  Checking: { again: Schema.Boolean },
+  /** The journal could not say. Nothing is offered. */
+  Unavailable: {},
+  /** Inspected. `changed`: the data is not what was seen at first, so look again before clearing. */
+  Ready: { look: ClearLook, changed: Schema.Boolean },
+  /** The separate step that abandons unsent removals. */
+  Abandon: { look: ClearLook },
+  /** The clear could not be completed. */
+  Failed: {}
+})
+export type ClearState = typeof ClearState.Type
+
+export const count = (n: number, one: string, many: string): string => (n === 1 ? `1 ${one}` : `${n} ${many}`)
 
 /** The one sheet the account panel shows at a time. */
 export const SheetKind = UiSchema.TaggedEnum({
@@ -42,6 +79,9 @@ export const AccountPanelModel = Schema.Struct({
   currentPassword: Secret,
   newPassword: Secret,
   closePassword: Secret,
+  clear: ClearState,
+  /** The deliberate confirmation that abandons unsent removals. */
+  clearArmed: Schema.Boolean,
   /** Deletion: 0 asks for the password, 1 asks for the deliberate confirmation. */
   closeStep: Schema.Number,
   /** The second, deliberate confirmation of account deletion. */
@@ -74,7 +114,17 @@ export const AccountPanelMessage = UiSchema.TaggedEnum({
   ConfirmedLock: {},
   CancelledLock: {},
   ConfirmedSignOut: {},
+  ClickedInspect: {},
+  ClickedReconnectSync: {},
+  ClickedAbandon: {},
+  ToggledClearArmed: { armed: Schema.Boolean },
+  ClickedBackToLook: {},
+  Inspected: { look: ClearLook, changed: Schema.Boolean },
+  InspectFailed: {},
+  /** The final clear, with the token of the inspection that was shown. */
   ConfirmedClear: {},
+  ClearRefused: { reason: Schema.Literals(["changed", "unavailable", "failed"]) },
+  Cleared: {},
   PasswordChanged: {},
   DevicesLoaded: { devices: Schema.Array(Device) },
   DevicesFailed: { reason: Failure },
@@ -98,6 +148,8 @@ export const sheetStart = (sheet: SheetKind): AccountPanelModel => ({
   currentPassword: emptySecret,
   newPassword: emptySecret,
   closePassword: emptySecret,
+  clear: ClearState.Checking({ again: false }),
+  clearArmed: false,
   closeStep: 0,
   closeArmed: false,
   devices: null,
@@ -191,7 +243,7 @@ export const sheetDescription = (sheet: SheetKind): string => {
     case "Devices":
       return "Locking a device signs it out when it next asks. Nothing on it is deleted. A device that is offline shows as waiting until it reconnects."
     case "Clear":
-      return "Removes everything this phone holds for this account, including drafts, recordings and changes that haven't synced yet. Your account and synced entries are not touched. You'll need to sign in again to use the journal here."
+      return "Removes what this phone holds for this account. Your account and synced entries are not touched. You'll need to sign in again to use the journal here. Somna looks first at what would be lost."
     case "Close":
       return "This permanently removes the account, synced journal, practice history and recordings. Older backups can’t restore the account. Each device must reconnect and confirm local removal."
     case "SignOut":

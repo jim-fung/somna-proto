@@ -29,13 +29,15 @@ export const journal = Object.freeze({
   save,
   lookup: async (ownerId: string, operationId: string): Promise<Dream | null> =>
     (await request({ type: "lookup", ownerId, operationId })) as Dream | null,
+  clearPreview: async (ownerId: string) =>
+    (await request({ type: "clear-preview", ownerId })) as import("./store.ts").ClearPreview,
   /**
    * Removes everything of one account from this phone, recordings and keys
    * included. Other accounts are not touched. Rejects with `cleanup_pending`
    * when a key could not be removed: the rows are gone by then, so call again.
    */
-  clear: async (ownerId: string): Promise<void> => {
-    await request({ type: "clear", ownerId }, 30_000)
+  clear: async (ownerId: string, token?: string): Promise<void> => {
+    await request({ type: "clear", ownerId, ...(token === undefined ? {} : { token }) }, 30_000)
   },
   close: async (): Promise<void> => {
     await release()

@@ -256,6 +256,16 @@ export const MIGRATIONS: readonly Migration[] = [
     sql: "CREATE TABLE journal_keys (owner_id TEXT PRIMARY KEY, proof TEXT NOT NULL)",
     after: protectLegacyRows,
   },
+  {
+    id: 7,
+    name: "pending-audio-removals",
+    sql: `
+      ALTER TABLE replica_entities ADD COLUMN wipe_pending INTEGER NOT NULL DEFAULT 0;
+      UPDATE replica_entities SET wipe_pending = 1 WHERE wiped = 1 AND EXISTS (
+        SELECT 1 FROM replica_outbox q WHERE q.owner_id = replica_entities.owner_id AND q.id = replica_entities.id
+      );
+    `,
+  },
 ]
 
 interface EntryColumns {
@@ -669,18 +679,51 @@ const OWNER_TABLES = [
   "training_meta",
 ] as const
 
+/** Bind consent to the precise pending changes, including unsent recording bytes.
+ * Only counts and a digest of identifiers and revisions leave the worker. */
+export async function clearPreview(db: Executor, ownerId: string) {
+  const changes = await db.all(
+    `SELECT q.id, q.operation_id, e.wipe_pending FROM replica_outbox q
+     JOIN replica_entities e ON e.owner_id = q.owner_id AND e.id = q.id
+     WHERE q.owner_id = ? ORDER BY q.id`, ownerId)
+  const training = await db.all(
+    "SELECT id, operation_id FROM training_meta WHERE owner_id = ? AND operation_id IS NOT NULL ORDER BY id", ownerId)
+  const audio = await db.all(
+    `SELECT r.id, r.state, r.revision, r.chunks FROM recordings r
+     LEFT JOIN replica_entities e ON e.owner_id = r.owner_id AND e.id = r.id
+     WHERE r.owner_id = ? AND (r.state = 'draft' OR (r.chunks > 0 AND COALESCE(e.ready, 0) = 0))
+     ORDER BY r.id`, ownerId)
+  const pending = new Set(changes.map(row => row.id))
+  for (const row of audio) if (row.state === "kept") pending.add(row.id)
+  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, changes, training, audio]))
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+  return {
+    token: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
+    pending: pending.size + training.length,
+    wipes: changes.filter(row => row.wipe_pending === 1).length,
+    drafts: audio.filter(row => row.state === "draft").length,
+  }
+}
+
+export type ClearPreview = Awaited<ReturnType<typeof clearPreview>>
+
 /**
  * Removes everything of one account from this phone: entries, drafts,
  * recordings and their keys, receipts, queues, conflicts and policy. Other
  * accounts and the shared tables stay. A key that outlives its rows fails
  * with `cleanup_pending`, so the caller tries again; the rows are gone by then.
  */
-export async function clearOwner(db: Database, epoch: number, keys: VoiceKeys, ownerId: string): Promise<void> {
+export async function clearOwner(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, token?: string): Promise<void> {
   const prefix = "[" + JSON.stringify(ownerId) + ","
   const names = (await keys.names()).filter((name) => name.startsWith(prefix))
   await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
+      if (token !== undefined) {
+        const state = await clearPreview(tx, ownerId)
+        // A retry after row deletion may still need to finish key cleanup.
+        if (state.token !== token && (state.pending || state.drafts)) throw new JournalError("conflict")
+      }
       await tx.run("DELETE FROM voice_chunks WHERE recording_id IN (SELECT id FROM recordings WHERE owner_id = ?)", ownerId)
       for (const table of OWNER_TABLES) await tx.run(`DELETE FROM ${table} WHERE owner_id = ?`, ownerId)
     })

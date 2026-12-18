@@ -111,6 +111,12 @@ export async function enqueue(
   }
 }
 
+/** The permanent fence outlives the need to deliver this particular removal. */
+export async function queueWipe(tx: Executor, ownerId: string, id: string): Promise<void> {
+  await markWiped(tx, ownerId, id)
+  await tx.run("UPDATE replica_entities SET wipe_pending = 1 WHERE owner_id = ? AND id = ?", ownerId, id)
+}
+
 /** The audio of `id` is gone for good. Later edits of its entry keep this flag. */
 export async function markWiped(tx: Executor, ownerId: string, id: string): Promise<void> {
   await setEntity(tx, ownerId, id, { wiped: true, ready: false })

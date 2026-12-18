@@ -239,6 +239,9 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     record.id,
   )
 
+  if (record.wiped && entity?.wiped === 1) {
+    await tx.run("UPDATE replica_entities SET wipe_pending = 0 WHERE owner_id = ? AND id = ?", ownerId, record.id)
+  }
   // A permanent deletion heard from the server is final. It wins over anything still pending here.
   if (life?.purged === true) {
     await purgeAll(tx, ownerId, record.id, wiped)

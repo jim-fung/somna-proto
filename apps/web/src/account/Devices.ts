@@ -13,7 +13,7 @@
  * cleanup is simply tried again. Nothing here puts a token in a URL or a log.
  */
 import { Schema } from "effect"
-import { journal } from "../../../../packages/database/browser/index.ts"
+import { journal, JournalError } from "../../../../packages/database/browser/index.ts"
 import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
 import { cancelRequests } from "../review/Deferred.ts"
 
@@ -61,6 +61,33 @@ const DeviceRecord = Schema.Struct({
   revoked: Schema.optionalKey(Schema.Boolean)
 })
 
+/**
+ * What clearing this phone would discard, as the journal sees it right now.
+ * `pending` counts changes not yet synced and includes `wipes`, the removals
+ * still on their way. `token` is the journal's word for exactly this state.
+ */
+export const ClearPreview = Schema.Struct({
+  wipes: Schema.Number,
+  pending: Schema.Number,
+  drafts: Schema.Number,
+  token: Schema.String
+})
+export type ClearPreview = typeof ClearPreview.Type
+
+/** The journal could not say what clearing would discard. Nothing may be cleared. */
+export class ClearUnavailable extends Error {
+  constructor() {
+    super("The journal could not be inspected")
+  }
+}
+
+/** The journal changed since it was inspected. Nothing was cleared. */
+export class ClearChanged extends Error {
+  constructor() {
+    super("The journal changed since it was inspected")
+  }
+}
+
 /** What may remain after this account's data was erased: a reference and two counts, never any content. */
 const ClosureRecord = Schema.Struct({
   receipt: Schema.optionalKey(Schema.String),
@@ -89,6 +116,23 @@ const readDevice = (ownerId: string): DeviceRecord | null => {
     return raw === null ? null : Schema.decodeUnknownSync(DeviceRecord)(JSON.parse(raw))
   } catch {
     return null
+  }
+}
+
+/**
+ * The note that a clear of this account is under way. With a token, the
+ * clear was confirmed against an inspection and starts only while that
+ * inspection still holds. An older note is just the word "pending".
+ */
+const ClearMarker = Schema.Struct({ token: Schema.optionalKey(Schema.String) })
+
+const readClearMarker = (ownerId: string): typeof ClearMarker.Type | null => {
+  const raw = localStorage.getItem(CLEAR_PREFIX + ownerId)
+  if (raw === null) return null
+  try {
+    return Schema.decodeUnknownSync(ClearMarker)(JSON.parse(raw))
+  } catch {
+    return {}
   }
 }
 
@@ -189,9 +233,21 @@ const watch = (): void => {
   }, POLL_MS)
 }
 
-/** Removes everything of one account from this phone. Other accounts, shared preferences and the app itself stay. */
-async function eraseLocal(ownerId: string): Promise<void> {
-  await journal.clear(ownerId)
+/**
+ * Inspects what clearing this phone would discard. A journal that cannot
+ * answer gives no token, and without a token nothing is offered.
+ */
+export async function previewClear(ownerId: string): Promise<ClearPreview> {
+  try {
+    return Schema.decodeUnknownSync(ClearPreview)(await journal.clearPreview(ownerId))
+  } catch {
+    throw new ClearUnavailable()
+  }
+}
+
+/** Only a server-directed account erasure runs without a local confirmation token. */
+async function eraseLocal(ownerId: string, token?: string): Promise<void> {
+  await journal.clear(ownerId, token)
   // Permissions and evidence that belong to this account alone.
   const own = ":" + ownerId
   for (const key of Object.keys(localStorage)) {
@@ -203,9 +259,8 @@ async function eraseLocal(ownerId: string): Promise<void> {
 
 // A local clear is independent of the session and works offline. A crash or
 // failed key removal must leave enough information to finish on the next open.
-const clearing = new Set<string>()
-export const pendingClear = () => clearing.size > 0 || stored(CLEAR_PREFIX).length > 0
-const clearPending = (ownerId: string) => clearing.has(ownerId) || localStorage.getItem(CLEAR_PREFIX + ownerId) !== null
+export const pendingClear = () => stored(CLEAR_PREFIX).length > 0
+const clearPending = (ownerId: string) => localStorage.getItem(CLEAR_PREFIX + ownerId) !== null
 const finishClear = async (ownerId: string) => {
   const run = async () => {
     if (!clearPending(ownerId)) return
@@ -213,9 +268,18 @@ const finishClear = async (ownerId: string) => {
       lockBound()
       announceLock()
     }
-    await eraseLocal(ownerId)
+    // A legacy marker has no reviewed inventory. It can only finish if
+    // there are no outstanding local changes. Keep the token across retries.
+    const token = readClearMarker(ownerId)?.token ?? ""
+    try {
+      await eraseLocal(ownerId, token)
+    } catch (error) {
+      if (!(error instanceof JournalError && error.code === "conflict")) throw error
+      remove(CLEAR_PREFIX + ownerId)
+      window.dispatchEvent(new Event(clearEvent))
+      throw new ClearChanged()
+    }
     remove(CLEAR_PREFIX + ownerId)
-    clearing.delete(ownerId)
     if (clearPending(ownerId)) throw new Error("Removal is pending")
     window.dispatchEvent(new Event(clearEvent))
   }
@@ -263,7 +327,7 @@ async function apply(ownerId: string, record: DeviceRecord, reply: typeof Status
 }
 
 async function poll(): Promise<void> {
-  for (const ownerId of new Set([...stored(CLEAR_PREFIX), ...clearing])) {
+  for (const ownerId of stored(CLEAR_PREFIX)) {
     await finishClear(ownerId).catch(() => undefined)
   }
   // Offline nothing changes: ordinary loss of the network keeps offline access.
@@ -353,11 +417,17 @@ const endSession = async (): Promise<void> => {
  * The deliberate clearing of this phone for one account. It locks the account
  * first so nothing is written or shown while the removal runs, removes the
  * account's data, and signs out. The data is not recovered from here later.
+ *
+ * With a token from `previewClear`, the journal is asked first whether it
+ * still looks as it did. A journal that changed, or cannot answer, throws
+ * `ClearChanged` or `ClearUnavailable` before anything is locked or noted.
  */
-export async function clearDevice(ownerId: string): Promise<void> {
+export async function clearDevice(ownerId: string, token: string): Promise<void> {
+  const seen = await previewClear(ownerId)
+  if (seen.token !== token) throw new ClearChanged()
   const bound = parseBinding(localStorage.getItem(bindingKey)) === ownerId
-  write(CLEAR_PREFIX + ownerId, "pending")
-  if (!clearPending(ownerId)) clearing.add(ownerId)
+  write(CLEAR_PREFIX + ownerId, { token })
+  if (readClearMarker(ownerId)?.token !== token) throw new ClearUnavailable()
   if (bound) {
     lockBound()
     announceLock()

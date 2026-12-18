@@ -5,6 +5,7 @@ import { Button, Notice, Sheet, Spinner, TextField } from "../../../../packages/
 import type { Device } from "./AccountApi.ts"
 import {
   AccountPanelMessage,
+  count,
   describeFailure,
   describeNote,
   deviceStatus,
@@ -14,6 +15,7 @@ import {
   type SheetKind
 } from "./AccountState.ts"
 import { localStamp } from "../privacy/Shared.ts"
+import { AppRoute } from "../routes.ts"
 
 type Message = typeof AccountPanelMessage.Type
 type H = Html.H<Message>
@@ -197,16 +199,103 @@ const closeBody = (h: H, model: AccountPanelModel) => {
   )
 }
 
-const clearBody = (h: H, model: AccountPanelModel) =>
-  h.div.class("ac-stack").children(
-    h.p.class("ac-warn").children(
-      "Anything on this phone that hasn't synced yet is lost. Nothing else is affected."
-    ),
-    actions(h, [
-      Button(h, { variant: "tonal", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedClose() }).children("Keep my data"),
-      Button(h, { variant: "danger", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ConfirmedClear() }).children("Clear this phone")
-    ])
-  )
+/**
+ * Clearing this phone: looked at first, confirmed only on what was seen.
+ * When removals are still on their way, the cost is named, and abandoning
+ * them is a separate step of its own.
+ */
+const clearBody = (h: H, model: AccountPanelModel) => {
+  const clear = model.clear
+  const stack = (children: View.Children<Message, never>) => h.div.class("ac-stack").children(children)
+  const keep = (label = "Keep my data") =>
+    Button(h, { variant: "tonal", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedClose() }).children(label)
+  const armed = (text: string) =>
+    h.label.class("ac-check").children(
+      h.input
+        .attrs({ type: "checkbox" })
+        .checked(model.clearArmed)
+        .on("change", ({ checked }) => AccountPanelMessage.ToggledClearArmed({ armed: checked })),
+      h.span.children(text)
+    )
+  switch (clear._tag) {
+    case "Checking":
+      return stack([
+        h.p.class("settings-help").attr("role", "status").children(
+          Spinner(h),
+          clear.again
+            ? "This phone's data changed since you looked. Nothing was cleared. Looking again…"
+            : "Looking at what this phone holds…"
+        ),
+        keep()
+      ])
+    case "Unavailable":
+      return stack([
+        failure(h, "This phone couldn't say what clearing would discard. Nothing can be cleared until it can. Check that the journal opens, then look again."),
+        actions(h, [
+          Button(h, { variant: "ghost", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedInspect() }).children("Look again"),
+          keep()
+        ])
+      ])
+    case "Failed":
+      return stack([
+        failure(h, "This phone couldn't be cleared. Sign in again and look once more before trying."),
+        keep()
+      ])
+    case "Abandon": {
+      const { wipes } = clear.look
+      return stack([
+        h.p.class("ac-warn").children(
+          `Abandon ${count(wipes, "unsent removal", "unsent removals")} and clear this phone? Previously synced recordings may remain playable on other devices. Unsynced notes and drafts will be lost.`
+        ),
+        h.p.class("settings-help").children("To remove any remaining audio, repeat the wipe on another device or sign back in here."),
+        armed("I understand these removals are abandoned"),
+        actions(h, [
+          Button(h, { variant: "ghost", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedBackToLook() }).children("Back"),
+          Button(h, {
+            variant: "danger",
+            class: "mn-wide",
+            disabled: model.busy || !model.clearArmed,
+            focusableWhenDisabled: true,
+            onPress: AccountPanelMessage.ConfirmedClear()
+          }).children("Clear and abandon")
+        ])
+      ])
+    }
+    default: {
+      const { wipes, pending, drafts } = clear.look
+      const held = `This phone has ${count(drafts, "draft", "drafts")} and ${count(pending, "unsynced change", "unsynced changes")}.`
+      const changed = clear.changed
+        ? info(h, "The data changed since you first looked. Check it before clearing.")
+        : null
+      if (wipes === 0) {
+        return stack([
+          changed,
+          h.p.class("settings-help").children(held),
+          h.p.class("ac-warn").children("Clearing permanently removes local data, including unsynced changes. Your account and synced entries stay available."),
+          actions(h, [
+            keep(),
+            Button(h, { variant: "danger", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ConfirmedClear() }).children("Clear this phone")
+          ])
+        ])
+      }
+      return stack([
+        changed,
+        h.p.class("settings-help").children(held),
+        h.p.class("ac-warn").children(
+          `This phone is waiting for confirmation of ${count(wipes, "audio removal", "audio removals")}. Clearing it now stops delivery. Previously synced recordings may remain playable on other devices, and you’ll lose any unsynced personal notes.`
+        ),
+        h.p.class("settings-help").children("Reconnect and sync to finish removing the audio before clearing this phone."),
+        actions(h, [
+          Button(h, { variant: "primary", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedReconnectSync() }).children("Reconnect and sync"),
+          keep("Wait for now")
+        ]),
+        h.a.class("quiet-link").attr("href", AppRoute.ReviewQueue.href()).children("Review recordings first"),
+        h.p.class("settings-help").children("If you abandon these requests, repeat any unfinished wipes after signing in again."),
+        Button(h, { variant: "danger", class: "mn-wide", disabled: model.busy, onPress: AccountPanelMessage.ClickedAbandon() }).children("Clear and abandon removals")
+      ])
+    }
+  }
+}
 
 const signOutBody = (h: H, model: AccountPanelModel) =>
   h.div.class("ac-stack").children(
