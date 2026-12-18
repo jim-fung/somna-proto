@@ -49,8 +49,8 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
   LivePreview: { id: Schema.String, interval: Schema.Int, words: Schema.NullOr(Schema.String) },
   StopPreview: {},
   CancelledRequest: {},
-  Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number, request: Schema.String },
-  StartFailed: { reason: CaptureFailureReason, request: Schema.String },
+  Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number, request: Schema.Number },
+  StartFailed: { reason: CaptureFailureReason, request: Schema.Number },
   RequestedStop: {},
   Stopped: { draft: Schema.NullOr(DraftSummarySchema), reason: StopReason },
   Checkpointed: {
@@ -75,7 +75,7 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
 })
 
 class StartCapture extends Command.Service<StartCapture>()("somna/record/Start", {
-  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String), live: Schema.Boolean, request: Schema.String },
+  args: { ownerId: Schema.String, tags: Schema.Array(Schema.String), live: Schema.Boolean, request: Schema.Number },
   success: RecordPageMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
@@ -148,9 +148,11 @@ const eventToMessage = (event: CaptureEvent): typeof RecordPageMessage.Type => {
   }
 }
 
-const home = {
+// This counter pairs an in-flight start with its reply within one mounted recorder.
+// Keep it across cancellations. The capture service owns durable recording IDs.
+const home = (request: number) => ({
   phase: Phase.Idle(),
-  request: "",
+  request,
   held: null,
   consent: false,
   live: false,
@@ -167,11 +169,11 @@ const home = {
   leaving: null,
   leaveOpen: false,
   rehearsing: false
-}
+})
 
 const RecordPageModel = Schema.Struct({
   phase: Phase,
-  request: Schema.String,
+  request: Schema.Number,
   held: Schema.NullOr(Schema.Struct({ pointerId: Schema.Number, y: Schema.Number })),
   consent: Schema.Boolean,
   live: Schema.Boolean,
@@ -247,7 +249,7 @@ export const RecordPage = Html.component({
   reads: { preferences: PreferencesProvider },
   restore: false
 }).make({
-  init: () => home,
+  init: () => home(0),
   update: {
     LiveConsent: ($, { open }) =>
       ($.model.phase._tag === "Idle" && !$.model.rehearsing ||
@@ -265,16 +267,16 @@ export const RecordPage = Html.component({
     StopPreview: ($) => $.evolve({ live: false, notice: "Live text is off. Recording continues on this device." }),
     RequestedStart: ($, { live }) => {
       if ($.model.phase._tag !== "Idle" || $.model.rehearsing || (live && !$.model.consent)) return $.model
-      const request = crypto.randomUUID()
-      return $.set({ ...home, request, live, interval: live ? 1 : 0, phase: Phase.Requesting(), tags: $.model.tags }).run(
+      const request = $.model.request + 1
+      return $.set({ ...home(request), live, interval: live ? 1 : 0, phase: Phase.Requesting(), tags: $.model.tags }).run(
         StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live, request }))
     },
     Hold: ($, { pointerId, y }) => {
       if ($.model.phase._tag !== "Idle") return $.model
       // A rehearsal works the same gesture and asks for nothing.
       if ($.model.rehearsing) return $.evolve({ held: { pointerId, y }, notice: "" })
-      const request = crypto.randomUUID()
-      return $.set({ ...home, request, held: { pointerId, y }, phase: Phase.Requesting(), tags: $.model.tags }).run(
+      const request = $.model.request + 1
+      return $.set({ ...home(request), held: { pointerId, y }, phase: Phase.Requesting(), tags: $.model.tags }).run(
         StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live: false, request }))
     },
     Slide: ($, { pointerId, y }) => {
@@ -296,7 +298,7 @@ export const RecordPage = Html.component({
             : "Release rehearsed. In a real take, releasing saves the recording for review and sync."
         })
       }
-      if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags,
+      if (phase._tag === "Requesting") return $.set({ ...home($.model.request), tags: $.model.tags,
         notice: "Released before recording started. Try again when ready." }).run(CancelRequest.make())
       if (phase._tag !== "Recording") return $.model
       if (!cancelled && held.y - y >= 64) return $.evolve({ held: null, notice: "Hands-free. Tap Stop to review the local draft." })
@@ -305,7 +307,7 @@ export const RecordPage = Html.component({
     },
     CancelledRequest: ($) =>
       $.model.phase._tag === "Requesting"
-        ? $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
+        ? $.set({ ...home($.model.request), tags: $.model.tags }).run(CancelRequest.make())
         : $.model,
     Started: ($, { id, mime, startedAt, request }) =>
       $.model.phase._tag !== "Requesting" || request !== $.model.request ? $.model : $.set({
@@ -319,7 +321,7 @@ export const RecordPage = Html.component({
         draft: null
       }),
     StartFailed: ($, { reason, request }) => $.model.phase._tag !== "Requesting" || request !== $.model.request
-      ? $.model : $.set({ ...home, tags: $.model.tags, lastError: reason }),
+      ? $.model : $.set({ ...home($.model.request), tags: $.model.tags, lastError: reason }),
     RequestedStop: ($) => {
       const phase = $.model.phase
       return phase._tag !== "Recording"
@@ -329,18 +331,18 @@ export const RecordPage = Html.component({
     Stopped: ($, { draft, reason }) => {
       // Leaving was approved: the draft stays on this device and the navigation goes on.
       if ($.model.leaving !== null) {
-        return $.set(home).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
+        return $.set(home($.model.request)).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
       }
-      if (draft === null) return $.set({ ...home, tags: $.model.tags })
+      if (draft === null) return $.set({ ...home($.model.request), tags: $.model.tags })
       // An interrupted capture is never kept. Its draft waits for Review.
       if (reason !== "user") {
         return $.set({
-          ...home,
+          ...home($.model.request),
           tags: $.model.tags,
           draft: { id: draft.id, reason, durationMs: draft.durationMs, complete: draft.complete }
         })
       }
-      return $.set(home).run(Navigation.Review.push({ params: { id: draft.id } }).pipe(Command.asNoop))
+      return $.set(home($.model.request)).run(Navigation.Review.push({ params: { id: draft.id } }).pipe(Command.asNoop))
     },
     Checkpointed: ($, { durationMs, confirmedChunks, failedChunks, bytes }) =>
       $.model.phase._tag !== "Recording" && $.model.phase._tag !== "Stopping"
@@ -350,17 +352,17 @@ export const RecordPage = Html.component({
       $.model.phase._tag === "Idle"
         ? $.model
         : $.set({
-            ...home,
+            ...home($.model.request),
             tags: $.model.tags,
             draft: { id: draft.id, reason, durationMs: draft.durationMs, complete: draft.complete }
           }),
-    Ended: ($, { reason }) => $.set({ ...home, tags: $.model.tags, lastError: reason }),
+    Ended: ($, { reason }) => $.set({ ...home($.model.request), tags: $.model.tags, lastError: reason }),
     Ticked: ($, { elapsedMs }) => ($.model.phase._tag === "Recording" ? $.evolve({ elapsedMs }) : $.model),
     ToggledTags: ($, { value }) => $.evolve({ tags: value }).run(SetTags.make({ tags: value })),
     // Hidden: stop at once and leave the draft interrupted. Return never restarts the microphone.
     WentHidden: ($) => {
       const phase = $.model.phase
-      if (phase._tag === "Requesting") return $.set({ ...home, tags: $.model.tags }).run(CancelRequest.make())
+      if (phase._tag === "Requesting") return $.set({ ...home($.model.request), tags: $.model.tags }).run(CancelRequest.make())
       return phase._tag !== "Recording"
         ? $.model
         : $.evolve({ phase: Phase.Stopping({ id: phase.id }) })
@@ -396,7 +398,7 @@ export const RecordPage = Html.component({
     const phase = model.phase
     // The take runs from the first tap until the draft is closed. Its pins and
     // their order hold still for that long; a change waits for the next take.
-    const take = phase._tag === "Idle" ? null : model.request
+    const take = phase._tag === "Idle" ? null : String(model.request)
     const tags = TagPicker(h, {
       key: "tags",
       props: {

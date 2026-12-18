@@ -1,10 +1,10 @@
 import { Schema } from "effect"
-import { Component, UiSchema } from "effect/ui"
+import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../../packages/ui/src/index.ts"
 import { signs } from "../Lessons.ts"
 import { TrainingItem } from "../../../../../packages/domain/src/training.ts"
-import { ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
+import { NewAction, ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
 
 type Sign = (typeof signs)[number]
 
@@ -31,6 +31,8 @@ const Message = UiSchema.TaggedEnum({
   PickedReflection: { value: Schema.String },
   Note: { value: Schema.String },
   Submit: {},
+  /** An identity and moment for the action, minted by the command. */
+  Minted: { id: Schema.String, at: Schema.Number },
   Saved: {},
   Failed: {}
 })
@@ -73,14 +75,22 @@ export const Signs = Html.component({
     PickedReflection: ($, { value }) => $.evolve({ reflection: value, status: null }),
     Note: ($, { value }) => $.evolve({ note: value }),
     Submit: ($) => {
-      const { category, reflection, note } = $.model
+      const { category, reflection } = $.model
       if ($.model.busy || category === null || reflection === null) return $.model
+      return $.evolve({ busy: true, status: null }).run(
+        NewAction.make().pipe(Command.map((facts) => Message.Minted(facts)))
+      )
+    },
+    // The identity is kept before the save, so a retry reuses it.
+    Minted: ($, { id, at }) => {
+      const { category, reflection, note } = $.model
+      if (!$.model.busy || category === null || reflection === null) return $.model
       const scene = scenes[$.model.scene]?.scene ?? ""
       const words = note.trim()
-      const retry = $.model.retry ?? action("practice", "signs", Date.now())
-      return $.evolve({ busy: true, retry, status: null }).run(
+      const retry = $.model.retry ?? action("practice", "signs", id, at)
+      return $.evolve({ retry, status: null }).run(
         saveItems($.props.ownerId, [{
-          ...retry, updatedAt: Date.now(),
+          ...retry,
           outcome: category,
           values: [`Sign: ${scene}`, `Reflection: ${reflection}`],
           ...(words === "" ? {} : { note: words })
@@ -143,4 +153,4 @@ export const Signs = Html.component({
       )
     )
   }
-}).pipe(Component.provide(saveLayer))
+}).pipe(Component.provide([saveLayer, NewAction.layer]))

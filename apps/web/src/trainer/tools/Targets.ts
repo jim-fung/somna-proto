@@ -1,10 +1,11 @@
-import { Schema } from "effect"
-import { Component, UiSchema } from "effect/ui"
+import { Schema, Stream } from "effect"
+import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TextField } from "../../../../../packages/ui/src/index.ts"
 import { TrainingItem, removedItem } from "../../../../../packages/domain/src/training.ts"
+import { ReadClock } from "../Data.ts"
 import { choices, describeMark, pendingDates, targetDate, targetDraft, targetReview, targetTallies } from "../TargetProgress.ts"
-import { ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
+import { NewAction, ToolProps, action, live, reviseItems, saveItems, saveLayer } from "./Shared.ts"
 
 const NAME_MAX = 60
 const SENTENCE_MAX = 240
@@ -22,6 +23,11 @@ const Message = UiSchema.TaggedEnum({
   CancelRemove: {},
   Mark: { target: Schema.String, outcome: Schema.String },
   Review: { date: Schema.String, snapshot: Schema.String, discard: Schema.Boolean },
+  /** The day's moment, freshened when the screen returns to view. */
+  Today: { now: Schema.Number },
+  TargetReady: { id: Schema.String, at: Schema.Number, name: Schema.String, sentence: Schema.String },
+  MarkReady: { at: Schema.Number, target: Schema.String, outcome: Schema.String },
+  ReviewReady: { at: Schema.Number, date: Schema.String, snapshot: Schema.String, discard: Schema.Boolean },
   Progress: { status: Schema.String },
   Saved: {},
   Failed: {}
@@ -30,13 +36,16 @@ const Message = UiSchema.TaggedEnum({
 const Model = Schema.Struct({
   name: Schema.String,
   sentence: Schema.String,
+  retry: Schema.NullOr(TrainingItem),
   editId: Schema.NullOr(Schema.String),
   removeId: Schema.NullOr(Schema.String),
+  /** The moment the screen last came back to view, as an event fact. */
+  today: Schema.Number,
   busy: Schema.Boolean,
   status: Schema.NullOr(Schema.String)
 })
 
-const blank = { name: "", sentence: "", editId: null, removeId: null, busy: false, status: null }
+const blank = { retry: null, name: "", sentence: "", editId: null, removeId: null, busy: false, status: null }
 
 /**
  * Prospective Memory: a list of "when this happens, I will notice" targets,
@@ -50,7 +59,13 @@ export const Targets = Html.component({
   message: Message,
   restore: false
 }).make({
-  init: () => blank,
+  init: () => ({ ...blank, today: 0 }),
+  subscriptions: () => [
+    Subscription.make("clock", Stream.mergeAll([
+      Stream.make(null), Stream.tick("1 minute"), Stream.fromEventListener(window, "focus"), Stream.fromEventListener(document, "visibilitychange")
+    ], { concurrency: "unbounded" }).pipe(
+      Stream.filter(() => !document.hidden), Stream.map(() => Message.Today({ now: Date.now() }))))
+  ],
   update: {
     Name: ($, { value }) => $.evolve({ name: value.slice(0, NAME_MAX), status: null }),
     Sentence: ($, { value }) => $.evolve({ sentence: value.slice(0, SENTENCE_MAX), status: null }),
@@ -61,11 +76,11 @@ export const Targets = Html.component({
       if (name === "" || sentence === "") return $.evolve({ status: "Give the target a short name and a sentence." })
       const existing = live($.props.records, $.props.dreams).find((item) => item.id === $.model.editId)
       if ($.model.editId && !existing) return $.evolve({ status: "This target has changed. Reopen your list." })
-      const item: TrainingItem = existing === undefined
-        ? { ...action("assignment", "targets", Date.now()), outcome: name, values: [sentence] }
-        : { ...existing, updatedAt: Date.now(), outcome: name, values: [sentence] }
+      if (existing === undefined)
+        return $.evolve({ busy: true, status: null }).run(NewAction.make().pipe(Command.map((facts) =>
+          Message.TargetReady({ ...facts, name, sentence }))))
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [item], (saved) => (saved ? Message.Saved() : Message.Failed()))
+        reviseItems($.props.ownerId, [{ ...existing, outcome: name, values: [sentence] }], (saved) => (saved ? Message.Saved() : Message.Failed()))
       )
     },
     Rename: ($, { id }) => {
@@ -81,30 +96,48 @@ export const Targets = Html.component({
       const target = live($.props.records, $.props.dreams).find((item) => item.id === $.model.removeId)
       if (target === undefined || $.model.busy) return $.model
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [removedItem(target)], (saved) => (saved ? Message.Saved() : Message.Failed()))
+        reviseItems($.props.ownerId, [removedItem(target)], (saved) => (saved ? Message.Saved() : Message.Failed()))
       )
     },
     CancelRemove: ($) => $.evolve({ removeId: null }),
     Mark: ($, { target, outcome }) => {
       if ($.model.busy) return $.model
-      const now = Date.now()
-      const original = live($.props.records, $.props.dreams).find(i => isTarget(i) && i.id === target)
-      if (!original) return $.evolve({ status: "This target has changed. Reopen your list." })
-      return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [targetDraft(original, outcome, now)], saved =>
-          saved ? Message.Progress({ status: "Review your marks before saving progress." }) : Message.Failed())
-      )
+      return $.evolve({ busy: true, status: null }).run(ReadClock.make().pipe(
+        Command.map(at => Message.MarkReady({ at, target, outcome }))))
     },
     Review: ($, { date, snapshot, discard }) => {
       if ($.model.busy) return $.model
-      const board = targetReview($.props.records, date, Date.now())
+      return $.evolve({ busy: true, status: null }).run(ReadClock.make().pipe(
+        Command.map(at => Message.ReviewReady({ at, date, snapshot, discard }))))
+    },
+    Today: ($, { now }) => $.evolve({ today: now }),
+    TargetReady: ($, { id, at, name, sentence }) => {
+      if (!$.model.busy) return $.model
+      const retry = $.model.retry ?? action("assignment", "targets", id, at)
+      return $.evolve({ retry }).run(
+        saveItems($.props.ownerId, [{ ...retry, outcome: name, values: [sentence] }], saved =>
+          saved ? Message.Saved() : Message.Failed())
+      )
+    },
+    MarkReady: ($, { at, target, outcome }) => {
+      if (!$.model.busy) return $.model
+      const original = live($.props.records, $.props.dreams).find(i => isTarget(i) && i.id === target)
+      if (!original) return $.evolve({ busy: false, status: "This target has changed. Reopen your list." })
+      return $.evolve({ today: at }).run(
+        saveItems($.props.ownerId, [targetDraft(original, outcome, at)], saved =>
+          saved ? Message.Progress({ status: "Review your marks before saving progress." }) : Message.Failed())
+      )
+    },
+    ReviewReady: ($, { at, date, snapshot, discard }) => {
+      if (!$.model.busy) return $.model
+      const board = targetReview($.props.records, date, at)
       if (board.blocked || !board.drafts.length || snapshot !== board.snapshot)
-        return $.evolve({ status: "Your marks have changed. Review them again." })
+        return $.evolve({ busy: false, status: "Your marks have changed. Review them again." })
       if (!discard && (!board.score.total || !Schema.is(TrainingItem)(board.item)))
-        return $.evolve({ status: "Choose at least one remembered or missed cue and keep up to 128 targets." })
-      const clear = board.drafts.map(removedItem)
+        return $.evolve({ busy: false, status: "Choose at least one remembered or missed cue and keep up to 128 targets." })
+      const clear = board.drafts.map(item => ({ ...removedItem(item), updatedAt: at }))
       const status = discard ? "Unsaved marks discarded." : "One practice in History · " + board.score.label
-      return $.evolve({ busy: true, status: null }).run(
+      return $.evolve({ status: null }).run(
         saveItems($.props.ownerId, discard ? clear : [board.item, ...clear], saved =>
           saved ? Message.Progress({ status }) : Message.Failed())
       )
@@ -122,9 +155,10 @@ export const Targets = Html.component({
     Failed: ($) => $.evolve({ busy: false, status: "Couldn't save. Please try again." })
   },
   view: (h, m) => {
+    if (m.today === 0) return h.div.class("ex")
     const items = live(h.props.records, h.props.dreams)
     const targets = items.filter(isTarget).sort((a, b) => a.at - b.at)
-    const now = Date.now()
+    const now = m.today
     const today = targetDate(now)
     const board = targetReview(h.props.records, today, now)
     const tally = targetTallies(items)
@@ -222,4 +256,4 @@ export const Targets = Html.component({
       )
     )
   }
-}).pipe(Component.provide(saveLayer))
+}).pipe(Component.provide([saveLayer, NewAction.layer, ReadClock.layer]))

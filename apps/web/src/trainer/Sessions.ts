@@ -11,7 +11,7 @@
  * session is an item of kind `session`, a manual assignment one of kind
  * `assignment`, and clearing an assignment writes it with `deleted: true`.
  */
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { TrainingItem, TrainingRecord } from "../../../../packages/domain/src/training.ts"
@@ -19,7 +19,7 @@ import { Button, ChoiceGroup, Notice, SleepHours, TextField } from "../../../../
 import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
 import { SleepBasisTools } from "./SleepBasis.ts"
-import { saveTraining } from "./Data.ts"
+import { ReadClock, saveTraining } from "./Data.ts"
 import {
   clockOf,
   formatDuration,
@@ -75,6 +75,8 @@ type Model = typeof Model.Type
 const Message = UiSchema.TaggedEnum({
   ZoneChanged: { zone: Schema.String },
   ClickedRecord: {},
+  /** The moment of the click, read by the command for the record tool's defaults. */
+  Clock: { now: Schema.Number },
   ClickedMove: { sessionId: Schema.String },
   ClickedAssign: { target: Target },
   ClickedMerge: { sessionId: Schema.String },
@@ -264,7 +266,8 @@ const assignmentFor = (target: Target, sessionId: string, at: number, now: numbe
   ...(cleared ? { deleted: true } : { sessionId, ...(target.kind === "dream" ? { dreamId: target.id } : {}) })
 })
 
-/** The items one correction writes. Only sessions and assignments: never an answer, a dream or a practice. */
+/** The items one correction writes. Only sessions and assignments: never an answer, a dream or a practice.
+ * Runs inside the command's handler, so the revision time and new session ids belong to the write. */
 const itemsFor = (tool: Tool, facts: ReadonlyArray<SessionFact>): ReadonlyArray<TrainingItem> => {
   const now = Date.now()
   switch (tool._tag) {
@@ -370,16 +373,15 @@ export const Sessions = Html.component({
   ],
   update: {
     ZoneChanged: ($, { zone }) => $.evolve({ displayZone: zone, preview: null }),
-    ClickedRecord: ($) => {
-      const now = Date.now()
-      return open(Tool.Record({ start: toLocalInput(sleepStartNear($.props.hours, now) ?? now - 8 * 3_600_000), end: toLocalInput(now), label: "" }))
-    },
+    ClickedRecord: ($) => $.run(ReadClock.make().pipe(Command.map(now => Message.Clock({ now })))),
+    Clock: ($, { now }) =>
+      open(Tool.Record({ start: toLocalInput(sleepStartNear($.props.hours, now) ?? now - 8 * 3_600_000), end: toLocalInput(now), label: "" })),
     ClickedMove: ($, { sessionId }) => open(Tool.Move({ from: sessionId, target: null, destination: "" })),
     ClickedAssign: ($, { target }) => open(Tool.Move({ from: "", target, destination: "" })),
     ClickedMerge: ($, { sessionId }) => open(Tool.Merge({ sessionId, other: "" })),
     ClickedSplit: ($, { sessionId }) => {
       const session = sessionOf(factsOf($.props.dreams, eligible($.props.records), $.props.hours), sessionId)
-      return open(Tool.Split({ sessionId, at: toLocalInput(session === undefined ? Date.now() : Math.round((session.start + session.end) / 2)) }))
+      return open(Tool.Split({ sessionId, at: session === undefined ? "" : toLocalInput(Math.round((session.start + session.end) / 2)) }))
     },
     ClickedRelease: ($, { target }) => open(Tool.Release({ target })),
     PickedTarget: ($, { value }) => {
@@ -580,8 +582,14 @@ export const Sessions = Html.component({
         h.h3.class("ss-tool-title").children("Outside every sleep session"),
         h.p.class("ss-help").children("These fall in no session. Record the sleep they belong to, or move them into one."),
         h.ul.class("ss-members").children([
-          ...loose.dreams.map((id) => member({ kind: "dream", id }, dreams.find((entry) => entry.id === id)?.createdAt ?? Date.now(), true)),
-          ...loose.practice.map((id) => member({ kind: "practice", id }, practiceOf(items, id)?.at ?? Date.now(), true))
+          ...loose.dreams.flatMap((id) => {
+            const dream = dreams.find((entry) => entry.id === id)
+            return dream === undefined ? [] : [member({ kind: "dream", id }, dream.createdAt, true)]
+          }),
+          ...loose.practice.flatMap((id) => {
+            const practice = practiceOf(items, id)
+            return practice === undefined ? [] : [member({ kind: "practice", id }, practice.at, true)]
+          })
         ])
       ),
       h.div.class("ss-actions").children(
@@ -589,4 +597,4 @@ export const Sessions = Html.component({
       )
     )
   }
-}).pipe(Component.provide(SaveCorrection.layer))
+}).pipe(Component.provide([SaveCorrection.layer, ReadClock.layer]))

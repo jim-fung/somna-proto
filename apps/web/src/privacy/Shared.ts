@@ -42,19 +42,6 @@ export const verifyBackup = (ownerId: string): Effect.Effect<BackupStatus, Priva
 /** A move names a fresh event; the time is the moment of the request. */
 export const trashAction = (): TrashAction => ({ kind: "trash", eventId: crypto.randomUUID(), at: Date.now() })
 
-/** Undo cites the exact trash event the item is under now. */
-export const restoreAction = (item: TrashItem): TrashAction => ({
-  kind: "restore",
-  eventId: item.trash.eventId,
-  at: Date.now()
-})
-
-export const purgeAction = (item: TrashItem): TrashAction => ({
-  kind: "purge",
-  eventId: item.trash.eventId,
-  at: Date.now()
-})
-
 /** Include the local zone so that a deadline is unambiguous when travelling. */
 export const localStamp = (epochMillis: number): string =>
   epochMillis > 0 ? new Date(epochMillis).toLocaleString("en-GB", {

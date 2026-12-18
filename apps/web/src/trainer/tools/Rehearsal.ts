@@ -1,10 +1,10 @@
 import { Schema } from "effect"
-import { Component, UiSchema } from "effect/ui"
+import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TextArea } from "../../../../../packages/ui/src/index.ts"
 import { TrainingItem, TrainingRecord, removedItem } from "../../../../../packages/domain/src/training.ts"
 import { Dream } from "../../domain/Dream.ts"
-import { ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
+import { NewAction, ToolProps, action, live, reviseItems, saveItems, saveLayer } from "./Shared.ts"
 
 const Step = Schema.Struct({ title: Schema.String, body: Schema.String })
 
@@ -52,6 +52,8 @@ const Message = UiSchema.TaggedEnum({
   Resume: {},
   StartOver: {},
   Discard: {},
+  /** Facts minted by the command, with the decision they belong to. */
+  Minted: { id: Schema.String, at: Schema.Number, intent: Schema.Literals(["begin", "replace", "finish"]) },
   /** Saved, with where the rehearsal stands now. */
   Saved: { id: Schema.NullOr(Schema.String), at: Schema.Number, step: Schema.Number, status: Schema.String },
   Failed: {}
@@ -61,6 +63,8 @@ const Model = Schema.Struct({
   /** The rehearsal's one identity, from its first step to its last. */
   id: Schema.NullOr(Schema.String),
   at: Schema.Number,
+  /** Keep the first step or completion time until the write is acknowledged. */
+  pending: Schema.NullOr(Schema.Struct({ id: Schema.String, at: Schema.Number })),
   note: Schema.String,
   /** The step being read, from zero. */
   step: Schema.Number,
@@ -68,7 +72,7 @@ const Model = Schema.Struct({
   status: Schema.NullOr(Schema.String)
 })
 
-const rest = { id: null, at: 0, note: "", step: 0, busy: false, status: null }
+const rest = { id: null, at: 0, pending: null, note: "", step: 0, busy: false, status: null }
 
 const isPausedStep = (item: TrainingItem, technique: string): boolean =>
   item.kind === "step" && item.technique === technique
@@ -98,13 +102,41 @@ export const Rehearsal = Html.component({
     Note: ($, { value }) => $.evolve({ note: value }),
     Begin: ($) => {
       if ($.model.busy || $.model.id !== null) return $.model
+      return $.evolve({ busy: true, status: null, note: $.model.note.trim() }).run(
+        NewAction.make().pipe(Command.map((facts) => Message.Minted({ ...facts, intent: "begin" })))
+      )
+    },
+    // A first step's identity is kept while it is being written, so a retry
+    // reuses the id of the original attempt.
+    Minted: ($, { id, at, intent }) => {
+      if (!$.model.busy) return $.model
       const { technique, steps } = $.props.plan
-      const at = Date.now()
-      const id = crypto.randomUUID()
-      const note = $.model.note.trim()
-      return $.evolve({ busy: true, status: null, note }).run(
-        saveItems($.props.ownerId, [{ ...action("step", technique, at), id, note, values: [`Step 1 of ${steps.length}`] }], (saved) =>
-          saved ? Message.Saved({ id, at, step: 0, status: "" }) : Message.Failed()
+      if (intent === "finish") {
+        const running = $.model.id
+        if (running === null) return $.evolve({ busy: false })
+        const done = steps.length
+        const confirmed = $.model.pending?.at ?? at
+        return $.evolve({ pending: { id: running, at: confirmed }, status: null }).run(
+          saveItems($.props.ownerId, [{
+            id: running, kind: "step", at: $.model.at, updatedAt: confirmed, deleted: true
+          }, {
+            id: "rehearsal:" + running, kind: "practice", at: confirmed, updatedAt: confirmed, technique,
+            note: $.model.note, outcome: `Completed ${done} steps`, values: [`Steps ${done} of ${done}`]
+          }], (saved) =>
+            saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Rehearsal recorded once in History." }) : Message.Failed()
+          )
+        )
+      }
+      const paused = intent === "replace"
+        ? pausedIn($.props.records, $.props.dreams, technique)
+        : undefined
+      if (intent === "replace" && paused === undefined)
+        return $.evolve({ busy: false, status: "This rehearsal has changed. Check your saved progress." })
+      const identity = $.model.pending ?? { id, at }
+      const first = { ...action("step", technique, identity.id, identity.at), note: $.model.note, values: [`Step 1 of ${steps.length}`] }
+      return $.evolve({ pending: identity, status: null }).run(
+        saveItems($.props.ownerId, intent === "replace" ? [{ ...removedItem(paused!), updatedAt: identity.at }, first] : [first], (saved) =>
+          saved ? Message.Saved({ id: identity.id, at: identity.at, step: 0, status: "" }) : Message.Failed()
         )
       )
     },
@@ -115,35 +147,24 @@ export const Rehearsal = Html.component({
       const progress = $.props.records.find(r => r.item.id === id)
       if (progress?.conflict || progress?.item.deleted || (progress && stepOf(progress.item, steps.length) > $.model.step + 1))
         return { ...rest, status: "This rehearsal has changed. Check your saved progress." }
-      const note = $.model.note
       const reached = $.model.step + 2
       const at = $.model.at
       if (reached <= steps.length) {
         return $.evolve({ busy: true, status: null }).run(
-          saveItems($.props.ownerId, [{ id, kind: "step", at, updatedAt: Date.now(), technique, note, values: [`Step ${reached} of ${steps.length}`] }], (saved) =>
+          reviseItems($.props.ownerId, [{ id, kind: "step", at, updatedAt: at, technique, note: $.model.note, values: [`Step ${reached} of ${steps.length}`] }], (saved) =>
             saved ? Message.Saved({ id, at, step: reached - 1, status: "" }) : Message.Failed()
           )
         )
       }
-      const done = steps.length
-      const confirmed = Date.now()
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [{
-          id, kind: "step", at, updatedAt: Date.now(), deleted: true
-        }, {
-          id: "rehearsal:" + id, kind: "practice", at: confirmed, updatedAt: confirmed, technique, note,
-          outcome: `Completed ${done} steps`,
-          values: [`Steps ${done} of ${done}`]
-        }], (saved) =>
-          saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Rehearsal recorded once in History." }) : Message.Failed()
-        )
+        NewAction.make().pipe(Command.map((facts) => Message.Minted({ ...facts, intent: "finish" })))
       )
     },
     Stop: ($) => {
       const { id, at, busy } = $.model
       if (busy || id === null) return $.model
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [{ id, kind: "step", at, updatedAt: Date.now(), deleted: true }], saved =>
+        reviseItems($.props.ownerId, [{ id, kind: "step", at, updatedAt: at, deleted: true }], saved =>
           saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Ended without recording a practice." }) : Message.Failed()
         )
       )
@@ -159,27 +180,20 @@ export const Rehearsal = Html.component({
     StartOver: ($) => {
       const paused = pausedIn($.props.records, $.props.dreams, $.props.plan.technique)
       if (paused === undefined || $.model.busy || $.model.id !== null) return $.model
-      const { technique, steps } = $.props.plan
-      const at = Date.now()
-      const id = crypto.randomUUID()
-      const note = paused.note ?? ""
-      return $.evolve({ busy: true, status: null, note }).run(
-        saveItems($.props.ownerId, [
-          removedItem(paused),
-          { ...action("step", technique, at), id, note, values: [`Step 1 of ${steps.length}`] }
-        ], (saved) => (saved ? Message.Saved({ id, at, step: 0, status: "" }) : Message.Failed()))
+      return $.evolve({ busy: true, status: null, note: paused.note ?? "" }).run(
+        NewAction.make().pipe(Command.map((facts) => Message.Minted({ ...facts, intent: "replace" })))
       )
     },
     Discard: ($) => {
       const paused = pausedIn($.props.records, $.props.dreams, $.props.plan.technique)
       if (paused === undefined || $.model.busy || $.model.id !== null) return $.model
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [removedItem(paused)], (saved) =>
+        reviseItems($.props.ownerId, [removedItem(paused)], (saved) =>
           saved ? Message.Saved({ id: null, at: 0, step: 0, status: "Rehearsal discarded." }) : Message.Failed()
         )
       )
     },
-    Saved: ($, saved) => ({ busy: false, note: saved.id ? $.model.note : "", id: saved.id, at: saved.at, step: saved.step, status: saved.status === "" ? null : saved.status }),
+    Saved: ($, saved) => ({ busy: false, note: saved.id ? $.model.note : "", id: saved.id, at: saved.at, pending: null, step: saved.step, status: saved.status === "" ? null : saved.status }),
     Failed: ($) => $.evolve({ busy: false, status: "Couldn't save. Please try again." })
   },
   view: (h, m) => {
@@ -230,4 +244,4 @@ export const Rehearsal = Html.component({
       )
     )
   }
-}).pipe(Component.provide(saveLayer))
+}).pipe(Component.provide([saveLayer, NewAction.layer]))

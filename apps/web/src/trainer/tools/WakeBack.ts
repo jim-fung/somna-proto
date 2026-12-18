@@ -1,7 +1,8 @@
 import { Schema } from "effect"
-import { Component, UiSchema } from "effect/ui"
+import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../../packages/ui/src/index.ts"
+import { ReadClock } from "../Data.ts"
 import { ToolProps, action, duration, fromInput, localInput, minutes, saveItems, saveLayer, stamp } from "./Shared.ts"
 
 const activities: ReadonlyArray<string> = [
@@ -26,6 +27,8 @@ const Message = UiSchema.TaggedEnum({
   PickedResult: { value: Schema.String },
   Note: { value: Schema.String },
   Submit: {},
+  /** A fresh moment from the command, for the form or for checking the entry. */
+  Ready: { now: Schema.Number, intent: Schema.Literals(["submit", "reset"]) },
   Saved: {},
   Failed: {}
 })
@@ -55,7 +58,10 @@ export const WakeBack = Html.component({
   message: Message,
   restore: false
 }).make({
-  init: () => ({ woke: localInput(Date.now()), returned: "", activity: null, result: null, note: "", busy: false, status: null }),
+  // The waking field starts from a moment the command reads, never from a clock in init.
+  init: ($) => $.set({ woke: "", returned: "", activity: null, result: null, note: "", busy: false, status: null }).run(
+    ReadClock.make().pipe(Command.map(now => Message.Ready({ now, intent: "reset" })))
+  ),
   update: {
     Woke: ($, { value }) => $.evolve({ woke: value, status: null }),
     Returned: ($, { value }) => $.evolve({ returned: value, status: null }),
@@ -64,19 +70,25 @@ export const WakeBack = Html.component({
     Note: ($, { value }) => $.evolve({ note: value }),
     Submit: ($) => {
       if ($.model.busy) return $.model
-      const now = Date.now()
-      const wokeAt = fromInput($.model.woke)
-      if (wokeAt === null) return $.evolve({ status: "Enter when you woke." })
-      if (wokeAt > now) return $.evolve({ status: "The waking can't be in the future." })
-      const backAt = fromInput($.model.returned)
-      if ($.model.returned && (backAt === null || backAt > now)) return $.evolve({ status: "Use a return time up to now." })
-      if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" && r.item.technique === "wbtb" && (r.item.at === wokeAt || r.item.id === "wbtb:" + wokeAt)))
-        return $.evolve({ status: "This wake-up is already in your history. Edit it there." })
-      if (backAt !== null && backAt < wokeAt) return $.evolve({ status: "Going back to bed can't be before waking." })
-      const words = $.model.note.trim()
       return $.evolve({ busy: true, status: null }).run(
+        ReadClock.make().pipe(Command.map(now => Message.Ready({ now, intent: "submit" })))
+      )
+    },
+    Ready: ($, { now, intent }) => {
+      if (intent === "reset") return $.model.woke === "" ? $.evolve({ woke: localInput(now) }) : $.model
+      if (!$.model.busy) return $.model
+      const wokeAt = fromInput($.model.woke)
+      if (wokeAt === null) return $.evolve({ busy: false, status: "Enter when you woke." })
+      if (wokeAt > now) return $.evolve({ busy: false, status: "The waking can't be in the future." })
+      const backAt = fromInput($.model.returned)
+      if ($.model.returned && (backAt === null || backAt > now)) return $.evolve({ busy: false, status: "Use a return time up to now." })
+      if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" && r.item.technique === "wbtb" && (r.item.at === wokeAt || r.item.id === "wbtb:" + wokeAt)))
+        return $.evolve({ busy: false, status: "This wake-up is already in your history. Edit it there." })
+      if (backAt !== null && backAt < wokeAt) return $.evolve({ busy: false, status: "Going back to bed can't be before waking." })
+      const words = $.model.note.trim()
+      return $.evolve({ status: null }).run(
         saveItems($.props.ownerId, [{
-          ...action("practice", "wbtb", wokeAt), id: "wbtb:" + wokeAt,
+          ...action("practice", "wbtb", "wbtb:" + wokeAt, wokeAt), updatedAt: now,
           outcome: $.model.result ?? (backAt === null ? "Woke, not yet back in bed" : "Returned to bed"),
           ...(backAt === null ? {} : { endAt: backAt }),
           values: [
@@ -88,15 +100,9 @@ export const WakeBack = Html.component({
         }], (saved) => (saved ? Message.Saved() : Message.Failed()))
       )
     },
-    Saved: ($) => ({
-      woke: localInput(Date.now()),
-      returned: "",
-      activity: null,
-      result: null,
-      note: "",
-      busy: false,
-      status: "Saved on this device."
-    }),
+    Saved: ($) => $.evolve({ woke: "", returned: "", activity: null, result: null, note: "", busy: false, status: "Saved on this device." }).run(
+      ReadClock.make().pipe(Command.map(now => Message.Ready({ now, intent: "reset" })))
+    ),
     Failed: ($) => $.evolve({ busy: false, status: "Couldn't save. Please try again." })
   },
   view: (h, m) =>
@@ -123,4 +129,4 @@ export const WakeBack = Html.component({
         )
       )
     )
-}).pipe(Component.provide(saveLayer))
+}).pipe(Component.provide([saveLayer, ReadClock.layer]))

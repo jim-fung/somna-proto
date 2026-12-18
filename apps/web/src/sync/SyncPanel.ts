@@ -162,7 +162,7 @@ function removalHistory(h: Html.H<typeof SyncPanelMessage.Type>, state: SyncStat
     h.p.class("settings-help").children("Each device reports for itself. Unconfirmed devices may still have a copy."),
     state.wipes.map(w => {
       const report = reports.get(w.id)
-      const jobs = report?.jobs.filter(job => job.expires_at > Date.now()) ?? []
+      const jobs = report?.jobs ?? []
       return h.details.key(w.id).class("sy-version").children(
         h.summary.class("sy-version-summary").children(
           h.span.class("sy-version-time").children(w.recordedAt ? receiptTime(w.recordedAt) : "Recording", " · ", w.id.slice(0, 8)),
@@ -248,7 +248,13 @@ export const SyncPanel = Html.component({
     },
     CancelledCombine: ($) => ({ ...$.model, combined: null })
   },
-  subscriptions: ({ props }) => [syncStates(props.ownerId, (state) => SyncPanelMessage.Changed({ state }))],
+  subscriptions: ({ props }) => [syncStates(props.ownerId, (state) => {
+    const now = Date.now()
+    const reports = state.reports.map(report => ({
+      ...report, jobs: report.jobs.filter(job => job.expires_at > now)
+    }))
+    return SyncPanelMessage.Changed({ state: { ...state, reports } })
+  })],
   view: (h, model) => {
     const status = model.status
     const phase = status === null ? { tone: "wait" as const, text: "Checking sync…" } : describePhase(status)

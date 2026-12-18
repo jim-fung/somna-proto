@@ -1,11 +1,11 @@
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Head, UiSchema } from "effect/ui"
+import { Command, Component, Head, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, Theme } from "../../../../packages/ui/src/index.ts"
 import { Frequency, Technique, techniques, type TrainingItem } from "../../../../packages/domain/src/training.ts"
 import { ListDreams } from "../journal/Status.ts"
-import { ListTraining, SaveTraining } from "../trainer/Data.ts"
+import { ListTraining, ReadClock, SaveTraining } from "../trainer/Data.ts"
 import { Exercises } from "../trainer/Exercises.ts"
 import { History } from "../trainer/History.ts"
 import { Sessions } from "../trainer/Sessions.ts"
@@ -15,9 +15,11 @@ import { book, chapters, edition, library, wbtbStudy } from "../trainer/Lessons.
 
 const panels = ["Library", "History", "Sleep", "Timing"] as const
 const Panel = Schema.Literals(panels)
+const routineFields = { technique: Technique, enabled: Schema.Boolean, frequency: Frequency }
 const Message = UiSchema.TaggedEnum({
   Open: { panel: Panel }, Read: { technique: Schema.NullOr(Technique) },
-  Routine: { technique: Technique, enabled: Schema.Boolean, frequency: Frequency },
+  Routine: routineFields,
+  RoutineReady: { ...routineFields, at: Schema.Number },
   Saved: {}, Failed: {}, Retry: {}
 })
 const frequencies = [
@@ -45,9 +47,14 @@ export const TrainerPage = Html.component({
     Read: ($, { technique }) => $.evolve({ selected: technique, status: "" }),
     Routine: ($, { technique, enabled, frequency }) => {
       if ($.model.busy) return $.model
-      const now = Date.now()
-      const item: TrainingItem = { kind: "routine", id: "routine:" + technique, technique, enabled, frequency, at: now, updatedAt: now }
-      return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({ ownerId: $.props.ownerId, items: [item], resolve: false }))
+      return $.evolve({ busy: true, status: "" }).run(ReadClock.make().pipe(
+        Command.map(at => Message.RoutineReady({ technique, enabled, frequency, at }))
+      ))
+    },
+    RoutineReady: ($, { technique, enabled, frequency, at }) => {
+      if (!$.model.busy) return $.model
+      const item: TrainingItem = { kind: "routine", id: "routine:" + technique, technique, enabled, frequency, at, updatedAt: at }
+      return $.run(SaveTraining.make({ ownerId: $.props.ownerId, items: [item], resolve: false }))
     },
     Saved: ($) => $.evolve({ busy: false, status: "Routine saved on this device." }),
     Failed: ($) => $.evolve({ busy: false, status: "Couldn’t save. Please try again." }),
@@ -124,4 +131,4 @@ export const TrainerPage = Html.component({
       )
     )
   }
-})
+}).pipe(Component.provide(ReadClock.layer))

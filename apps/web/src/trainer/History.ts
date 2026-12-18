@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { UiSchema } from "effect/ui"
+import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../packages/ui/src/index.ts"
 import {
@@ -7,7 +7,7 @@ import {
 } from "../../../../packages/domain/src/training.ts"
 import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
-import { liveItems, localInput, SaveTraining, stamp } from "./Data.ts"
+import { ReadClock, SaveTraining, liveItems, localInput, stamp } from "./Data.ts"
 import { library } from "./Lessons.ts"
 import { choices, decodeMark, describeMark, encodeMark, targetScore, targetSession } from "./TargetProgress.ts"
 import { duration, fromInput, minutes } from "./tools/Shared.ts"
@@ -18,6 +18,8 @@ const Message = UiSchema.TaggedEnum({
   Filter: { technique: Schema.NullOr(Technique) },
   Clear: { id: Schema.String }, Cancel: {},
   SaveEdit: {},
+  /** A fresh moment from the command, for checking the edited times. */
+  SaveReady: { now: Schema.Number },
   Keep: { item: TrainingItem, resolve: Schema.Boolean },
   /** For two dreams' answers that an earlier version stored as rival versions of one record. */
   KeepBoth: { item: TrainingItem, conflict: TrainingItem },
@@ -59,27 +61,34 @@ export const History = Html.component({
       const m = $.model
       const edit = m.edit
       if (m.busy || !edit) return m
+      return $.evolve({ busy: true, status: "" }).run(ReadClock.make().pipe(
+        Command.map(now => Message.SaveReady({ now }))
+      ))
+    },
+    SaveReady: ($, { now }) => {
+      const m = $.model
+      const edit = m.edit
+      if (!m.busy || !edit) return m
       const current = $.props.records.find(r => r.item.id === edit.id)
       if (!current || current.conflict || current.item.updatedAt !== edit.updatedAt)
         return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
-      const now = Date.now()
       const at = m.at === localInput(edit.at) ? edit.at : fromInput(m.at)
       if (at === null || at < 0 || at > now || !m.outcome.trim())
-        return $.evolve({ status: "Add an outcome and a valid time up to now." })
+        return $.evolve({ busy: false, status: "Add an outcome and a valid time up to now." })
       let item: TrainingItem = { ...edit, at, note: m.note.trim(), outcome: m.outcome.trim(), values: m.details, updatedAt: now }
       if (targetSession(edit)) {
         const score = targetScore(m.details.map(decodeMark))
-        if (!score.total) return $.evolve({ status: "Keep one scored cue or remove this practice from History." })
+        if (!score.total) return $.evolve({ busy: false, status: "Keep one scored cue or remove this practice from History." })
         item = { ...item, outcome: score.label }
       }
       if (edit.technique === "wbtb") {
         if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" &&
           r.item.technique === "wbtb" && r.item.id !== edit.id && r.item.at === at))
-          return $.evolve({ status: "A waking is already recorded at this time." })
+          return $.evolve({ busy: false, status: "A waking is already recorded at this time." })
         if (edit.endAt !== undefined) {
           const endAt = fromInput(m.returned)
           if (endAt === null || endAt < at || endAt > now)
-            return $.evolve({ status: "Enter a return time between waking and now." })
+            return $.evolve({ busy: false, status: "Enter a return time between waking and now." })
           item = { ...item, endAt, values: [
             "Back in bed " + stamp(endAt), "Awake for " + duration(minutes(at, endAt)), ...m.details.slice(2)
           ] }
@@ -94,7 +103,7 @@ export const History = Html.component({
         (current.item.updatedAt !== item.updatedAt && current.conflict?.updatedAt !== item.updatedAt))
         return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
       return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({
-        ownerId: $.props.ownerId, items: [{ ...item, updatedAt: Date.now() }], resolve
+        revise: true, ownerId: $.props.ownerId, items: [item], resolve
       }))
     },
     // Each dream gets its own answer. The record keeps the first version, and the second moves
@@ -105,10 +114,9 @@ export const History = Html.component({
       if (!current || current.conflict?.updatedAt !== conflict.updatedAt || conflict.dreamId === undefined) {
         return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
       }
-      const now = Date.now()
       return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({
-        ownerId: $.props.ownerId, resolve: true,
-        items: [{ ...item, updatedAt: now }, { ...conflict, id: answerId(item.id.split(":")[1] ?? "", conflict.dreamId), updatedAt: now }]
+        revise: true, ownerId: $.props.ownerId, resolve: true,
+        items: [item, { ...conflict, id: answerId(item.id.split(":")[1] ?? "", conflict.dreamId) }]
       }))
     },
     Saved: ($) => $.evolve({ ...blank, status: "Updated on this device." }),
@@ -209,4 +217,4 @@ export const History = Html.component({
       h.a.class("quiet-link").attr("href", AppRoute.Patterns.href()).children("See your practice in Patterns")
     )
   }
-})
+}).pipe(Component.provide(ReadClock.layer))

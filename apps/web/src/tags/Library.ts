@@ -1,21 +1,22 @@
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { UiSchema } from "effect/ui"
+import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TextField } from "../../../../packages/ui/src/index.ts"
 import { TrainingItem } from "../../../../packages/domain/src/training.ts"
 import { catalogue } from "../domain/Tags.ts"
 import { ListDreams } from "../journal/Status.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { ListTraining, SaveTraining } from "../trainer/Data.ts"
+import { ListTraining, ReadClock, SaveTraining } from "../trainer/Data.ts"
 import {
   cleanName, createTag, decodeLibrary, libraryItem, libraryRecord, MAX_ENTRIES, MAX_ENTRY_LENGTH,
   mergeTag, renameTag, resolverOf, restoreTag, retireTag, tagView, togglePin, type Library
 } from "./Catalogue.ts"
 
+const Change = Schema.Literals(["create", "rename", "pin", "merge", "retire", "restore"])
 const Message = UiSchema.TaggedEnum({
   Choose: { key: Schema.String }, Name: { name: Schema.String }, Target: { label: Schema.String },
-  Change: { action: Schema.Literals(["create", "rename", "pin", "merge", "retire", "restore"]) },
+  Change: { action: Change }, Prepare: { action: Change, at: Schema.Number },
   Confirm: {}, Cancel: {}, Resolve: { item: TrainingItem }, Saved: {}, Failed: {}
 })
 const initial = { key: "", name: "", target: "", proposal: null, basis: 0, affected: [] as readonly string[], preview: "", status: "", busy: false }
@@ -47,7 +48,10 @@ export const TagLibrary = Html.component({
     Choose: ($, { key }) => ({ ...initial, key }),
     Name: ($, { name }) => $.evolve({ name, status: "" }),
     Target: ($, { label }) => $.evolve({ target: label, status: "" }),
-    Change: ($, { action }) => {
+    Change: ($, { action }) => $.model.busy ? $.model : $.run(
+      ReadClock.make().pipe(Command.map(at => Message.Prepare({ action, at })))
+    ),
+    Prepare: ($, { action, at }) => {
       const { tags, dreams } = $.queries
       if ($.model.busy || !AsyncResult.isSuccess(tags) || !AsyncResult.isSuccess(dreams)) return $.model
       const { key, name, target } = $.model
@@ -79,7 +83,7 @@ export const TagLibrary = Html.component({
       }
       const result = change()
       if (result.error) return $.evolve({ status: result.error })
-      const item = libraryItem(result.library, Date.now(), saved.record?.item.at)
+      const item = libraryItem(result.library, at, saved.record?.item.at)
       if ((item.values?.length ?? 0) > MAX_ENTRIES || item.values?.some(v => v.length > MAX_ENTRY_LENGTH))
         return $.evolve({ status: "That change would exceed the catalogue limit. Your existing tags are unchanged." })
       const affected = action === "merge" || action === "rename" || action === "retire" ? resolver.dreamIds(key) : []
@@ -108,7 +112,7 @@ export const TagLibrary = Html.component({
     },
     Cancel: () => initial,
     Resolve: ($, { item }) => $.model.busy ? $.model : $.evolve({ busy: true }).run(SaveTraining.make({
-      ownerId: $.props.ownerId, resolve: true, items: [{ ...item, updatedAt: Date.now() }]
+      ownerId: $.props.ownerId, resolve: true, revise: true, items: [item]
     })),
     Saved: () => ({ ...initial, status: "Saved on this device." }),
     Failed: ($) => $.evolve({ busy: false, status: "Couldn’t save. Please try again." })
@@ -168,4 +172,4 @@ export const TagLibrary = Html.component({
       )
     )
   }
-})
+}).pipe(Component.provide(ReadClock.layer))

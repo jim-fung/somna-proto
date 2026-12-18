@@ -39,14 +39,14 @@ const Question = Html.component({
     Offered: ($) => {
       if (!$.props.auto || $.props.exists || $.model.busy) return $.model
       return $.evolve({ busy: true }).run(SaveTraining.make({
-        ownerId: $.props.ownerId, resolve: false,
-        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome: "offered", updatedAt: Date.now() }]
+        revise: true, ownerId: $.props.ownerId, resolve: false,
+        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome: "offered" }]
       }))
     },
     Open: ($) => $.evolve({ expanded: true }),
     Answer: ($, { outcome, values }) => $.model.busy ? $.model : $.evolve({ busy: true, error: false }).run(
-      SaveTraining.make({ ownerId: $.props.ownerId, resolve: false,
-        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome, values, updatedAt: Date.now() }] })
+      SaveTraining.make({ revise: true, ownerId: $.props.ownerId, resolve: false,
+        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome, values }] })
     ),
     Saved: ($) => $.evolve({ busy: false, expanded: false, error: false }),
     Failed: ($) => $.evolve({ busy: false, error: true, expanded: true })

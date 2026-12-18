@@ -3,9 +3,9 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, Notice, Sheet, Spinner } from "../../../../packages/ui/src/index.ts"
-import { TrashAction, TrashItem, type TrashItem as Item } from "../../../../packages/domain/src/retention.ts"
+import { TrashItem, type TrashItem as Item } from "../../../../packages/domain/src/retention.ts"
 import { onReplicaChange } from "../sync/Session.ts"
-import { actOnTrash, loadTrash, localStamp, previewText, purgeAction, restoreAction } from "./Shared.ts"
+import { actOnTrash, loadTrash, localStamp, previewText } from "./Shared.ts"
 
 const TrashModel = Schema.Struct({
   /** Null while reading, so an unanswered list is never drawn as empty. */
@@ -33,12 +33,12 @@ export const TrashMessage = UiSchema.TaggedEnum({
 
 /** Restores or permanently deletes under the item's exact current trash event. */
 class TrashChange extends Command.Service<TrashChange>()("somna/privacy/Trash", {
-  args: { ownerId: Schema.String, id: Schema.String, action: TrashAction, restored: Schema.Boolean },
+  args: { ownerId: Schema.String, id: Schema.String, eventId: Schema.String, restored: Schema.Boolean },
   success: TrashMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
-    return ({ ownerId, id, action, restored }) =>
-      actOnTrash(ownerId, id, action).pipe(
+    return ({ ownerId, id, eventId, restored }) =>
+      actOnTrash(ownerId, id, { kind: restored ? "restore" : "purge", eventId, at: Date.now() }).pipe(
         Effect.match({
           onSuccess: () => TrashMessage.Acted({ restored }),
           onFailure: () => TrashMessage.Failed({ action: restored ? "restore" : "purge" })
@@ -101,14 +101,14 @@ export const Trash = Html.component({
       $.model.busy !== null || $.model.items === null
         ? $.model
         : $.evolve({ busy: item.id, failed: null, notice: null }).run(
-            TrashChange.make({ ownerId: $.props.ownerId, id: item.id, action: restoreAction(item), restored: true })
+            TrashChange.make({ ownerId: $.props.ownerId, id: item.id, eventId: item.trash.eventId, restored: true })
           ),
     ClickedPurge: ($, { item }) => ($.model.busy === null && $.model.items !== null ? $.evolve({ confirm: item }) : $.model),
     ConfirmedPurge: ($) => {
       const item = $.model.confirm
       if (item === null || $.model.busy !== null) return $.model
       return $.evolve({ confirm: null, busy: item.id, failed: null, notice: null }).run(
-        TrashChange.make({ ownerId: $.props.ownerId, id: item.id, action: purgeAction(item), restored: false })
+        TrashChange.make({ ownerId: $.props.ownerId, id: item.id, eventId: item.trash.eventId, restored: false })
       )
     },
     CancelledPurge: ($) => $.evolve({ confirm: null }),

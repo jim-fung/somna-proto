@@ -62,20 +62,18 @@ export const paragraphs = (body: string): ReadonlyArray<string> =>
   body.split(/\n\s*\n/).map((part) => part.trim()).filter((part) => part !== "")
 
 const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
-const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" })
-const olderDayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" })
+const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" })
 const weekdayFormat = new Intl.DateTimeFormat("en-GB", { weekday: "long" })
 
 /** Local wall-clock `HH:MM`. */
 export const formatTime = (epochMillis: number): string => timeFormat.format(new Date(epochMillis))
 
-/** `17 December` in the device's time zone. */
-export const formatDay = (epochMillis: number): string =>
-  (new Date(epochMillis).getFullYear() === new Date().getFullYear() ? dayFormat : olderDayFormat).format(epochMillis)
+/** Include the year even when replaying the view in another calendar year. */
+export const formatDay = (epochMillis: number): string => dayFormat.format(epochMillis)
 
 export const formatWeekday = (epochMillis: number): string => weekdayFormat.format(new Date(epochMillis))
 
-/** `17 December · 05:12`. */
+/** `17 Dec 2026 · 05:12`. */
 export const formatStamp = (epochMillis: number): string =>
   `${formatDay(epochMillis)} · ${formatTime(epochMillis)}`
 

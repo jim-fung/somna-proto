@@ -126,7 +126,7 @@ export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonl
           ? "Checking sync…"
           : state.media.some((m) => !m.ready && !m.expired)
           ? "Journal synced · Audio pending"
-          : `Synced at ${formatWhen(state.lastChecked)}`
+          : `Synced at ${formatTime(state.lastChecked)}`
       }
   }
 }
@@ -143,15 +143,8 @@ export const countChanges = (count: number): string => count === 1 ? "1 change" 
 
 export const countConflicts = (count: number): string => count === 1 ? "1 change needs your decision" : `${count} changes need your decision`
 
-/** `17:02` today, else `17 December · 05:12`. Empty when there is no time. */
-export const formatWhen = (epochMillis: number): string => {
-  if (!(epochMillis > 0)) return ""
-  const then = new Date(epochMillis)
-  const now = new Date()
-  const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth() &&
-    then.getDate() === now.getDate()
-  return today ? formatTime(epochMillis) : formatStamp(epochMillis)
-}
+/** An absolute time stays meaningful in saved receipts and after an offline restart. */
+export const formatWhen = (epochMillis: number): string => epochMillis > 0 ? formatStamp(epochMillis) : ""
 
 export const formatBytes = (bytes: number): string =>
   bytes < 1024 ? `${bytes} B`

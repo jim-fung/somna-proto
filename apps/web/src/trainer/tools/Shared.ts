@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { Command } from "effect/ui"
 import { Dream } from "../../domain/Dream.ts"
 import { Technique, TrainingItem, TrainingRecord } from "../../../../../packages/domain/src/training.ts"
@@ -14,12 +14,21 @@ export const ToolProps = Schema.Struct({
 })
 export type ToolProps = typeof ToolProps.Type
 
-/** A new identity for one action, timed when it happened. */
-export const action = (kind: TrainingItem["kind"], technique: Technique, at: number): TrainingItem => ({
-  id: crypto.randomUUID(),
+/** A new identity for one action, minted with its moment inside a command, never in a transition. */
+export class NewAction extends Command.Service<NewAction>()("somna/trainer/NewAction", {
+  success: Schema.Struct({ id: Schema.String, at: Schema.Number })
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(() =>
+    Effect.sync(() => ({ id: crypto.randomUUID(), at: Date.now() }))
+  ))
+}
+
+/** A new action from minted facts: the identity and the moment come with it. */
+export const action = (kind: TrainingItem["kind"], technique: Technique, id: string, at: number): TrainingItem => ({
+  id,
   kind,
   at,
-  updatedAt: Date.now(),
+  updatedAt: at,
   technique
 })
 
@@ -28,14 +37,17 @@ export const live = (records: ReadonlyArray<TrainingRecord>, dreams: ReadonlyArr
   liveItems(records, dreams)
 
 /**
- * One write for one action, through the trainer's save command. The caller's
+ * One write for one action, through the trainer's record command. The caller's
  * message says whether it was saved; a failure keeps the person's input.
  */
-export const saveItems = <Msg>(ownerId: string, items: ReadonlyArray<TrainingItem>, done: (saved: boolean) => Msg) =>
-  SaveTraining.make({ ownerId, items: [...items], resolve: false }).pipe(
-    Command.map((result) => done(result._tag === "Saved"))
-  )
+const writeItems = (revise: boolean) =>
+  <Msg>(ownerId: string, items: ReadonlyArray<TrainingItem>, done: (saved: boolean) => Msg) =>
+    SaveTraining.make({ ownerId, items: [...items], resolve: false, revise }).pipe(
+      Command.map((result) => done(result._tag === "Saved"))
+    )
 
+export const saveItems = writeItems(false)
+export const reviseItems = writeItems(true)
 export const saveLayer = SaveTraining.layer
 
 /** `03:12` in this device's time zone. */
