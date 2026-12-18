@@ -2,7 +2,7 @@ import { Labels } from "../tags/Labels.ts"
 import { DateTime, Effect, Layer, Schema } from "effect"
 import { CircleAlert, Check, ChevronRight, Moon, Pencil, Plus, Tag as TagIcon, Mic } from "lucide"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Head, Router, UiSchema } from "effect/ui"
+import { Command, Component, Head, Query, Router, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Landscape, Reflection, Notice, Sheet, Spinner, TextArea, Theme } from "../../../../packages/ui/src/index.ts"
 import {
@@ -22,6 +22,9 @@ import { Journal, JournalCode, certainlyNotCommitted, describeCode } from "../jo
 import { ProbeJournal } from "../journal/Queries.ts"
 import { TagPicker } from "../journal/TagPicker.ts"
 import { Questions } from "../trainer/Questions.ts"
+import { journal as device } from "../../../../packages/database/browser/index.ts"
+import { localChange } from "../sync/Runtime.ts"
+import { syncStates } from "../sync/Shared.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 
@@ -122,6 +125,7 @@ class CheckKeep extends Command.Service<CheckKeep>()("somna/capture/Check", {
     const journal = yield* Journal
     return ({ ownerId, operationId }) =>
       journal.lookup(ownerId, operationId).pipe(
+        Effect.tap(dream => Effect.sync(() => { if (dream) localChange(ownerId, dream.id) })),
         Effect.match({
           onSuccess: (dream) => CapturePageMessage.CheckedKeep({ dream }),
           onFailure: () => CapturePageMessage.FailedCheck()
@@ -129,6 +133,37 @@ class CheckKeep extends Command.Service<CheckKeep>()("somna/capture/Check", {
       )
   }))
 }
+
+// Reuse the read-only local inventory so wake capture never opens audio, notes or transcripts.
+class DraftCount extends Query.Service<DraftCount>()("somna/capture/DraftCount", {
+  args: { ownerId: Schema.String }, success: Schema.NullOr(Schema.Number), staleTime: 0, idleTimeToLive: 0,
+  tags: [JournalTag]
+}) {
+  static readonly layer = this.toLayer(({ ownerId }) => Effect.tryPromise(() => device.clearPreview(ownerId)).pipe(
+    Effect.match({ onSuccess: inventory => inventory.drafts, onFailure: () => null })
+  ))
+}
+
+const ReceiptState = Schema.Literals(["checking", "waiting", "current", "conflict", "auth"])
+
+const SavedSync = Html.component({
+  name: "SavedDreamSync", props: Schema.Struct({ ownerId: Schema.String, id: Schema.String }),
+  model: ReceiptState, message: ReceiptState, restore: false
+}).make({
+  init: () => "checking",
+  update: (_, state) => state,
+  subscriptions: ({ props }) => [syncStates(props.ownerId, state =>
+    state.conflicts.some(op => op.id === props.id) ? "conflict"
+      : state.pendingIds === undefined ? "checking"
+      : !state.pendingIds.includes(props.id) ? "current"
+      : state.phase === "auth" ? "auth" : "waiting")],
+  view: (h, state) => h.p.class("saved-meta").attr("role", "status").children(
+    state === "checking" ? "Checking this dream’s sync status…"
+    : state === "current" ? "No changes waiting for this dream."
+    : state === "conflict" ? h.a.attr("href", AppRoute.Settings.href()).children("Review conflicting versions in Settings")
+    : state === "auth" ? h.a.attr("href", AppRoute.SignIn.href()).children("Sign in to sync this dream")
+    : "This dream is waiting to sync.")
+})
 
 const hasContent = (text: string, tags: ReadonlyArray<string>): boolean => text.trim() !== "" || tags.length > 0
 const canKeep = (text: string, tags: ReadonlyArray<string>): boolean =>
@@ -158,7 +193,11 @@ export const CapturePage = Html.component({
   reads: { preferences: PreferencesProvider },
   // A reload starts at home; a half-written dream is never restored as if kept.
   restore: false,
-  queries: { ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) } }
+  queries: {
+    ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) },
+    drafts: { query: DraftCount, args: ({ props, model }) =>
+      model.phase._tag === "Home" && model.save === null ? { ownerId: props.ownerId } : undefined }
+  }
 }).make({
   init: () => home,
   update: {
@@ -252,6 +291,11 @@ export const CapturePage = Html.component({
           Button(h, { variant: "tonal", size: "lg", class: "mn-capture-action", onPress: CapturePageMessage.RequestedComposer({ focus: true }) }).children(Icon(h, Pencil), "Type"),
           Button(h, { variant: "tonal", size: "lg", class: "mn-capture-action", onPress: CapturePageMessage.RequestedComposer({ focus: false }) }).children(Icon(h, TagIcon), "Tags")
         ),
+        AsyncResult.isSuccess(h.queries.drafts) && h.queries.drafts.value !== 0 &&
+          h.a.class("quiet-link").attr("href", AppRoute.ReviewQueue.href()).children(
+            Icon(h, ChevronRight), h.queries.drafts.value === null ? "Check voice drafts"
+              : h.queries.drafts.value === 1 ? "Review 1 local voice draft" : `Review ${h.queries.drafts.value} local voice drafts`
+          ),
         h.a.class("quiet-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ChevronRight), "Open Logbook")
       )
 
@@ -262,6 +306,7 @@ export const CapturePage = Html.component({
         h.div.class("saved-text").children(words.map((line) => h.p.children(line))),
         dream.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: h.props.ownerId, tags: dream.tags } }),
         h.span.class("saved-meta").children(formatStamp(dream.createdAt)),
+        SavedSync(h, { key: "sync:" + dream.id, props: { ownerId: h.props.ownerId, id: dream.id } }),
         Questions(h, { key: "questions:" + dream.id, props: { ownerId: h.props.ownerId, dream } }),
         h.div.class("saved-actions").children(
           Button(h, { variant: "tonal", onPress: CapturePageMessage.ClickedNewDream() }).children(Icon(h, Plus), "New dream"),
@@ -382,6 +427,6 @@ export const CapturePage = Html.component({
   }
 }).pipe(
   Component.provide(
-    Layer.mergeAll(BeginCapture.layer, KeepDream.layer, CheckKeep.layer).pipe(Layer.provide(Journal.layer))
+    Layer.mergeAll(BeginCapture.layer, KeepDream.layer, CheckKeep.layer, DraftCount.layer).pipe(Layer.provide(Journal.layer))
   )
 )

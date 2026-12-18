@@ -52,6 +52,7 @@ class Coordinator {
   private socket: WebSocket | null = null
   private work: AbortController | null = null
   private analysis: AbortController | null = null
+  private localRevision = 0
   private again = false
   private failures = 0
   private readonly lastReceiptCheck = new Map<string, number>()
@@ -108,6 +109,10 @@ class Coordinator {
   }
 
   touch(id?: string) {
+    if (id) {
+      this.localRevision++
+      this.show({ pendingIds: [...new Set([...(this.status.pendingIds ?? []), id])] })
+    }
     if (id && id === this.status.transferring) this.work?.abort()
     this.wake()
   }
@@ -131,6 +136,7 @@ class Coordinator {
   }
 
   private async snapshot() {
+    const revision = this.localRevision
     const state: ReplicaState = await replica.state(this.owner)
     if (!this.scope.signal.aborted) {
       clearTimeout(this.expiry)
@@ -145,7 +151,12 @@ class Coordinator {
     const training = await trainingState(this.owner)
     if (!this.scope.signal.aborted) releaseReadable()
     const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
-    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media, conflicts: state.conflicts, wipes: state.wipes })
+    this.show({
+      clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length,
+      // A save may have committed between the two asynchronous reads.
+      ...(revision === this.localRevision ? { pendingIds: state.pending.map(op => op.id) } : {}),
+      media, conflicts: state.conflicts, wipes: state.wipes
+    })
     return state
   }
 

@@ -45,9 +45,9 @@ const StatusReply = Schema.Struct({
 /** A worker that cannot answer in this time confirms nothing. */
 const STATUS_TIMEOUT_MS = 5000
 
-const isHomeScreen = (): boolean =>
-  window.matchMedia("(display-mode: standalone)").matches ||
-  (navigator as Navigator & { readonly standalone?: boolean | undefined }).standalone === true
+export const isHomeScreen = (): boolean =>
+  typeof window !== "undefined" && (window.matchMedia("(display-mode: standalone)").matches ||
+  (navigator as Navigator & { readonly standalone?: boolean | undefined }).standalone === true)
 
 const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (repair: boolean): Effect.fn.Return<
   typeof FilesCheck.Type
@@ -147,8 +147,11 @@ const describeStorage = (storage: typeof StorageState.Type): string => {
 
 const describeReadiness = (model: OfflineStatusModel): string => {
   if (model.files.state === "pending" || model.storage === "pending") return "Keep Somna open while we check."
+  if (model.mode === "browser") {
+    return "These checks apply to this tab. Open Somna from the home screen and repeat them before relying on offline access."
+  }
   if (model.files.state === "confirmed" && model.storage === "ready") {
-    return "Before relying on offline access, close Somna and reopen it in airplane mode."
+    return "The installed app passed both checks. Close Somna and reopen it in airplane mode before your first night."
   }
   return "Offline access is not confirmed on this device yet."
 }
@@ -181,7 +184,7 @@ export const OfflineStatus = Html.component({
       model.mode !== "pending" && h.p.class("settings-help").children(
         model.mode === "homeScreen"
           ? "Opened from the home screen."
-          : "Opened in a browser tab. Check again in the home screen app after installing."
+          : "Opened in a browser tab."
       ),
       h.p.class("settings-help").children(describeFiles(model)),
       model.files.waiting && h.p.class("settings-help").children(

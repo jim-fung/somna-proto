@@ -18,6 +18,7 @@ import {
 import { registerDevice } from "../account/Devices.ts"
 import { CleanupNotice } from "../account/CleanupNotice.ts"
 import { DismissOutcome, ReadSignOut, RetrySignOut, SignOutNotice, rememberSession } from "../account/SignOutState.ts"
+import { isHomeScreen } from "../install/OfflineStatus.ts"
 import { AppRoute } from "../routes.ts"
 
 const Step = UiSchema.TaggedEnum({
@@ -41,7 +42,9 @@ const Info = Schema.Literals(["unverified", "codeSent", "passwordReset"])
 
 type Kids = View.Children<typeof AuthPageMessage.Type, never>
 
+const Phone = Schema.Literals(["android", "iphone"])
 const AuthPageModel = Schema.Struct({
+  launch: Schema.NullOr(Schema.Literals(["choose", ...Phone.literals, "installed"])),
   step: Step,
   email: Schema.String,
   password: Secret,
@@ -61,6 +64,7 @@ const empty = Redacted.make("")
 
 const blank = (step: typeof Step.Type, email: string): AuthPageModel => ({
   step,
+  launch: null,
   email,
   password: empty,
   code: empty,
@@ -73,6 +77,8 @@ const blank = (step: typeof Step.Type, email: string): AuthPageModel => ({
 })
 
 export const AuthPageMessage = UiSchema.TaggedEnum({
+  ChosePhone: { phone: Phone },
+  ContinuedInBrowser: {},
   UpdatedEmail: { email: Schema.String },
   UpdatedPassword: { password: Secret },
   UpdatedCode: { code: Secret },
@@ -250,8 +256,13 @@ const handOver = ($: HandOver, account: Account) => {
  * that has signed in.
  */
 export const AuthPage = AuthPageDef.make({
-  init: () => blank(Step.SignIn(), ""),
+  init: $ => ({
+    ...blank(Step.SignIn(), ""),
+    launch: $.props.resume || $.props.redirect ? null : isHomeScreen() ? "installed" : "choose"
+  }),
   update: {
+    ChosePhone: ($, { phone }) => $.evolve({ launch: phone }),
+    ContinuedInBrowser: $ => $.evolve({ launch: null }),
     UpdatedEmail: ($, { email }) => $.evolve({ email, error: null }),
     UpdatedPassword: ($, { password }) => $.evolve({ password, error: null }),
     UpdatedCode: ($, { code }) => $.evolve({ code, error: null }),
@@ -358,11 +369,51 @@ export const AuthPage = AuthPageDef.make({
     CancelledSwitch: ($) =>
       $.model.switching === null ? $.model : $.set(blank(Step.SignIn(), "")).run(EndSession.make())
   },
-  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Sign in")],
+  head: ({ props, model }) => [Head.title(props.theme === "midnight" || model.launch ? "Somna" : "Sign in")],
   view: (h, model) => {
     const step = model.step._tag
     const busy = model.submitting
     const address = model.email.trim()
+
+    const hero = !h.props.resume && h.div.class("auth-hero").children(
+      Landscape(h, h.props.theme),
+      Reflection(h, { class: "auth-mark" }),
+      h.span.class("wordmark").children("Somna")
+    )
+    // A home-screen launch, account lock or explicit sign-in skips the public guide.
+    if (model.launch && model.launch !== "installed" && h.reads.access.generation === 0 && !h.props.redirect && !h.props.resume) {
+      const android = model.launch === "android"
+      return h.div.class("page page-auth").children(
+        h.div.class("auth-card").children(hero,
+          h.div.class("auth-body").children(
+            CleanupNotice(h, {}),
+            SignOutNotice(h, {}),
+            h.h1.class("auth-title").children("Install Somna"),
+            h.p.class("auth-sub").children("Keep your dream journal a tap away. Choose your phone to see how to install it."),
+            h.div.class("capture-actions").children(
+              Button(h, { variant: android ? "primary" : "tonal", onPress: AuthPageMessage.ChosePhone({ phone: "android" }) })
+                .attr("aria-pressed", android ? "true" : "false").children("Android"),
+              Button(h, { variant: model.launch === "iphone" ? "primary" : "tonal", onPress: AuthPageMessage.ChosePhone({ phone: "iphone" }) })
+                .attr("aria-pressed", model.launch === "iphone" ? "true" : "false").children("iPhone")
+            ),
+            model.launch !== "choose" && h.div.class("auth-form").attr("role", "status").children(
+              h.h2.class("settings-title").children(android ? "Chrome on Android" : "Safari on iPhone"),
+              h.ol.class("help-steps").children(
+                h.li.children(android ? "Open this page in Chrome." : "Open this page in Safari."),
+                h.li.children(android
+                  ? "Open the browser menu. Choose Install app or Add to Home screen, then confirm."
+                  : "Tap Share, then Add to Home Screen. Leave Open as Web App on if shown, then tap Add."),
+                h.li.children("Launch Somna from the new icon and sign in online."),
+                h.li.children("In Settings, check Offline access for both app files and journal storage.")
+              ),
+              h.p.class("auth-fine").children("Missing an option? Open this page outside the chat or social app. Keep your browser data intact.")
+            ),
+            Button(h, { variant: "ghost", onPress: AuthPageMessage.ContinuedInBrowser() }).children("Continue in browser"),
+            h.a.class("quiet-link").attr("href", AppRoute.Help.href()).children("Privacy, account and install help")
+          )
+        )
+      )
+    }
 
     const field = (options: Parameters<typeof TextField<typeof AuthPageMessage.Type>>[1]) => TextField(h, options)
 
@@ -478,7 +529,9 @@ export const AuthPage = AuthPageDef.make({
         case "ResetCode":
           return `If ${address} has an account, use the latest code within 10 minutes. Resetting ends all sessions.`
         default:
-          return h.props.resume ? "Sign in with the same account to sync changes saved on this device." : "Sign in to open your journal on this phone."
+          return h.props.resume ? "Sign in with the same account to sync changes saved on this device."
+            : model.launch === "installed" ? "Opened from the home screen. Sign in online, then check Offline access in Settings."
+            : "Sign in to open your journal on this phone."
       }
     })()
 
@@ -490,11 +543,7 @@ export const AuthPage = AuthPageDef.make({
 
     return h.div.class("page page-auth").children(
       h.div.class("auth-card").children(
-        !h.props.resume && h.div.class("auth-hero").children(
-          Landscape(h, h.props.theme),
-          Reflection(h, { class: "auth-mark" }),
-          h.span.class("wordmark").children("Somna")
-        ),
+        hero,
         h.div.class("auth-body").children(
           CleanupNotice(h, {}),
           // How access ended, in its own words: a sign-out still waiting on the server, one completed, a lock, an expiry.

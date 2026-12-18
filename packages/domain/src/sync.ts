@@ -71,6 +71,8 @@ export const SyncStatus = Schema.Struct({
   clockUncertain: Schema.optionalKey(Schema.Boolean),
   phase: Schema.Literals(["checking", "offline", "auth", "failed", "current"]),
   pending: Count, lastChecked: Count, policy: DownloadPolicy,
+  // Local journal IDs only. Absent until the coordinator reads the device outbox.
+  pendingIds: Schema.optionalKey(Schema.Array(Id)),
   wipes: Schema.Array(LocalWipe), reports: Schema.Array(WipeReport),
   media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord), message: Schema.String, transferring: Schema.String
 })

@@ -11,7 +11,43 @@ import { JournalPage } from "../journal/Queries.ts"
 import { failureText, localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
 import { Recordings } from "../review/Recordings.ts"
+import { syncStates } from "../sync/Shared.ts"
 import { SyncBadge } from "../sync/Views.ts"
+
+const RemovalSummary = Schema.Struct({ total: Schema.Number, waiting: Schema.Number, unconfirmed: Schema.Number })
+
+/** A wipe stays visible after its original recording disappears from the review list. */
+const AudioRemovals = Html.component({
+  name: "AudioRemovals", props: Schema.Struct({ ownerId: Schema.String }),
+  model: RemovalSummary, message: RemovalSummary, restore: false
+}).make({
+  init: () => ({ total: 0, waiting: 0, unconfirmed: 0 }),
+  update: (_, summary) => summary,
+  subscriptions: ({ props }) => [syncStates(props.ownerId, ({ wipes, reports }) => {
+    const receipts = new Map(reports.map(report => [report.id, report]))
+    let waiting = 0, unconfirmed = 0
+    for (const wipe of wipes) {
+      const report = receipts.get(wipe.id)
+      if (wipe.pending) waiting++
+      else if (!wipe.local || !report || report.server !== "removed" || report.backup === "pending" ||
+        report.devices.some(device => !device.confirmedAt)) unconfirmed++
+    }
+    return { total: wipes.length, waiting, unconfirmed }
+  })],
+  view: (h, model) => model.total === 0 ? h.span.attr("hidden", "") :
+    h.details.class("sy-version").children(
+      h.summary.class("sy-version-summary").children(
+        h.span.class("sy-version-title").children("Audio removals"),
+        h.span.class("sy-version-time").children(model.waiting ? `${model.waiting} waiting to sync`
+          : model.unconfirmed ? `${model.unconfirmed} unconfirmed` : "View receipts")
+      ),
+      h.div.class("sy-version-body").children(
+        model.waiting > 0 && h.p.class("settings-help").children("Open Somna online to send pending removals."),
+        model.unconfirmed > 0 && h.p.class("settings-help").children("Some removal receipts are incomplete. An offline device may still hold a copy."),
+        h.a.class("quiet-link").attr("href", AppRoute.Settings.href()).children("Settings → Sync → Audio removal receipts")
+      )
+    )
+})
 
 const LogbookMessage = UiSchema.TaggedEnum({
   ClickedPage: { page: Schema.Number },
@@ -91,6 +127,7 @@ export const LogbookPage = Html.component({
         status.offline && AsyncResult.isFailure(h.queries.ready) &&
           h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
         SyncBadge(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
+        AudioRemovals(h, { key: "removals", props: { ownerId: h.props.ownerId } }),
         Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
         (model.search || result && result.total > 0) && h.div.class("log-search").children(
           h.button.class("quiet-link", "log-search-toggle")
