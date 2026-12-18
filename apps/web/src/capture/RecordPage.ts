@@ -44,7 +44,8 @@ export const RecordPageMessage = UiSchema.TaggedEnum({
   Slide: { pointerId: Schema.Number, y: Schema.Number },
   Release: { pointerId: Schema.Number, y: Schema.Number, cancelled: Schema.Boolean },
   LiveConsent: { open: Schema.Boolean },
-  LivePreview: { id: Schema.String, words: Schema.NullOr(Schema.String) },
+  ResumePreview: {},
+  LivePreview: { id: Schema.String, interval: Schema.Int, words: Schema.NullOr(Schema.String) },
   StopPreview: {},
   CancelledRequest: {},
   Started: { id: Schema.String, mime: Schema.String, startedAt: Schema.Number, request: Schema.String },
@@ -152,6 +153,7 @@ const home = {
   held: null,
   consent: false,
   live: false,
+  interval: 0,
   preview: "",
   notice: "",
   tags: [] as Array<string>,
@@ -172,6 +174,7 @@ const RecordPageModel = Schema.Struct({
   held: Schema.NullOr(Schema.Struct({ pointerId: Schema.Number, y: Schema.Number })),
   consent: Schema.Boolean,
   live: Schema.Boolean,
+  interval: Schema.Int,
   preview: Schema.String,
   notice: Schema.String,
   tags: Schema.Array(Schema.String),
@@ -245,10 +248,15 @@ export const RecordPage = Html.component({
 }).make({
   init: () => home,
   update: {
-    LiveConsent: ($, { open }) => $.model.phase._tag === "Idle" && !$.model.rehearsing ? $.evolve({ consent: open }) : $.model,
-    LivePreview: ($, { id, words }) => {
+    LiveConsent: ($, { open }) =>
+      ($.model.phase._tag === "Idle" && !$.model.rehearsing ||
+        $.model.phase._tag === "Recording" && $.model.interval > 0 && !$.model.live)
+        ? $.evolve({ consent: open }) : $.model,
+    ResumePreview: $ => $.model.phase._tag === "Recording" && $.model.interval > 0 && !$.model.live && $.model.consent
+      ? $.evolve({ live: true, interval: $.model.interval + 1, consent: false, notice: "" }) : $.model,
+    LivePreview: ($, { id, interval, words }) => {
       const { phase, live } = $.model
-      if (!live || phase._tag !== "Recording" || id !== phase.id) return $.model
+      if (!live || phase._tag !== "Recording" || id !== phase.id || interval !== $.model.interval) return $.model
       return words === null
         ? $.evolve({ live: false, notice: "Live text stopped. Recording continues locally. Missed audio won't be sent automatically." })
         : $.evolve({ preview: words })
@@ -257,7 +265,7 @@ export const RecordPage = Html.component({
     RequestedStart: ($, { live }) => {
       if ($.model.phase._tag !== "Idle" || $.model.rehearsing || (live && !$.model.consent)) return $.model
       const request = crypto.randomUUID()
-      return $.set({ ...home, request, live, phase: Phase.Requesting(), tags: $.model.tags }).run(
+      return $.set({ ...home, request, live, interval: live ? 1 : 0, phase: Phase.Requesting(), tags: $.model.tags }).run(
         StartCapture.make({ ownerId: $.props.ownerId, tags: normalizeTags($.model.tags), live, request }))
     },
     Hold: ($, { pointerId, y }) => {
@@ -373,8 +381,8 @@ export const RecordPage = Html.component({
   subscriptions: ({ model, props }) => [
     captureEvents(eventToMessage),
     model.live && model.phase._tag === "Recording" &&
-      livePreview(props.ownerId, model.phase.id, model.phase.mime, (words) =>
-        RecordPageMessage.LivePreview({ id: model.phase._tag === "Recording" ? model.phase.id : "", words })),
+      livePreview(props.ownerId, model.phase.id, model.phase.mime, model.phase.startedAt, model.interval, model.preview, (words) =>
+        RecordPageMessage.LivePreview({ interval: model.interval, id: model.phase._tag === "Recording" ? model.phase.id : "", words })),
     model.phase._tag === "Stopping" && Router.blocked("record-stop"),
     model.phase._tag === "Recording" && captureClock((elapsedMs) => RecordPageMessage.Ticked({ elapsedMs })),
     HtmlSubscription.onVisibility((visible) => (visible ? undefined : RecordPageMessage.WentHidden())),
@@ -521,6 +529,8 @@ export const RecordPage = Html.component({
             onPress: RecordPageMessage.ToggledRehearsal(),
             disabled: model.held !== null
           }).children(model.rehearsing ? "Done rehearsing" : "Rehearse the gesture"),
+        phase._tag === "Recording" && !model.live && model.interval > 0 &&
+          Button(h, { variant: "ghost", onPress: RecordPageMessage.LiveConsent({ open: true }) }).children("Resume live text…"),
         phase._tag === "Recording" && model.live &&
           h.div.class("vc-live").children(
             h.p.attr("aria-live", "polite").children(model.preview.length > 88
@@ -536,13 +546,15 @@ export const RecordPage = Html.component({
       phase._tag === "Idle" && !notice && h.section.class("vc-quiet").children(back),
       model.consent ? Sheet(h, {
         open: true,
-        title: "Transcribe as you speak?",
+        title: phase._tag === "Recording" ? "Resume live transcription?" : "Transcribe as you speak?",
         description: "For this recording only, Somna will send short audio clips to Whisper on the Somna server while you speak, before you save. Tone detection stays off.",
         onRequestClose: () => RecordPageMessage.LiveConsent({ open: false }),
         children: [
           h.p.class("vr-note").children("Text appears about every six seconds and may miss words. The preview stays with the draft. If live text stops, recording continues locally."),
-          h.p.class("vr-note").children("Discarding can't recall clips already sent. MP4 decoding may use a temporary file. No outside service receives your audio."),
-          Button(h, { variant: "primary", onPress: RecordPageMessage.RequestedStart({ live: true }) }).children("Start live recording"),
+          h.p.class("vr-note").children("Earlier gaps stay on this phone until you choose Keep. Discarding can't recall clips already sent. MP4 decoding may use a temporary file. Check live activity in the Logbook."),
+          phase._tag === "Recording"
+            ? Button(h, { variant: "primary", onPress: RecordPageMessage.ResumePreview() }).children("Send new clips only")
+            : Button(h, { variant: "primary", onPress: RecordPageMessage.RequestedStart({ live: true }) }).children("Start live recording"),
           Button(h, { variant: "quiet", onPress: RecordPageMessage.LiveConsent({ open: false }) }).children("Cancel")
         ]
       }) : Sheet(h, {

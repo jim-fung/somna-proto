@@ -1,18 +1,21 @@
 import { Effect, Queue, Schema, Stream } from "effect"
 import { Subscription } from "effect/ui"
 import { VoiceCaptureService } from "../../../../packages/audio/browser/index.ts"
+import { voice } from "../../../../packages/database/browser/voice.ts"
+import { VOICE_CONSENT, voiceRecipient } from "../../../../packages/domain/src/processing.ts"
 import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
 import { requireOwner, send } from "../review/Analysis.ts"
 import { beginHistory } from "./LiveHistory.ts"
 
-const Grant = Schema.Struct({ token: Schema.String.check(Schema.isUUID(4)) })
+const Uuid = Schema.String.check(Schema.isUUID(4))
+const Grant = Schema.Struct({ token: Uuid, attempt: Uuid, until: Schema.Int })
 const Frame = Schema.Struct({ sequence: Schema.Int, transcript: Schema.NullOr(Schema.String) })
 const Closed = Schema.Struct({ closed: Schema.Literal(true), frames: Schema.Int })
 const windowMs = 6_000
 
 /** Borrow the active track. A separate encoder makes each window independently
  * decodable. Stopping the preview must never stop or restart the local recorder. */
-function listen(ownerId: string, id: string, mime: string, source: () => MediaStream | null,
+function listen(ownerId: string, id: string, mime: string, startedAt: number, previous: string, source: () => MediaStream | null,
   display: (value: string) => void, unavailable: () => void) {
   const controller = new AbortController()
   const { signal } = controller
@@ -22,7 +25,7 @@ function listen(ownerId: string, id: string, mime: string, source: () => MediaSt
   let recorder: MediaRecorder | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let inFlight = false
-  let words = ""
+  let words = previous
   const close = () => {
     if (signal.aborted) return
     controller.abort()
@@ -36,7 +39,7 @@ function listen(ownerId: string, id: string, mime: string, source: () => MediaSt
     void send("/api/voice/live/end", AbortSignal.timeout(5_000), {
       method: "POST", keepalive: true, headers: { ...headers, "X-Somna-Attempt": token }
     }).then((response) => {
-      if (Schema.is(Closed)(response) && response.frames === history.frames.length) history.save(true)
+      if (history && Schema.is(Closed)(response)) history.save(true)
     }).catch(() => undefined)
   }
   const fail = () => {
@@ -97,9 +100,18 @@ function listen(ownerId: string, id: string, mime: string, source: () => MediaSt
   }
   async function start() {
     active()
-    history = beginHistory(ownerId, id)
-    const grant = Schema.decodeUnknownSync(Grant)(await send("/api/voice/live/start", signal, { method: "POST", headers }))
+    const item = await voice.get(ownerId, id)
+    if (item?.state !== "draft" || !item.analysisUntil || item.analysisUntil <= Date.now()) throw new Error("No live draft")
+    active()
+    const recipient = voiceRecipient(location.origin, "transcribe")
+    const grant = Schema.decodeUnknownSync(Grant)(await send("/api/voice/live/start", signal, { method: "POST",
+      headers: { ...headers, "X-Somna-Until": String(item.analysisUntil), "X-Somna-Consent": VOICE_CONSENT,
+        "X-Somna-Recipient": recipient } }))
     token = grant.token
+    active()
+    if (grant.until !== item.analysisUntil || grant.until <= Date.now()) throw new Error("Invalid live cutoff")
+    history = beginHistory(ownerId, id, startedAt, grant.attempt, grant.until, recipient)
+    // Each grant starts a fresh encoder. No stored audio is read or replayed.
     recordWindow()
   }
   window.addEventListener("offline", fail, { signal })
@@ -109,12 +121,12 @@ function listen(ownerId: string, id: string, mime: string, source: () => MediaSt
   return close
 }
 
-export const livePreview = <M>(ownerId: string, id: string, mime: string, update: (words: string | null) => M) =>
-  Subscription.make("voice-live", [ownerId, id, mime] as const, () =>
+export const livePreview = <M>(ownerId: string, id: string, mime: string, startedAt: number, interval: number, previous: string, update: (words: string | null) => M) =>
+  Subscription.make("voice-live", [ownerId, id, mime, interval] as const, () =>
     Stream.callback<M, never, VoiceCaptureService>(Effect.fnUntraced(function*(queue) {
       const capture = yield* VoiceCaptureService
       yield* Effect.acquireRelease(Effect.sync(() =>
-        listen(ownerId, id, mime, () => capture.liveSource(id), (words) => {
+        listen(ownerId, id, mime, startedAt, previous, () => capture.liveSource(id), (words) => {
           capture.setPreview(id, words)
           Queue.offerUnsafe(queue, update(words))
         }, () => Queue.offerUnsafe(queue, update(null)))

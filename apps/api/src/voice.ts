@@ -187,15 +187,15 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       // Reserve before reading the audio. Once dispatch is possible, never
       // repeat it automatically, even if the worker vanishes without a reply.
       const dispatch = Effect.fn("VoiceApi.dispatch")(function* (request: Request, input: Omit<VoiceInput, "audio">,
-        sequence = -1, current: () => boolean = () => !request.signal.aborted, liveUntil = 0) {
+        sequence = -1, current: () => boolean = () => !request.signal.aborted, live?: { until: number; attempt: string }) {
         const who = yield* principal(request)
         const recording = request.headers.get("X-Somna-Recording") ?? ""
-        const attempt = request.headers.get("X-Somna-Attempt") ?? ""
+        const attempt = live?.attempt ?? request.headers.get("X-Somna-Attempt") ?? ""
         if (!isRecording(recording) || !isRecording(attempt)) return yield* rejection(403, "invalid_live_attempt")
         const claim = sequence === -1 ? savedClaim(request, input.mode) : {
           recording, attempt, sequence, purpose: input.mode, generation: null,
           recipient: voiceRecipient(origin, input.mode), consent: VOICE_CONSENT,
-          expires_at: liveUntil
+          expires_at: live?.until ?? 0
         }
         if (!claim) return yield* rejection(403, "stale_consent")
         const initial = sequence === -1 ? yield* ledger(() => source(who.owner, recording)) : null
@@ -277,7 +277,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       // These short-lived grants hold no sound or transcript.
       // A missed frame, timeout or lost connection requires another explicit start.
       const grants = new Map<string, {
-        ownerId: string, recording: string, until: number, deadline: number, next: number, busy: boolean,
+        ownerId: string, session: string, recording: string, attempt: string, until: number, deadline: number, next: number, busy: boolean,
         cancel: AbortController, timer: ReturnType<typeof setTimeout>
       }>()
       const end = (token: string) => {
@@ -294,22 +294,33 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         if (!isRecording(recording) || request.headers.get("X-Somna-Mode") !== "transcribe") {
           return yield* rejection(403, "invalid_live_attempt")
         }
+        const { session } = yield* principal(request)
         if (path === "/api/voice/live/start") {
+          if (request.headers.get("X-Somna-Consent") !== VOICE_CONSENT ||
+              request.headers.get("X-Somna-Recipient") !== voiceRecipient(origin, "transcribe")) {
+            return yield* rejection(403, "stale_consent")
+          }
           if (!(yield* analysis.available).transcribe) return yield* rejection(503, "transcribe_unavailable")
           if (grants.size >= 32) return yield* rejection(503, "busy")
           const until = Math.min(yield* ledger(() => jobs.cutoff(ownerId, recording)),
             Number(request.headers.get("X-Somna-Until") ?? Infinity))
           if (!Number.isSafeInteger(until) || until <= Date.now()) return yield* rejection(403, "stale_consent")
+          // The receipt identifier is safe to keep after the grant is closed.
+          // It never authorizes a frame or appears in place of the bearer token.
+          for (const [prior, held] of grants) {
+            if (held.ownerId === ownerId && held.recording === recording) end(prior)
+          }
+          const attempt = crypto.randomUUID()
           const token = crypto.randomUUID()
           grants.set(token, {
-            ownerId, recording, until, deadline: Math.min(until, Date.now() + 600_000), next: 0, busy: false,
+            ownerId, session, recording, attempt, until, deadline: Math.min(until, Date.now() + 600_000), next: 0, busy: false,
             cancel: new AbortController(), timer: expire(token)
           })
-          return jsonResponse({ token, until }, 200)
+          return jsonResponse({ token, attempt, until }, 200)
         }
         const token = request.headers.get("X-Somna-Attempt") ?? ""
         const grant = grants.get(token)
-        if (!grant || grant.ownerId !== ownerId || grant.recording !== recording) {
+        if (!grant || grant.ownerId !== ownerId || grant.session !== session || grant.recording !== recording) {
           return yield* rejection(403, "invalid_live_attempt")
         }
         if (path === "/api/voice/live/end") {
@@ -334,7 +345,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           grant.cancel.signal.addEventListener("abort", stop, { once: true })
           return Effect.sync(() => grant.cancel.signal.removeEventListener("abort", stop))
         })
-        const result = yield* dispatch(request, { mode: "transcribe", language: "auto", mime }, sequence, current, grant.until)
+        const result = yield* dispatch(request, { mode: "transcribe", language: "auto", mime }, sequence, current, grant)
           .pipe(Effect.raceFirst(ended))
         yield* authorize(request)
         if (!current()) return yield* rejection(403, "invalid_live_attempt")
