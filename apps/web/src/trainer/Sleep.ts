@@ -3,16 +3,23 @@
  *
  * Pure: nothing here reads the clock or stores anything. A dream or a practice
  * belongs to the sleep it fell in. A recorded session (a bedtime and wake time,
- * or a nap) wins over the hours configured in Settings, and a manual
- * assignment wins over both. Nothing is ever placed in two sessions.
+ * or a nap) wins over the shared sleep hours, and a manual assignment wins over
+ * both. Nothing is ever placed in two sessions.
+ *
+ * The basis of an automatic night is one choice for the whole account, so every
+ * phone groups a journal the same way: a time zone and sleep hours, kept as one
+ * item of kind `plan` with the reserved id `plan:sleep` and the values
+ * `[zone, start, end]` (see `sleepBasis`). Until the person confirms it, nights
+ * follow fixed hours of 23:00 to 07:00 on the UTC clock. The device's own zone is
+ * only how times are shown.
  *
  * Ids and conventions (also what the Sessions screen writes):
  * - A recorded session is an item of kind `session`: `at` is when sleep
  *   started, `endAt` when it ended, `note` an optional short label such as
  *   "Nap". Its id is its own and never changes.
- * - An automatic night has the id `auto:<local date the night started>`. It
- *   is derived from the calendar, so it stays the same when an earlier dream
- *   is added to the night.
+ * - An automatic night has the id `auto:<date the night started, in the basis
+ *   zone>`. It is derived from the calendar, so it stays the same when an
+ *   earlier dream is added to the night.
  * - A manual assignment is an item of kind `assignment` with `sessionId` set:
  *   `assignment:dream:<dream id>` with `dreamId`, or
  *   `assignment:practice:<practice id>`. Writing it with `deleted: true`
@@ -21,7 +28,96 @@
  */
 import type { Dream } from "../domain/Dream.ts"
 import type { TrainingItem } from "../../../../packages/domain/src/training.ts"
-import { minutesOfDay, type ClockTime, type SleepHours } from "../../../../packages/ui/src/index.ts"
+import { defaultSleepHours, minutesOfDay, type ClockTime, type SleepHours } from "../../../../packages/ui/src/index.ts"
+
+// ---- The shared basis of automatic nights ----------------------------------------------------
+
+/** The reserved id of the one item that holds the account's sleep zone and hours. */
+export const sleepBasisId = "plan:sleep"
+
+/** A time zone and sleep hours, with whether the person confirmed them. */
+export interface SleepBasis {
+  readonly zone: string
+  readonly hours: SleepHours
+  readonly confirmed: boolean
+}
+
+/** Hours of 23:00 to 07:00 on the UTC clock: the same on every device, whatever their settings. */
+export const fallbackSleepBasis: SleepBasis = { zone: "UTC", hours: defaultSleepHours, confirmed: false }
+
+const formatters = new Map<string, Intl.DateTimeFormat | null>()
+
+/** Whether the browser knows a time zone by that name. */
+export const zoneSupported = (zone: string): boolean => {
+  if (zone === "" || formatters.get(zone) === null) return false
+  if (!formatters.has(zone)) {
+    try {
+      formatters.set(zone, new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))
+    } catch {
+      formatters.set(zone, null)
+    }
+  }
+  return formatters.get(zone) != null
+}
+
+interface Wall {
+  readonly year: number
+  readonly month: number
+  /** The day of the month, 1 to 31. */
+  readonly day: number
+  readonly minutes: number
+}
+
+/** The wall clock in a zone: the calendar day and the minutes since midnight. */
+const wallOf = (zone: string, epoch: number): Wall => {
+  if (!zoneSupported(zone)) throw new RangeError("Unknown sleep zone")
+  const parts = formatters.get(zone)!.formatToParts(new Date(epoch))
+  const read = (type: string): number => Number(parts.find((part) => part.type === type)?.value)
+  return { year: read("year"), month: read("month"), day: read("day"), minutes: read("hour") * 60 + read("minute") }
+}
+
+/** The zone's offset from UTC in minutes at an instant, to the minute. */
+const offsetAt = (zone: string, epoch: number): number => {
+  const wall = wallOf(zone, epoch)
+  return Date.UTC(wall.year, wall.month - 1, wall.day, 0, wall.minutes) / 60_000 - Math.floor(epoch / 60_000)
+}
+
+/**
+ * The instant a wall-clock time names in a zone. A time the clocks skipped
+ * over is read on the earlier offset, which lands after the gap; a time the
+ * clocks repeated takes its first occurrence. Either way every device gets
+ * the same instant.
+ */
+const instantAt = (zone: string, year: number, month: number, day: number, minutes: number): number => {
+  const wall = Date.UTC(year, month - 1, day, 0, minutes)
+  const dayMs = 86_400_000
+  const earlyOffset = offsetAt(zone, wall - dayMs)
+  const lateOffset = offsetAt(zone, wall + dayMs)
+  const first = wall - earlyOffset * 60_000
+  if (earlyOffset === lateOffset || offsetAt(zone, first) === earlyOffset) return first
+  const second = wall - lateOffset * 60_000
+  return offsetAt(zone, second) === lateOffset ? second : first
+}
+
+/** The saved sleep zone and hours, or the fixed fallback when they were never confirmed or cannot be read. */
+export const sleepBasis = (items: ReadonlyArray<TrainingItem>): SleepBasis => {
+  const item = items.find((entry) => entry.id === sleepBasisId && entry.kind === "plan" && entry.deleted !== true)
+  const values = item?.values
+  if (!values || values.length !== 3 || !zoneSupported(values[0])) return fallbackSleepBasis
+  const [zone, start, end] = values
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+  if (!clock.test(start) || !clock.test(end)) return fallbackSleepBasis
+  return { zone, hours: { start, end }, confirmed: true }
+}
+
+/** The item that confirms a basis for every device. */
+export const sleepBasisItem = (basis: SleepBasis, now: number): TrainingItem => ({
+  id: sleepBasisId,
+  kind: "plan",
+  at: now,
+  updatedAt: now,
+  values: [basis.zone, basis.hours.start, basis.hours.end]
+})
 
 /** One sleep period and what fell inside it, each list in time order. */
 export interface SleepGroup {
@@ -62,35 +158,34 @@ const dayKey = (date: Date): string => `${date.getFullYear()}-${pad(date.getMont
 const local = (year: number, month: number, day: number, minutes: number): Date =>
   new Date(year, month, day, Math.floor(minutes / 60), minutes % 60)
 
-const utcOffset = (epoch: number): number => -new Date(epoch).getTimezoneOffset()
+const utcOffset = (zone: string, epoch: number): number => offsetAt(zone, epoch)
 
 /**
- * The configured sleep window around a local instant, or null when the
+ * The sleep window around an instant in the basis zone, or null when the
  * instant is outside it. A window that crosses midnight is anchored on the
  * evening it started: 03:12 belongs to the night that began at 23:00 the day
- * before. Boundaries are real instants, so a night shortened or lengthened by
- * a clock change keeps its true length.
+ * before. Boundaries are real instants, so a night shortened or lengthened by a
+ * clock change keeps its true length.
  */
-const automaticWindow = (hours: SleepHours, at: number): Window | null => {
+const nightAt = (basis: SleepBasis, year: number, month: number, day: number): Window | null => {
+  const { zone, hours } = basis
   const from = minutesOfDay(hours.start)
   const to = minutesOfDay(hours.end)
-  // Equal start and end give no sleep hours.
   if (from === to) return null
-  const date = new Date(at)
-  const minutes = date.getHours() * 60 + date.getMinutes()
-  const year = date.getFullYear()
-  const month = date.getMonth()
-  let day = date.getDate()
-  if (from > to) {
-    if (minutes < to) day -= 1
-    else if (minutes < from) return null
-  } else if (minutes < from || minutes >= to) {
-    return null
+  const start = instantAt(zone, year, month, day, from)
+  const end = instantAt(zone, year, month, from > to ? day + 1 : day, to)
+  if (end <= start) return null
+  const date = wallOf(zone, start)
+  return { id: `auto:${date.year}-${pad(date.month)}-${pad(date.day)}`, start, end, recorded: false, note: null }
+}
+
+const automaticWindow = (basis: SleepBasis, at: number): Window | null => {
+  const { year, month, day } = wallOf(basis.zone, at)
+  for (const date of [day, day - 1]) {
+    const night = nightAt(basis, year, month, date)
+    if (night && night.start <= at && at < night.end) return night
   }
-  const begins = local(year, month, day, from)
-  const ends = local(year, month, from > to ? day + 1 : day, to)
-  if (ends.getTime() <= begins.getTime()) return null
-  return { id: `auto:${dayKey(begins)}`, start: begins.getTime(), end: ends.getTime(), recorded: false, note: null }
+  return null
 }
 
 /** `dream:<id>` or `practice:<id>`: how the screen names what can be placed. */
@@ -124,14 +219,17 @@ const membersOf = (dreams: ReadonlyArray<Pick<Dream, "id" | "createdAt">>, items
  * Groups dreams and practice into sleep sessions, earliest first.
  *
  * Placement, strongest first: a manual assignment, then a recorded session
- * that contains the time, then the configured hours. A dream or practice
+ * that contains the time, then the shared sleep hours in their zone (`sleepBasis`
+ * of the same items). `hours` is kept for callers and groups nothing, so every
+ * device agrees. A dream or practice
  * outside every session is in no group; it is never forced into one.
  */
 export const sleepGroups = (
   dreams: ReadonlyArray<Pick<Dream, "id" | "createdAt">>,
   items: ReadonlyArray<TrainingItem>,
-  hours: SleepHours,
+  _hours: SleepHours,
 ): ReadonlyArray<SleepGroup> => {
+  const basis = sleepBasis(items)
   const recorded = recordedWindows(items)
   const windows = new Map<string, Window>()
   for (const window of recorded) windows.set(window.id, window)
@@ -145,7 +243,7 @@ export const sleepGroups = (
       natural.set(memberKey(member.kind, member.id), explicit.id)
       continue
     }
-    const night = automaticWindow(hours, member.at)
+    const night = automaticWindow(basis, member.at)
     if (night !== null) {
       if (!windows.has(night.id)) windows.set(night.id, night)
       natural.set(memberKey(member.kind, member.id), night.id)
@@ -171,7 +269,12 @@ export const sleepGroups = (
   for (const member of members) {
     const key = memberKey(member.kind, member.id)
     const manual = assigned.get(key)
-    // An assignment naming a session that is not there changes nothing.
+    // A correction can be the only remaining link to an automatic night.
+    if (manual && !windows.has(manual.sessionId) && /^auto:\d{4}-\d{2}-\d{2}$/.test(manual.sessionId)) {
+      const [year, month, day] = manual.sessionId.slice(5).split("-").map(Number)
+      const night = nightAt(basis, year, month, day)
+      if (night?.id === manual.sessionId) windows.set(night.id, night)
+    }
     if (manual !== undefined && windows.has(manual.sessionId)) {
       seat(member, manual.sessionId)
       continue
@@ -194,8 +297,8 @@ export const sleepGroups = (
         practiceIds: (group?.practice ?? []).map((member) => member.id),
         recorded: window.recorded,
         note: window.note,
-        offsetStart: utcOffset(window.start),
-        offsetEnd: utcOffset(window.end),
+        offsetStart: utcOffset(basis.zone, window.start),
+        offsetEnd: utcOffset(basis.zone, window.end),
       }
     })
 }
@@ -249,9 +352,14 @@ export const fromLocalInput = (value: string): number | null => {
   return Number.isNaN(epoch) ? null : epoch
 }
 
-/** The start of the configured sleep that holds `now`: today's, or yesterday's when it crosses midnight. */
+/**
+ * The start of the configured sleep that holds `now`: today's, or yesterday's
+ * when it crosses midnight. It is for the Record form only, so it goes by this
+ * device's zone, the one the form is filled in with.
+ */
 export const sleepStartNear = (hours: SleepHours, now: number): number | null => {
-  const window = automaticWindow(hours, now)
+  const zone = zoneName()
+  const window = zoneSupported(zone) ? automaticWindow({ zone, hours, confirmed: false }, now) : null
   if (window !== null) return window.start
   // Record a past interval. The prefilled end of this form is now.
   const date = new Date(now)

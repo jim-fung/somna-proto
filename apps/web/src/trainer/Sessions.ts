@@ -11,13 +11,14 @@
  * session is an item of kind `session`, a manual assignment one of kind
  * `assignment`, and clearing an assignment writes it with `deleted: true`.
  */
-import { Effect, Layer, Schema } from "effect"
-import { Command, Component, UiSchema } from "effect/ui"
+import { Effect, Layer, Schema, Stream } from "effect"
+import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { TrainingItem, TrainingRecord } from "../../../../packages/domain/src/training.ts"
 import { Button, ChoiceGroup, Notice, SleepHours, TextField } from "../../../../packages/ui/src/index.ts"
-import { Dream, formatDay, formatWeekday, headingOf } from "../domain/Dream.ts"
+import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
+import { SleepBasisTools } from "./SleepBasis.ts"
 import { saveTraining } from "./Data.ts"
 import {
   clockOf,
@@ -61,6 +62,7 @@ const Tool = UiSchema.TaggedEnum({
 type Tool = typeof Tool.Type
 
 const Model = Schema.Struct({
+  displayZone: Schema.optionalKey(Schema.String),
   tool: Schema.NullOr(Tool),
   /** What saving will do, once the correction has been checked. Null until then. */
   preview: Schema.NullOr(Schema.Array(Schema.String)),
@@ -71,6 +73,7 @@ const Model = Schema.Struct({
 type Model = typeof Model.Type
 
 const Message = UiSchema.TaggedEnum({
+  ZoneChanged: { zone: Schema.String },
   ClickedRecord: {},
   ClickedMove: { sessionId: Schema.String },
   ClickedAssign: { target: Target },
@@ -144,6 +147,9 @@ const labelOf = (target: Target, dreams: ReadonlyArray<Dream>, items: ReadonlyAr
   return [techniqueLabel(practice.technique), practice.outcome ?? ""].filter((part) => part !== "").join(" · ")
 }
 
+// Resolve the display zone when rendering, including after travel.
+const formatDay = (at: number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })
+const formatWeekday = (at: number) => new Date(at).toLocaleDateString("en-GB", { weekday: "long" })
 const instant = (epoch: number): string => `${formatWeekday(epoch)} ${formatDay(epoch)}, ${clockOf(epoch)}`
 
 /** `Wednesday 17 December, 23:00 – 07:00`, naming the second day when the session crosses midnight. */
@@ -355,7 +361,15 @@ export const Sessions = Html.component({
   restore: false
 }).make({
   init: () => closed,
+  subscriptions: () => [
+    Subscription.make("display-zone", Stream.mergeAll([
+      Stream.make(null), Stream.fromEventListener(window, "focus"), Stream.fromEventListener(document, "visibilitychange")
+    ], { concurrency: "unbounded" }).pipe(
+      Stream.filter(() => !document.hidden), Stream.map(zoneName), Stream.changes,
+      Stream.map(zone => Message.ZoneChanged({ zone }))))
+  ],
   update: {
+    ZoneChanged: ($, { zone }) => $.evolve({ displayZone: zone, preview: null }),
     ClickedRecord: ($) => {
       const now = Date.now()
       return open(Tool.Record({ start: toLocalInput(sleepStartNear($.props.hours, now) ?? now - 8 * 3_600_000), end: toLocalInput(now), label: "" }))
@@ -535,9 +549,8 @@ export const Sessions = Html.component({
     const empty = groups.length === 0 && loose.dreams.length === 0 && loose.practice.length === 0
 
     return h.section.class("ss").children(
-      h.p.class("ss-help").children(
-        `Times are in ${zoneName()}. Nights follow your sleep hours, ${hours.start} to ${hours.end}. A recorded session comes first, and a manual move before both.`
-      ),
+      SleepBasisTools(h, { key: "grouping", props: { ownerId: h.props.ownerId, records, dreams } }),
+      h.p.class("ss-help").children("Manual moves take priority over recorded sessions, then automatic nights."),
       model.notice !== null && Notice(h, { tone: "success", children: [model.notice] }),
       toolPanel,
       empty && h.p.class("ss-help").children("No sleep recorded yet. You can add a sleep period or nap at any time."),
