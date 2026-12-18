@@ -2,6 +2,14 @@
 
 **About 90% of the planned functionality is implemented in the local PWA.** Use this build with fictional data. It still needs an EU/EEA deployment review and supervised trials on Android and iPhone before anyone relies on it for a personal journal.
 
+## Daytime reminders update
+
+On 18 December 2026, the [background reminder path](../README.md#background-daytime-reminders) was exercised locally after the snapshot below. The original count remains dated to its original build.
+
+- Two isolated Chrome Canary profiles shared a disposable account and kept independent schedules. The local Bun server used synthetic subscription keys and an intercepted provider request. The real service worker received simulated push events, including one with no Somna page open.
+- Checks covered pause, skip, per-plan exclusions, offline opt-out and catch-up, repeated and late delivery, failure recovery, permission loss, subscription replacement, remote lock and sign-out. The closed-page reminder appeared once and reopening left no false missed cue.
+- External delivery remains disabled by default. A synthetic notification click could not open a new window in Canary. A live provider, delivery metadata review, installed Android and iPhone trials and real notification taps remain open.
+
 ## How to read the estimate
 
 This is an engineering estimate against the product capabilities in the revised PWA plan. I counted 52 of 57 outcomes with an integrated local path through commit `5d5b98d`. Each item separated by a bullet within a row counts once. The last column names the five outstanding outcomes. All seven exercises count individually because each has a different interaction and saved result.

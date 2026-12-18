@@ -88,7 +88,28 @@ An expired server session leaves your local journal available. Signing out expli
 
 **Trainer** includes Dream Signs, Reality Testing, Prospective Memory, MILD, Wake Back to Bed, WILD and Dream Stabilisation. Choose a routine and the frequency of optional questions. A skipped question is distinct from a negative answer. Use History to revisit practices and Sleep to adjust a suggested session. A practice only contributes to later dreams in its session. Practice can also be recorded without a dream.
 
-**Timing** keeps plans on the current installation. Fixed and bedtime-relative times, repeats, skips, timers and foreground reminders are planning tools. Keep Somna visible for cues. Set and cancel actual alarms in the phone’s Clock. A plan alone earns no practice. Background push delivery is unverified and disabled.
+**Timing** keeps plans on this installation. Keep Somna visible for in-app cues and timers. Use your phone’s Clock to set or change wake-up alarms. A cue never records practice.
+
+## Background daytime reminders
+
+Open **Trainer → Timing**. Background delivery starts off on every installation. On an eligible device, choose **Enable background reminders** and respond to the browser prompt. On iPhone, launch the [installed Home Screen app](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) first. The separate foreground notification control can be used without enrolling in push.
+
+- Clear **Include in background reminders** to keep an individual plan in the app. Timers, Wake Back to Bed and bedtime-relative suggestions never enter the push schedule.
+- The panel shows the next booked time and when bookings end. Open Somna online before that date and after changing time zones. Each booking contains at most 512 distinct times over the next eight days, capped by the session expiry. A browser subscription may end sooner. Background delivery is best effort.
+- Pause, skip and removal take effect on this device while offline. Reconnect to update the server and book new times. **Turn off background reminders** removes the subscription and schedule. Sign-out, remote lock and account closure also stop delivery. Devices must reconnect to receive a remote lock.
+- The server stores the encrypted subscription and times against the installation. It also indexes the next due time and expiry. The browser push service sees delivery metadata, including the endpoint and send time. An encrypted trigger contains a random channel and a timestamp. The service worker checks these against the current local schedule, rejects repeats and drops triggers 90 seconds old or older. The displayed text is **Somna · Time for a pause.**
+
+### Server setup and release checks
+
+The Bun API runs the scheduler. **Leave external delivery disabled until the EU/EEA review covers the whole provider route, including delivery metadata, logs, retention and operator access.** An origin allowlist enforces the operator’s selection. It cannot establish where a provider processes data.
+
+| Server setting | Use |
+| --- | --- |
+| `SOMNA_PUSH_EEA_ORIGINS` | Leave unset for the default configuration. After review, supply a comma-separated list of exact HTTPS origins without trailing slashes. The [transport](apps/api/src/reminders/push.ts) also checks the provider and endpoint. Wildcards are rejected. |
+| `SOMNA_PUSH_PRIVATE_KEY` | Keep one stable VAPID P-256 private key in server secret storage, encoded as 43 unpadded base64url characters. The API derives the public key. Rotation requires new browser enrollment. |
+| `SOMNA_PUSH_SUBJECT` | Use a monitored `mailto:` contact for the application operator. |
+
+Rebuild the client and restart the API after setup. An invalid configured key, contact or origin blocks startup. Use disposable accounts on an approved HTTPS deployment. On installed Android and iPhone, check the permission prompt, a reminder with the app closed, tapping the notification, expiry, offline opt-out and revoking a second installation. Check the [verification note](docs/v1-coverage.md#daytime-reminders-update) for what was exercised locally.
 
 ## Record, review and wipe
 
