@@ -1,6 +1,11 @@
 /**
- * Self-reflection for one saved dream: three prompts the person may answer
- * in their own words or skip. Notes are read and written only through
+ * Self-reflection for one saved dream: three personal prompts the person may
+ * answer in their own words or skip, then an optional Jungian lens of three
+ * more. The personal layer always comes first and the lens needs nothing
+ * from it. Its questions are open: no diagnosis, no set meaning, no sample
+ * wording, only the person's own life, kin, language and culture.
+ *
+ * Every prompt, on either layer, keeps its own draft and base. Notes are read and written only through
  * notes/Notes.ts, so they live beside the dream, sync with the journal and
  * are purged with it. Nothing here touches the dream itself.
  *
@@ -21,24 +26,49 @@ import {
   type NoteStamp
 } from "./Notes.ts"
 
-/** The prompts, in tab order. Waking alone offers feelings. None offers sample wording or a meaning. */
+/** The two layers, personal first. Named apart from Effect's Layer. */
+const Stratum = Schema.Literals(["personal", "lens"])
+type Stratum = typeof Stratum.Type
+const PERSONAL = ["waking", "residue", "associations"] as const
+const LENS = ["shadow", "archetypes", "ancestry"] as const
+
+/**
+ * The prompts, in tab order. Waking alone offers feelings. None offers
+ * sample wording or a meaning.
+ */
 export const PROMPTS = [
   {
-    topic: "waking", tab: "On waking", label: "Waking feelings", question: "How did you feel when you woke?",
+    layer: "personal", topic: "waking", tab: "On waking", label: "Waking feelings", question: "How did you feel when you woke?",
     hint: "Notice what stayed with you after waking.", feelings: true
   },
   {
-    topic: "residue", tab: "Day residue", label: "Day residue", question: "What from yesterday found its way into the dream?",
+    layer: "personal", topic: "residue", tab: "Day residue", label: "Day residue",
+    question: "What from yesterday found its way into the dream?",
     hint: "Day residue can be as small as a sound, a face or something you saw in passing.", feelings: false
   },
   {
-    topic: "associations", tab: "My associations", label: "My associations",
+    layer: "personal", topic: "associations", tab: "My associations", label: "My associations",
     question: "What in this dream brings something to mind for you?",
     hint: "Start with a memory, an image or a feeling of your own.", feelings: false
+  },
+  {
+    layer: "lens", topic: "shadow", tab: "Shadow", label: "Shadow",
+    question: "What, if anything, in this dream is a part of yourself you rarely show?",
+    hint: "Shadow work can begin with a part of yourself you rarely show. You decide if that idea fits.", feelings: false
+  },
+  {
+    layer: "lens", topic: "archetypes", tab: "Archetypes", label: "Archetypes",
+    question: "Is there a role in this dream, such as a guide or a stranger, that you know from stories of your own life?",
+    hint: "Name a recurring role in your own words. No role is set here for you.", feelings: false
+  },
+  {
+    layer: "lens", topic: "ancestry", tab: "Ancestry", label: "Ancestry",
+    question: "Whose stories, if any, shape what this dream brings up for you?",
+    hint: "Consider family, chosen kin, language, a place or a culture you know. You can leave this question open.", feelings: false
   }
 ] as const
 
-const Topic = Schema.Literals(["waking", "residue", "associations"])
+const Topic = Schema.Literals([...PERSONAL, ...LENS])
 type Topic = typeof Topic.Type
 
 export const reflectionKey = (topic: Topic): NoteKey => `topic:${topic}`
@@ -46,6 +76,11 @@ export const reflectionKey = (topic: Topic): NoteKey => `topic:${topic}`
 export const topicOf = (key: string): Topic | undefined =>
   PROMPTS.find((prompt) => reflectionKey(prompt.topic) === key)?.topic
 const promptOf = (topic: Topic) => PROMPTS.find((prompt) => prompt.topic === topic)!
+/** The prompts of one layer, in tab order. */
+const promptsOf = (layer: Stratum) => PROMPTS.filter((prompt) => prompt.layer === layer)
+/** Earlier notes from the personal layer only. */
+const earlierIn = (value: DreamNotes) =>
+  value.notes.filter((note) => PERSONAL.some((topic) => reflectionKey(topic) === note.key))
 
 // ---- What is read, and what is kept on screen -------------------------------------------------
 
@@ -59,17 +94,24 @@ type Draft = typeof Draft.Type
 /** A note as it was read: the revision and time a later write is built on. Null when no note existed. */
 const Stamp = Schema.NullOr(Schema.Struct({ version: Schema.Number, updatedAt: Schema.Number }))
 type Stamp = typeof Stamp.Type
-const Stamps = Schema.Struct({ waking: Stamp, residue: Stamp, associations: Stamp })
+const Stamps = Schema.Struct({ waking: Stamp, residue: Stamp, associations: Stamp, shadow: Stamp, archetypes: Stamp, ancestry: Stamp })
 
 /** The last thing the person was told about a write. */
 const Word = UiSchema.TaggedEnum({ None: {}, Saved: {}, Removed: {}, Resolved: {}, Failed: {}, Stale: {}, Invalid: {} })
 
 const Model = Schema.Struct({
-  /** The prompt being answered. Null shows the notes alone. */
+  /** The layer shown. The personal one comes first; the lens is opened on request. */
+  layer: Stratum,
+  /** The prompt being answered, always on the layer shown. Null shows the notes alone. */
   open: Schema.NullOr(Topic),
   /** Per prompt: whether these are the person's unsaved words rather than the saved note. */
-  touched: Schema.Struct({ waking: Schema.Boolean, residue: Schema.Boolean, associations: Schema.Boolean }),
-  drafts: Schema.Struct({ waking: Draft, residue: Draft, associations: Draft }),
+  touched: Schema.Struct({
+    waking: Schema.Boolean, residue: Schema.Boolean, associations: Schema.Boolean,
+    shadow: Schema.Boolean, archetypes: Schema.Boolean, ancestry: Schema.Boolean
+  }),
+  drafts: Schema.Struct({
+    waking: Draft, residue: Draft, associations: Draft, shadow: Draft, archetypes: Draft, ancestry: Draft
+  }),
   /** Per prompt: the note as it was when the draft began. Frozen, never read again at submit. */
   base: Stamps,
   busy: Schema.Boolean,
@@ -91,6 +133,8 @@ const Message = UiSchema.TaggedEnum({
   ToggledFeelings: { topic: Topic, feelings: Schema.Array(Schema.String) },
   ClickedClear: { topic: Topic },
   ClickedSkip: {},
+  ClickedLens: {},
+  ClickedPersonal: {},
   RequestedSave: {},
   ClickedRemove: {},
   CancelledRemove: {},
@@ -111,10 +155,14 @@ type At = { readonly model: Model; readonly queries: { readonly notes: Notes } }
 
 const emptyDraft = (): Draft => ({ text: "", feelings: [] })
 const init = (): Model => ({
+  layer: "personal",
   open: null,
-  touched: { waking: false, residue: false, associations: false },
-  drafts: { waking: emptyDraft(), residue: emptyDraft(), associations: emptyDraft() },
-  base: { waking: null, residue: null, associations: null },
+  touched: { waking: false, residue: false, associations: false, shadow: false, archetypes: false, ancestry: false },
+  drafts: {
+    waking: emptyDraft(), residue: emptyDraft(), associations: emptyDraft(),
+    shadow: emptyDraft(), archetypes: emptyDraft(), ancestry: emptyDraft()
+  },
+  base: { waking: null, residue: null, associations: null, shadow: null, archetypes: null, ancestry: null },
   busy: false,
   writing: null,
   stale: null,
@@ -301,6 +349,7 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
   const topic = model.open
   const locked = model.busy
   const openConflict = topic === null ? undefined : conflictIn(value, topic)
+  const earlier = earlierIn(value)
   const word = model.word._tag
   return h.div.class("tr-stack").children(
     locked && Notice(h, { tone: "info", children: [Spinner(h), "Saving on this device…"] }),
@@ -332,27 +381,61 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
         if (of === undefined) return []
         const text = [note.feelings.join(" · "), note.text].filter(Boolean).join(" · ")
         return [Button(h, { variant: "quiet", size: "sm", disabled: locked, onPress: Message.ClickedTab({ topic: of }) })
-          .children(`${promptOf(of).tab}: ${text.length > 80 ? text.slice(0, 80) + "…" : text}`)]
+          .children(`${promptOf(of).layer === "lens" ? "Jungian lens · " : ""}${promptOf(of).tab}: ${text.length > 80 ? text.slice(0, 80) + "…" : text}`)]
       })),
       value.notes.some((note) => note.pending) && h.small.children("Waiting to sync")
     ),
-    h.div.class("tr-actions").attr("role", "group").attr("aria-label", "Reflection prompt").children(
-      PROMPTS.map((prompt) => h.button.attrs({
-        type: "button", "aria-pressed": topic === prompt.topic ? "true" : "false"
-      }).class("mn-btn", "mn-btn-sm", topic === prompt.topic ? "mn-btn-tonal" : "mn-btn-ghost")
-        .disabled(locked).on("click", Message.ClickedTab({ topic: prompt.topic })).children(
-          prompt.tab,
-          value.notes.some((note) => note.key === reflectionKey(prompt.topic)) && h.span.attr("aria-hidden", "true").children(" •")
-        ))
-    ),
-    // A prompt in conflict asks for a choice first. Unsaved words wait until it is made.
-    topic === null ? []
-      : openConflict !== undefined
-        ? [conflictView(h, openConflict, locked),
-          model.touched[topic] && h.p.class("tr-note").children("Your draft is still here. Save it once you've chosen.")]
-        : [editor(h, model, topic, value)]
+    model.layer === "personal"
+      ? [
+        tabs(h, "personal", topic, value, locked),
+        // A prompt in conflict asks for a choice first. Unsaved words wait until it is made.
+        ...answer(h, model, topic, value, openConflict, locked),
+        // The lens comes after the personal prompts and is opened only on request.
+        h.div.class("tr-entry").attr("role", "group").attr("aria-label", "Jungian lens").children(
+          h.h3.children("Jungian lens"),
+          h.p.class("tr-note").children(
+            "Optional. Three open questions on shadow, archetypes and ancestry, answered in your own context."
+          ),
+          Button(h, { variant: "tonal", size: "sm", disabled: locked, onPress: Message.ClickedLens() }).children("Open the Jungian lens")
+        )
+      ]
+      : [
+        h.div.class("tr-actions").children(
+          Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedPersonal() }).children("Back to personal notes")
+        ),
+        // Read-only, and from the personal layer alone. Nothing of another kind is shown here.
+        earlier.length > 0 && h.details.children(
+          h.summary.children(`My earlier reflections (${earlier.length})`),
+          earlier.map((note) => h.blockquote.children(h.p.children(wordsOf(note))))
+        ),
+        h.p.class("tr-note").children(
+          "Optional, and yours to judge. These are open questions, not a diagnosis or a fixed meaning."
+        ),
+        tabs(h, "lens", topic, value, locked),
+        ...answer(h, model, topic, value, openConflict, locked)
+      ]
   )
 }
+
+/** The prompts of one layer as pressed buttons. */
+const tabs = (h: H, layer: Stratum, topic: Topic | null, value: DreamNotes, locked: boolean) =>
+  h.div.class("tr-actions").attr("role", "group").attr("aria-label", layer === "personal" ? "Reflection prompt" : "Perspective").children(
+    promptsOf(layer).map((prompt) => h.button.attrs({
+      type: "button", "aria-pressed": topic === prompt.topic ? "true" : "false"
+    }).class("mn-btn", "mn-btn-sm", topic === prompt.topic ? "mn-btn-tonal" : "mn-btn-ghost")
+      .disabled(locked).on("click", Message.ClickedTab({ topic: prompt.topic })).children(
+        prompt.tab,
+        value.notes.some((note) => note.key === reflectionKey(prompt.topic)) && h.span.attr("aria-hidden", "true").children(" •")
+      ))
+  )
+
+/** The open prompt, when it is on this layer: a conflict to settle first, or the editor. */
+const answer = (
+  h: H, model: Model, topic: Topic | null, value: DreamNotes, conflict: NoteConflict | undefined, locked: boolean
+) => topic === null || promptOf(topic).layer !== model.layer ? []
+  : conflict === undefined ? [editor(h, model, topic, value)]
+  : [conflictView(h, conflict, locked),
+    model.touched[topic] && h.p.class("tr-note").children("Your draft is still here. Save it once you've chosen.")]
 
 // ---- Component --------------------------------------------------------------------------------
 
@@ -372,7 +455,12 @@ export const Reflection = Html.component({
 }).make({
   init,
   update: {
-    ClickedTab: ($, { topic }) => $.model.busy ? $.model : { ...$.model, open: topic },
+    // A note reopened from My notes lands on its own layer.
+    ClickedTab: ($, { topic }) => $.model.busy ? $.model : { ...$.model, open: topic, layer: promptOf(topic).layer },
+    // The lens is optional and needs no earlier note. Drafts on both layers stay where they are.
+    ClickedLens: ($) => $.model.busy ? $.model : { ...$.model, layer: "lens", open: null, removeOpen: null, removing: null },
+    ClickedPersonal: ($) => $.model.busy ? $.model
+      : { ...$.model, layer: "personal", open: null, removeOpen: null, removing: null },
     UpdatedText: ($, { topic, text }) => $.model.busy || $.model.open !== topic ? $.model : redraft($, topic, { text }),
     ToggledFeelings: ($, { topic, feelings }) => $.model.busy || $.model.open !== topic
       ? $.model : redraft($, topic, { feelings: [...feelings] }),
