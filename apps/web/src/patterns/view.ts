@@ -12,6 +12,7 @@ import {
   countIn,
   countText,
   isoDay,
+  zoneOf,
   explain,
   matches,
   periodText,
@@ -113,6 +114,9 @@ export const filtersCard = (h: H, analysis: Analysis) => {
   const graph = eligible.length === matching.length ? analysis.graph : buildGraph(eligible, null, analysis.label)
   const filtering = selection.include.length > 0 || selection.exclude.length > 0
   const unit = selection.dataset === "sample" ? "sample" : "dream"
+  // The zone a hand-chosen range keeps: the one it was chosen in, whatever
+  // zone this device is in now.
+  const rangeZone = period.zone
   return card(
     h,
     "pattern-filters",
@@ -155,10 +159,19 @@ export const filtersCard = (h: H, analysis: Analysis) => {
               )
           })
         ),
-    note(h, "Calendar days in " + analysis.zone + ". Choose the same date twice for one day."),
+    note(
+      h,
+      rangeZone !== analysis.zone
+        ? `Dates still use ${rangeZone}. Choose a preset to count in ${analysis.zone}. Dreams near midnight may move to another day.`
+        : "Calendar days in " + analysis.zone + ". Choose the same date twice for one day."
+    ),
     ...(["first", "second"] as const).map(which => {
       const first = which === "first"
-      const dates = first ? { from: isoDay(period.from), to: isoDay(period.to) } : selection.second
+      // The dates as they were written, so a range chosen in another zone still
+      // reads as it was written there.
+      const dates = first
+        ? selection.custom ?? { from: isoDay(period.from, period.zone), to: isoDay(period.to, period.zone) }
+        : selection.second
       return h.div.class("pattern-dates").children(
         (["from", "to"] as const).map(edge => h.label.class("mn-field").children(
           h.span.class("mn-label").children((first ? "Period " : "Compare ") + edge),
@@ -398,8 +411,14 @@ export const timelineCard = (h: H, analysis: Analysis) => {
   )
 }
 
+const sourceDates = (timeZone: string) => new Intl.DateTimeFormat("en-GB", {
+  timeZone, day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
+})
+
 /** A dream in a source list, with the id its counts were traced to. */
-const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, label: (key: string) => string) => {
+const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, label: (key: string) => string,
+  dates: Intl.DateTimeFormat, group = "sources") => {
+  const id = group + ":" + dream.id
   const { title, body } = parseDream(dream.text)
   const excerpt = body.length > 140 ? `${body.slice(0, 139)}…` : body
   const sample = selection.dataset === "sample"
@@ -410,8 +429,17 @@ const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, l
         h.h3.class("entry-title").children(title !== "" ? title : headingOf(dream)),
         excerpt !== "" && h.p.class("entry-text").children(excerpt)
       )
-    : h.a.class("entry-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(
-        h.p.class("entry-meta").children(formatStamp(dream.createdAt)),
+    : h.a.class("entry-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } }))
+      .attr("data-return", id)
+      .on("click", () => {
+        const node = document.querySelector(".page-patterns .page-body")
+        const link = Array.from(node?.querySelectorAll<HTMLElement>("[data-return]") ?? []).find(el => el.dataset.return === id)
+        const expanded = Array.from(node?.querySelectorAll("details") ?? []).flatMap((el, i) => el.open ? [i] : [])
+        return PatternsMessage.FollowedSource({
+          source: { id, offset: link?.getBoundingClientRect().top ?? 0, expanded }, top: window.scrollY, zone: zoneOf()
+        })
+      }).children(
+        h.p.class("entry-meta").children(dates.format(dream.createdAt)),
         h.h3.class("entry-title").children(headingOf(dream)),
         excerpt !== "" && h.p.class("entry-text").children(excerpt)
       )
@@ -425,22 +453,27 @@ const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, l
 /** The matching dreams, or one group's, so every count can be followed to what it was made of. */
 /** Count each range against its own collection, including rows without the chosen tags. */
 export const windowsCard = (h: H, analysis: Analysis) => {
-  const { selection, windows, eligible, zone } = analysis
+  const { selection, windows, eligible } = analysis
   if (!windows) return eligible.length === 0
     ? note(h, "Share unavailable because there are no dreams in this period.") : null
   const { first, second, between } = windows
   const overlap = second.period.from <= first.period.to && first.period.from <= second.period.to
+  // Each range counts in the zone it was chosen in; the device's zone holds the presets.
+  const firstZone = first.period.zone
+  const secondZone = second.period.zone
+  const dates = [sourceDates(firstZone), sourceDates(secondZone)]
   return card(h, "pattern-windows", "Matching dreams by period",
-    note(h, [zone, selection.mode === "any" ? "Match any" : "Match all", ...selection.include.map(analysis.label), ...selection.exclude.map(key => "Exclude " + analysis.label(key))].join(" · ")),
+    note(h, [firstZone === secondZone ? firstZone : `${firstZone} · compare period in ${secondZone}`,
+      selection.mode === "any" ? "Match any" : "Match all", ...selection.include.map(analysis.label), ...selection.exclude.map(key => "Exclude " + analysis.label(key))].join(" · ")),
     note(h, overlap ? "Overlapping dates count independently in each period." :
       between === 1 ? "One intervening day excluded." : between + " intervening days excluded."),
-    ...[first, second].map(({ period, eligible, matching, share }) =>
+    ...[first, second].map(({ period, eligible, matching, share }, index) =>
       h.details.class("pattern-window").children(
         h.summary.children(periodText(period) + " · " + statLine(share)),
         h.div.class("pattern-dreams").children(eligible.map(dream =>
           h.div.key(dream.id).children(
             h.small.children(matching.includes(dream) ? "Matches" : "Outside selection"),
-            sourceRow(h, dream, selection, false, analysis.label)
+            sourceRow(h, dream, selection, false, analysis.label, dates[index], "window-" + index)
           )
         ))
       )
@@ -452,6 +485,7 @@ export const sourcesCard = (h: H, analysis: Analysis) => {
   const { selection, matching, groups } = analysis
   const name = analysis.label
   const group = selection.group === null ? undefined : groups.find((other) => other.group === selection.group)
+  const dates = sourceDates(analysis.period.zone)
   const listed = group === undefined ? matching : [...group.tagged, ...group.dreams.filter(d => !d.tags.includes(selection.focus ?? ""))]
   const unit = selection.dataset === "sample" ? "samples" : "dreams"
   const title = group === undefined
@@ -472,7 +506,7 @@ export const sourcesCard = (h: H, analysis: Analysis) => {
     ),
     listed.length === 0
       ? note(h, "Nothing to list: no dream in this period matches.")
-      : h.div.class("pattern-dreams").children(listed.map((dream) => sourceRow(h, dream, selection, group !== undefined, name))),
+      : h.div.class("pattern-dreams").children(listed.map((dream) => sourceRow(h, dream, selection, group !== undefined, name, dates))),
     group !== undefined &&
       h.div.class("pattern-actions").children(
         h.button.class("mn-btn mn-btn-ghost mn-btn-sm").on("click", PatternsMessage.ChoseGroup({ group: null })).children("Show all matching")

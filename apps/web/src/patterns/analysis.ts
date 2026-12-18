@@ -1,4 +1,5 @@
-import { formatDay, formatMonth, type Dream } from "../domain/Dream.ts"
+import { instantAt, wallOf, zoneSupported } from "../domain/Calendar.ts"
+import type { Dream } from "../domain/Dream.ts"
 import type { DreamTags } from "../journal/Queries.ts"
 import type { Group, Mode, RangeDays, Selection, Window } from "./messages.ts"
 
@@ -47,10 +48,11 @@ export const identityOf = (tags: ReadonlyArray<DreamTags>): Identity => {
 }
 
 export const DAY_MS = 86_400_000
-const shiftDay = (time: number, days: number) => {
-  const date = new Date(time)
-  date.setDate(date.getDate() + days)
-  return date.getTime()
+const shiftDay = (time: number, days: number, zone: string) => {
+  const { year, month, day } = wallOf(zone, time)
+  const shifted = instantAt(zone, year, month, day + days, 0)
+  // A date-line jump can skip a whole date. Always advance a backwards bucket.
+  return days < 0 && shifted >= time ? instantAt(zone, year, month, day + days - 1, 0) : shifted
 }
 
 /** Dreams that read as an entry: words, a tag or a voice note. */
@@ -71,12 +73,6 @@ export const sharedContent = (dream: Dream): boolean =>
  */
 export const localOnlyDream = (dream: Dream): boolean => hasContent(dream) && !sharedContent(dream)
 
-/** Local midnight of the day a time falls in. */
-export const dayStart = (time: number): number => {
-  const date = new Date(time)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-}
-
 /**
  * A dream carrying none of the refused tags and, unless the mode is exclude,
  * all or any of the chosen ones.
@@ -89,50 +85,46 @@ export const matches = (dream: Dream, selection: Selection): boolean => {
     : selection.include.every((tag) => dream.tags.includes(tag))
 }
 
+/** Midnight bounds in the calendar that owns the selection. */
 export interface Period {
-  /** First day, at local midnight. */
+  readonly zone: string
   readonly from: number
-  /** Last day, at local midnight. */
   readonly to: number
   readonly days: number
 }
 
-/** A calendar date as it is written in a date field, "YYYY-MM-DD", at local midnight. Null for anything else. */
-export const dayOf = (date: string): number | null => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
-  if (!match || Number(match[1]) < 1000) return null
-  const time = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime()
-  return isoDay(time) === date ? time : null
-}
-
+export const zoneOf = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 const pad = (value: number): string => String(value).padStart(2, "0")
 
-/** The calendar date of a time, as a date field writes it. */
-export const isoDay = (time: number): string => {
-  const date = new Date(time)
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+export const isoDay = (time: number, zone = zoneOf()): string => {
+  const { year, month, day } = wallOf(zone, time)
+  return `${year}-${pad(month)}-${pad(day)}`
 }
 
-/** The zone a period's days are counted in. It is this device's own, and it is said beside every range. */
-export const zoneOf = (): string => {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "this device’s time zone"
-  } catch {
-    return "this device’s time zone"
-  }
+export const dayOf = (date: string, zone = zoneOf()): number | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!match || Number(match[1]) < 1000 || !zoneSupported(zone)) return null
+  const time = instantAt(zone, Number(match[1]), Number(match[2]), Number(match[3]), 0)
+  return isoDay(time, zone) === date ? time : null
 }
+
+const labelFor = (period: Period, time: number, month = false) => new Intl.DateTimeFormat("en-GB", {
+  timeZone: period.zone, day: month ? undefined : "numeric", month: month ? "short" : "long", year: "numeric"
+}).format(time)
 
 /**
- * The period of a hand-chosen range. The two dates may be given in either
+ * The period of a hand-chosen range, counted in the zone the range names so
+ * the same dates keep the same days. The two dates may be given in either
  * order, and the same date twice is one day. Null for a date that is not one.
  */
 export const windowOf = (window: Window): Period | null => {
-  const from = dayOf(window.from)
-  const to = dayOf(window.to)
+  const zone = window.zone ?? zoneOf()
+  const from = dayOf(window.from, zone)
+  const to = dayOf(window.to, zone)
   if (from === null || to === null) return null
   const first = Math.min(from, to)
   const last = Math.max(from, to)
-  return { from: first, to: last, days: Math.round((last - first) / DAY_MS) + 1 }
+  return { zone, from: first, to: last, days: Math.round((last - first) / DAY_MS) + 1 }
 }
 
 /**
@@ -141,35 +133,35 @@ export const windowOf = (window: Window): Period | null => {
  * oldest to the newest dream. The newest dream, not today, is the anchor, so
  * the samples keep their own dates.
  */
-export const periodOf = (dreams: ReadonlyArray<Dream>, days: RangeDays, custom?: Window | null): Period | null => {
+export const periodOf = (dreams: ReadonlyArray<Dream>, days: RangeDays, custom?: Window | null, zone = zoneOf()): Period | null => {
   if (custom) {
     const chosen = windowOf(custom)
     if (chosen !== null) return chosen
   }
   if (dreams.length === 0) return null
-  let newest = 0
-  let oldest = Number.MAX_SAFE_INTEGER
+  let first = Infinity
+  let last = -Infinity
   for (const dream of dreams) {
-    const day = dayStart(dream.createdAt)
-    if (day > newest) newest = day
-    if (day < oldest) oldest = day
+    first = Math.min(first, dream.createdAt)
+    last = Math.max(last, dream.createdAt)
   }
-  if (days === 0) {
-    const span = Math.round((newest - oldest) / DAY_MS) + 1
-    return { from: oldest, to: newest, days: span }
-  }
-  return { from: shiftDay(newest, 1 - days), to: newest, days }
+  const to = shiftDay(last, 0, zone)
+  const from = days ? shiftDay(to, 1 - days, zone) : shiftDay(first, 0, zone)
+  return { zone, from, to, days: days || Math.round((to - from) / DAY_MS) + 1 }
 }
 
 /** The period of the same length just before another one. */
 export const periodBefore = (period: Period): Period => ({
-  from: shiftDay(period.from, -period.days),
-  to: shiftDay(period.from, -1),
+  zone: period.zone,
+  from: shiftDay(period.from, -period.days, period.zone),
+  to: shiftDay(period.from, -1, period.zone),
   days: period.days
 })
 
-export const inPeriod = (dream: Dream, period: Period): boolean =>
-  dream.createdAt >= period.from && dream.createdAt < shiftDay(period.to, 1)
+const inside = (period: Period) => {
+  const until = shiftDay(period.to, 1, period.zone)
+  return (dream: Dream) => dream.createdAt >= period.from && dream.createdAt < until
+}
 
 /** A choice after the catalogue is applied: what became of each chosen tag is said, not assumed. */
 export interface Resolved {
@@ -449,13 +441,13 @@ export interface Bucket {
 export const bucketsOf = (period: Period): ReadonlyArray<Bucket> => {
   const size = period.days <= 7 ? 1 : period.days <= 182 ? 7 : Math.max(30, Math.ceil(period.days / 48))
   const buckets: Array<Bucket> = []
-  let end = shiftDay(period.to, 1)
+  let end = shiftDay(period.to, 1, period.zone)
   while (end > period.from) {
-    const from = Math.max(period.from, shiftDay(end, -size))
+    const from = Math.max(period.from, shiftDay(end, -size, period.zone))
     buckets.unshift({
       from,
       to: end,
-      label: size === 1 ? formatDay(from) : size >= 30 ? formatMonth(from) : `Week of ${formatDay(from)}`
+      label: size === 1 ? labelFor(period, from) : size >= 30 ? labelFor(period, from, true) : `Week of ${labelFor(period, from)}`
     })
     end = from
   }
@@ -515,17 +507,17 @@ export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: 
   const keyed = all.filter(sharedContent).map((dream) => ({ ...dream, tags: identity.keysOf(dream) }))
   const resolved = resolveSelection(chosen, identity, keyed)
   const selection = resolved.selection
-  const period = periodOf(keyed, selection.range, selection.custom)
+  const period = periodOf(keyed, selection.range, selection.custom, selection.basis ?? zoneOf())
   if (period === null) return null
   const previous = periodBefore(period)
-  const eligible = keyed.filter((dream) => inPeriod(dream, period))
-  const inPrevious = keyed.filter((dream) => inPeriod(dream, previous))
+  const eligible = keyed.filter(inside(period))
+  const inPrevious = keyed.filter(inside(previous))
   const matching = eligible.filter((dream) => matches(dream, selection))
   const previousMatching = inPrevious.filter((dream) => matches(dream, selection))
   const focus = selection.focus ?? ""
   // Each range is counted on its own: its denominator is its own dreams, never the other range's.
   const stat = (range: Period): WindowStat => {
-    const inRange = keyed.filter((dream) => inPeriod(dream, range))
+    const inRange = keyed.filter(inside(range))
     const found = inRange.filter((dream) => matches(dream, selection))
     return { period: range, eligible: inRange, matching: found, share: shareOf(found.length, inRange.length) }
   }
@@ -539,7 +531,7 @@ export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: 
           first: stat(period),
           second: stat(secondPeriod),
           between: Math.max(0, Math.round((Math.max(period.from, secondPeriod.from) -
-            shiftDay(Math.min(period.to, secondPeriod.to), 1)) / DAY_MS))
+            Math.min(shiftDay(period.to, 1, period.zone), shiftDay(secondPeriod.to, 1, secondPeriod.zone))) / DAY_MS))
         },
     label: identity.label,
     notices: noticesOf(resolved, identity.label),
@@ -590,6 +582,6 @@ export const explain = (analysis: Analysis): ReadonlyArray<string> => {
   return notes
 }
 
-/** One day is named once; a range is named from its first day to its last. */
+/** Dates, buckets and filters share the same counting zone. */
 export const periodText = (period: Period): string =>
-  period.from === period.to ? formatDay(period.from) : `${formatDay(period.from)} – ${formatDay(period.to)}`
+  period.from === period.to ? labelFor(period, period.from) : `${labelFor(period, period.from)} – ${labelFor(period, period.to)}`

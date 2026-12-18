@@ -28,10 +28,16 @@ const Tags = Schema.Array(Schema.String)
 
 /**
  * A range of calendar days chosen by hand, as dates ("YYYY-MM-DD") in the
- * zone days are counted in. `to` is included; a range whose dates are the
- * same is a single day.
+ * zone they were chosen in. `to` is included; a range whose dates are the
+ * same is a single day. `zone` is the IANA zone the days are counted in,
+ * recorded when the range was made so travel does not move it; null counts
+ * in this device's zone.
  */
-export const Window = Schema.Struct({ from: Schema.String, to: Schema.String })
+export const Window = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  zone: Schema.NullOr(Schema.String)
+})
 export type Window = typeof Window.Type
 
 /** The range looked at, and the separate range it is compared with. */
@@ -40,6 +46,7 @@ export type Which = typeof Which.Type
 
 export const Selection = Schema.Struct({
   dataset: Dataset,
+  basis: Schema.NullOr(Schema.String),
   list: Schema.Boolean,
   /** Tag keys a dream must (or may) carry, by mode. */
   include: Tags,
@@ -64,6 +71,7 @@ export type Selection = typeof Selection.Type
 
 export const defaultSelection = (dataset: Dataset = "personal"): Selection => ({
   dataset,
+  basis: null,
   list: false,
   include: [],
   mode: "all",
@@ -77,10 +85,18 @@ export const defaultSelection = (dataset: Dataset = "personal"): Selection => ({
   group: null
 })
 
+export const SourceAnchor = Schema.Struct({ id: Schema.String, offset: Schema.Number, expanded: Schema.Array(Schema.Number) })
+export type SourceAnchor = typeof SourceAnchor.Type
+
 export const PatternsMessage = UiSchema.TaggedEnum({
   RequestedRestore: {},
   ChoseView: { list: Schema.Boolean },
-  Restored: { selection: Schema.NullOr(Selection) },
+  /** The account's choices, and where its reader stood, as they were left. */
+  Restored: {
+    selection: Schema.NullOr(Selection),
+    source: Schema.NullOr(SourceAnchor),
+    top: Schema.NullOr(Schema.Number)
+  },
   ClickedRetry: {},
   ChoseDataset: { dataset: Dataset },
   /** In the all and any modes the tag joins the chosen tags; in the exclude mode the refused ones. */
@@ -96,6 +112,8 @@ export const PatternsMessage = UiSchema.TaggedEnum({
   ToggledCompare: {},
   ChoseGroup: { group: Schema.NullOr(Group) },
   ClickedClear: {},
+  /** A source was followed to its dream; where the page stood is kept for the way back. */
+  FollowedSource: { source: SourceAnchor, top: Schema.Number, zone: Schema.String },
   /** A sample was opened to be read on its own. */
   OpenedSample: { id: Schema.String },
   ClosedSample: {}

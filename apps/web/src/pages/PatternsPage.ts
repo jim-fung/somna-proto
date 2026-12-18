@@ -1,7 +1,7 @@
 import { onReplicaChange } from "../sync/Session.ts"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Layer, Result, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Head, Subscription } from "effect/ui"
+import { Command, Component, Head, Mount, Subscription } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Reflection, Sheet, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatMonth, headingOf, parseDream, type Dream } from "../domain/Dream.ts"
@@ -19,13 +19,14 @@ import {
   periodText,
   resolveSelection,
   sharedContent,
+  zoneOf,
   type Analysis,
   type Identity
 } from "../patterns/analysis.ts"
 import { Comparisons } from "../trainer/Comparisons.ts"
 import { Button } from "../../../../packages/ui/src/index.ts"
 import { PatternsMemory } from "../patterns/memory.ts"
-import { defaultSelection, PatternsMessage, Selection } from "../patterns/messages.ts"
+import { defaultSelection, PatternsMessage, Selection, SourceAnchor } from "../patterns/messages.ts"
 import { sampleDreams, sampleLabel } from "../patterns/samples.ts"
 import {
   collectionSwitch,
@@ -40,10 +41,16 @@ import {
   timelineCard
 } from "../patterns/view.ts"
 
-const PatternsModel = Schema.Struct({ attempt: Schema.Number, sampleId: Schema.NullOr(Schema.String), selection: Selection })
+const PatternsModel = Schema.Struct({
+  attempt: Schema.Number,
+  sampleId: Schema.NullOr(Schema.String),
+  selection: Selection,
+  /** How far the page stood when its reader last moved on, for the way back. */
+  top: Schema.NullOr(Schema.Number),
+  /** The source that was followed last, for the way back. */
+  source: Schema.NullOr(SourceAnchor)
+})
 type PatternsModel = typeof PatternsModel.Type
-
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 
 const toggle = (tags: ReadonlyArray<string>, tag: string): ReadonlyArray<string> =>
   tags.includes(tag) ? tags.filter((other) => other !== tag) : [...tags, tag]
@@ -70,7 +77,12 @@ const carried = ($: UpdateSelection): Selection =>
 
 const keep = ($: UpdateSelection, patch: Partial<Selection>) => {
   const selection: Selection = { ...carried($), ...patch }
-  return $.evolve({ selection }).run(RememberSelection.make({ ownerId: $.props.ownerId, selection }))
+  return $.evolve({ selection, source: null, top: null }).run(RememberSelection.make({
+    ownerId: $.props.ownerId,
+    selection,
+    source: null,
+    top: null
+  }))
 }
 
 const nothingKept = (h: Html.H<typeof PatternsMessage.Type>, sample: boolean) =>
@@ -90,30 +102,58 @@ const nothingShared = (h: Html.H<typeof PatternsMessage.Type>, here: ReadonlyArr
     h.div.class("empty-sample").children(localOnlyCard(h, here))
   )
 
-/** Reads the account's remembered choices back when the page opens. */
+/** Reads the account's remembered choices, and where its reader stood, back when the page opens. */
 class RestoreSelection extends Command.Service<RestoreSelection>()("somna/patterns/Restore", {
   args: { ownerId: Schema.String },
   success: PatternsMessage
 }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
     const memory = yield* PatternsMemory
-    return ({ ownerId }) => Effect.sync(() => PatternsMessage.Restored({ selection: memory.recall(ownerId) }))
+    return ({ ownerId }) => Effect.sync(() => {
+      const recalled = memory.recall(ownerId)
+      return PatternsMessage.Restored({
+        selection: recalled?.selection ?? null,
+        source: recalled?.source ?? null,
+        top: recalled?.top ?? null
+      })
+    })
   }))
 }
 
-/** Silent: keeps the account's choices for the next visit. */
+/** Silent: keeps the account's choices, and where its reader stood, for the next visit. */
 class RememberSelection extends Command.Service<RememberSelection>()("somna/patterns/Remember", {
-  args: { ownerId: Schema.String, selection: Selection }
+  args: { ownerId: Schema.String, selection: Selection, source: Schema.NullOr(SourceAnchor), top: Schema.NullOr(Schema.Number) }
 }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
     const memory = yield* PatternsMemory
-    return ({ ownerId, selection }) => Effect.sync(() => memory.remember(ownerId, selection))
+    return ({ ownerId, selection, source, top }) => Effect.sync(() => memory.remember(ownerId, { selection, source, top }))
   }))
 }
 
 // The memory is one Layer for the whole app, so it outlives a visit to a dream.
 export const patternsLayers = Layer.mergeAll(RestoreSelection.layer, RememberSelection.layer).pipe(
   Layer.provide(PatternsMemory.layer)
+)
+
+// Restore only on entry, once the async snapshot has replaced the skeleton.
+// Content above the source can change height after travel or another edit.
+const ScrollAnchor = Mount.makeStream(
+  "ScrollAnchor",
+  { args: { top: Schema.NullOr(Schema.Number), source: Schema.NullOr(SourceAnchor), ready: Schema.Boolean } },
+  (node: HTMLElement, args, changes) =>
+    Stream.merge(Stream.make(args), changes).pipe(
+      Stream.filterMap(a => !a.ready || a.source === null ? Result.fail(false) : Result.succeed(a)),
+      Stream.take(1),
+      Stream.tap(({ top, source }) => Effect.sync(() => {
+        if (!source || !node.isConnected) return
+        node.querySelectorAll("details").forEach((details, i) => { details.open = source.expanded.includes(i) })
+        const link = Array.from(node.querySelectorAll<HTMLElement>("[data-return]")).find(el => el.dataset.return === source.id)
+        const y = link ? window.scrollY + link.getBoundingClientRect().top - source.offset : top
+        if (y !== null) window.scrollTo({ top: y, behavior: "instant" })
+        link?.focus({ preventScroll: true })
+      })),
+      Stream.map(() => Component.noop)
+    )
 )
 
 const journalSummary = (dreams: ReadonlyArray<Dream>): string => {
@@ -151,10 +191,17 @@ const PatternsDef = Html.component({
 })
 
 export const PatternsPage = PatternsDef.make({
-  init: () => ({ attempt: 0, sampleId: null, selection: defaultSelection("personal") }),
+  init: () => ({ attempt: 0, sampleId: null, selection: defaultSelection("personal"), top: null, source: null }),
   update: {
     RequestedRestore: ($) => $.run(RestoreSelection.make({ ownerId: $.props.ownerId })),
-    Restored: ($, { selection }) => selection === null || same(selection, $.model.selection) ? $.model : $.evolve({ selection }),
+    Restored: ($, { selection, source, top }) =>
+      selection === null ? $.model : $.evolve({ selection, source, top }),
+    FollowedSource: ($, { source, top, zone }) => {
+      const current = carried($)
+      return $.run(RememberSelection.make({
+        ownerId: $.props.ownerId, selection: { ...current, basis: current.basis ?? zone }, source, top
+      }))
+    },
     ClickedRetry: ($) => $.evolve({ attempt: (attempt) => attempt + 1 }),
     // Another collection starts with its own defaults; the period stays as chosen.
     ChoseDataset: ($, { dataset }) =>
@@ -178,25 +225,27 @@ export const PatternsPage = PatternsDef.make({
       return keep($, { focus: tag, split: split === tag ? null : split, group: null })
     },
     ChoseSplit: ($, { tag }) => keep($, { split: tag, group: null }),
-    ChoseRange: ($, { days }) => keep($, { range: days, custom: null, group: null }),
+    ChoseRange: ($, { days }) => keep($, { range: days, custom: null, basis: null, group: null }),
     OpenedSample: ($, { id }) => $.evolve({ sampleId: id }),
     ClosedSample: $ => $.evolve({ sampleId: null }),
     EditedWindow: ($, { which, edge, value }) => {
       if (value === "") return keep($, { [which === "first" ? "custom" : "second"]: null, group: null })
-      if (dayOf(value) === null) return $.model
       const selection = carried($)
       const key = which === "first" ? "custom" : "second"
       const dreams = selection.dataset === "sample" ? sampleDreams :
         AsyncResult.isSuccess($.queries.snapshot) ? $.queries.snapshot.value.dreams.filter(sharedContent) : []
-      const period = periodOf(dreams, selection.range, selection.custom)
+      const period = periodOf(dreams, selection.range, selection.custom, selection.basis ?? zoneOf())
+      // A range made here counts in this zone; one already chosen keeps the zone it was made in.
+      const zone = selection[key]?.zone ?? selection.basis ?? zoneOf()
+      if (dayOf(value, zone) === null) return $.model
       const current = selection[key] ?? (which === "first" && period
-        ? { from: isoDay(period.from), to: isoDay(period.to) }
-        : { from: value, to: value })
+        ? { from: isoDay(period.from, period.zone), to: isoDay(period.to, period.zone), zone }
+        : { from: value, to: value, zone })
       const dates = { ...current, [edge]: value }
       if (dates.from > dates.to) dates.from = dates.to = value
       return keep($, { [key]: dates, compare: false, group: null })
     },
-    ClearedWindow: ($, { which }) => keep($, { [which === "first" ? "custom" : "second"]: null, group: null }),
+    ClearedWindow: ($, { which }) => keep($, which === "first" ? { custom: null, basis: null, group: null } : { second: null, group: null }),
     ToggledCompare: ($) => keep($, { compare: !$.model.selection.compare, second: null }),
     ChoseGroup: ($, { group }) => keep($, { group }),
     ClickedClear: ($) => keep($, { include: [], exclude: [], focus: null, group: null })
@@ -212,6 +261,8 @@ export const PatternsPage = PatternsDef.make({
     const snapshot = h.queries.snapshot
     const counting = snapshot.waiting || AsyncResult.isInitial(snapshot) ||
       (AsyncResult.isSuccess(snapshot) && snapshot.value.attempt !== model.attempt)
+    // The position is brought back once real content stands where the skeleton was.
+    const ready = sample ? true : !counting && AsyncResult.isSuccess(snapshot)
     const reading = h.div.class("skeleton").attr("role", "status").attr("aria-label", "Reading the journal").children(
       h.div.class("skeleton-line"),
       h.div.class("skeleton-line"),
@@ -234,7 +285,8 @@ export const PatternsPage = PatternsDef.make({
         localOnlyCard(h, here),
         h.details.class("pattern-controls").children(
           h.summary.children("Filters · " + analysis.matching.length + " of " + analysis.eligible.length + " · " +
-            (analysis.selection.custom ? periodText(analysis.period) : analysis.selection.range ? analysis.selection.range + " days" : "All time")),
+            (analysis.selection.custom ? periodText(analysis.period)
+              : analysis.selection.range ? analysis.selection.range + " days" : "All time")),
           filtersCard(h, analysis)
         ),
         h.div.class("tr-actions").attr("role","group").attr("aria-label","View tags").children(
@@ -280,7 +332,7 @@ export const PatternsPage = PatternsDef.make({
               })
         )
       ),
-      h.div.class("page-body").children(
+      h.div.class("page-body").onMount(ScrollAnchor({ top: model.top, source: model.source, ready })).children(
         sample
           ? content(sampleDreams, identityOf([]), [])
           : counting ? reading : AsyncResult.match(snapshot, {
