@@ -2,7 +2,9 @@ import { Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TextArea } from "../../../../packages/ui/src/index.ts"
-import { Technique, TrainingItem, TrainingRecord, removedItem } from "../../../../packages/domain/src/training.ts"
+import {
+  Technique, TrainingItem, TrainingRecord, answerId, isInvitation, removedItem
+} from "../../../../packages/domain/src/training.ts"
 import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
 import { liveItems, localInput, SaveTraining, stamp } from "./Data.ts"
@@ -13,12 +15,16 @@ const Message = UiSchema.TaggedEnum({
   Time: { value: Schema.String }, Detail: { index: Schema.Number, value: Schema.String },
   Filter: { technique: Schema.NullOr(Technique) },
   Clear: { id: Schema.String }, Cancel: {},
-  Keep: { item: TrainingItem, resolve: Schema.Boolean }, Saved: {}, Failed: {}
+  Keep: { item: TrainingItem, resolve: Schema.Boolean },
+  /** For two dreams' answers that an earlier version stored as rival versions of one record. */
+  KeepBoth: { item: TrainingItem, conflict: TrainingItem },
+  Saved: {}, Failed: {}
 })
 
 const blank = { edit: null, clear: null, note: "", outcome: "", at: "", details: [], busy: false, status: "" }
 const summary = (item: TrainingItem) => item.deleted ? "Cleared" :
-  [item.kind, item.technique && library[item.technique].title, item.outcome, item.frequency,
+  [item.kind, item.technique && library[item.technique].title,
+    isInvitation(item) ? "question offered for this dream" : item.outcome, item.frequency,
     item.enabled === false ? "Off" : item.enabled ? "On" : null, item.note, ...item.values ?? []].filter(Boolean).join(" · ")
 
 export const History = Html.component({
@@ -54,12 +60,27 @@ export const History = Html.component({
         ownerId: $.props.ownerId, items: [{ ...item, updatedAt: now }], resolve
       }))
     },
+    // Each dream gets its own answer. The record keeps the first version, and the second moves
+    // to an id of its own, so neither dream loses what was answered.
+    KeepBoth: ($, { item, conflict }) => {
+      if ($.model.busy) return $.model
+      const current = $.props.records.find(r => r.item.id === item.id)
+      if (!current || current.conflict?.updatedAt !== conflict.updatedAt || conflict.dreamId === undefined) {
+        return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
+      }
+      const now = Date.now()
+      return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({
+        ownerId: $.props.ownerId, resolve: true,
+        items: [{ ...item, updatedAt: now }, { ...conflict, id: answerId(item.id.split(":")[1] ?? "", conflict.dreamId), updatedAt: now }]
+      }))
+    },
     Saved: ($) => $.evolve({ ...blank, status: "Updated on this device." }),
     Failed: ($) => $.evolve({ busy: false, status: "Couldn’t save. Please try again." })
   },
   view: (h, m) => {
     const { dreams, records } = h.props
-    const entries = liveItems(records, dreams).filter(i => i.kind === "practice" || i.kind === "answer" && i.outcome !== "offered")
+    // Invitations and offers are not answers: they only record that a question was shown.
+    const entries = liveItems(records, dreams).filter(i => i.kind === "practice" || i.kind === "answer" && !isInvitation(i) && i.outcome !== "offered")
       .sort((a,b) => b.at - a.at)
     const unresolved = records.filter(r => r.conflict && r.item.kind !== "tags")
     const filtered = m.filter ? entries.filter(i => i.technique === m.filter) : entries
@@ -74,14 +95,33 @@ export const History = Html.component({
     return h.div.class("tr-stack").children(
       h.h2.class("tr-title").children("Practice history"),
       m.status && h.p.attr("role", "status").children(m.status),
-      unresolved.map(({ item, conflict }) => h.section.key(item.id).class("tr-card").children(
-        h.h3.children("Choose between two changes"),
-        h.p.class("tr-note").children("This record is left out of comparisons while you decide."),
-        [item, conflict!].map((choice, index) => h.div.class("tr-entry").children(
-          h.p.children(stamp(choice.updatedAt), " · ", summary(choice)), link(choice),
-          save(choice, true, index ? "Keep second version" : "Keep first version")
-        ))
-      )),
+      unresolved.map(({ item, conflict: other }) => {
+        const invitations = isInvitation(item) && isInvitation(other!)
+        const question = item.id.split(":")[1] ?? ""
+        // Two dreams answered under one id, as earlier versions could store it.
+        const twoDreams = !invitations && item.kind === "answer" && other!.kind === "answer" &&
+          item.dreamId !== undefined && other!.dreamId !== undefined && item.dreamId !== other!.dreamId
+        // The second dream has no answer of its own for this question yet.
+        const canSeparate = twoDreams && !records.some(r => !r.item.deleted && r.item.kind === "answer" &&
+          r.item.id === answerId(question, other!.dreamId as string))
+        return h.section.key(item.id).class("tr-card").children(
+          h.h3.children(twoDreams ? "Two dreams answered under one record" : invitations ? "Two dreams were asked first" : "Choose between two changes"),
+          h.p.class("tr-note").children(twoDreams
+            ? "This record is left out of comparisons while you decide. Keeping both gives each dream its own answer."
+            : invitations
+              ? "Choose which dream was asked first in that sleep. Both dreams keep the answers they gave."
+              : "This record is left out of comparisons while you decide."),
+          canSeparate && h.div.class("tr-entry").children(
+            h.p.children("Keep both answers"),
+            Button(h, { size: "sm", variant: "primary", disabled: m.busy, onPress: Message.KeepBoth({ item, conflict: other! }) })
+              .children("Keep both answers")
+          ),
+          [item, other!].map((choice, index) => h.div.class("tr-entry").children(
+            h.p.children(stamp(choice.updatedAt), " · ", summary(choice)), link(choice),
+            save(choice, true, twoDreams && !canSeparate ? (index ? "Discard the second answer" : "Discard the first answer") : index ? "Keep second version" : "Keep first version")
+          ))
+        )
+      }),
       h.div.class("tr-actions").children(
         Array.from(new Set([null, ...entries.map(i => i.technique ?? null)])).map(t =>
           Button(h, { size: "sm", variant: m.filter === t ? "primary" : "ghost", disabled: m.busy,

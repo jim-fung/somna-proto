@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto"
 import { Schema } from "effect"
 import type { Transaction } from "@tursodatabase/database"
 import {
-  TrainingRecord, removedItem, unlinkDream, type TrainingEdit, type TrainingItem
+  TrainingRecord, invited, removedItem, unlinkDream, type TrainingEdit, type TrainingItem
 } from "../../../../packages/domain/src/training.ts"
 import { journalConflict, journalOpen, journalSeal } from "./journalCrypto.ts"
 
@@ -13,6 +13,8 @@ export const trainingTables = [
 ]
 
 const quiet = (item: TrainingItem) => item.outcome === "skip" || item.outcome === "skipped"
+/** An invitation records only that a session's one question was shown. It holds no answer. */
+const invitation = (item: TrainingItem) => item.kind === "answer" && item.outcome === invited
 const same = (a: TrainingItem, b: TrainingItem) => JSON.stringify(a) === JSON.stringify(b)
 
 export function trainingStore(key: Uint8Array) {
@@ -46,8 +48,11 @@ export function trainingStore(key: Uint8Array) {
     let next: TrainingRecord = { item, version }
     if (head) {
       const current = head.item
-      if (item.kind === "answer" && item.outcome === "offered" && !current.deleted) next = head
+      if (invitation(item) && !current.deleted) next = head
+      else if (item.kind === "answer" && item.outcome === "offered" && !current.deleted) next = head
       else if (item.kind === "answer" && current.outcome === "offered" && !head.conflict) next = { item, version }
+      // Any answer, also one kept under the invitation's id by an earlier version, takes the invitation's place.
+      else if (invitation(current) && !invitation(item) && !head.conflict) next = { item, version }
       else if (item.kind === "answer" && quiet(item) && !quiet(current) && !current.deleted) next = head
       else if (edit.base === head.version && edit.resolve) next = { item, version }
       else if (same(item, current) || head.conflict && same(item, head.conflict)) next = head

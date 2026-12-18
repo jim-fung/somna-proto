@@ -48,3 +48,22 @@ export const unlinkDream = (item: TrainingItem): TrainingItem => {
   const { dreamId: _, ...independent } = item
   return independent
 }
+
+/**
+ * Identities of Logbook questions. An answer belongs to one dream, so two
+ * dreams can be answered on two phones without sharing a record. A sleep
+ * session holds one invitation per question, which records only that the
+ * question was shown to one dream of that session.
+ *
+ * Earlier versions kept a session's first answer under the invitation's id.
+ * Those items still count as both, and are edited where they are.
+ */
+export const answerId = (question: string, dreamId: string): string => `answer:${question}:dream:${dreamId}`
+export const invitationId = (question: string, sessionId: string): string => `answer:${question}:sleep:${sessionId}`
+/** The outcome of an invitation. It is never an answer. */
+export const invited = "invited"
+/** Whether an item is an invitation rather than an answer. */
+export const isInvitation = (item: TrainingItem): boolean => item.kind === "answer" && item.outcome === invited
+/** Whether an item is an answer a person gave or declined: Yes, No, skipped or cleared. */
+export const isAnswer = (item: TrainingItem): boolean =>
+  item.kind === "answer" && (item.outcome === "yes" || item.outcome === "no" || item.outcome === "skip" || item.outcome === "cleared")

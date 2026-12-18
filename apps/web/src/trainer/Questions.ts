@@ -3,7 +3,9 @@ import { AsyncResult } from "effect/reactivity"
 import { Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TagGroup } from "../../../../packages/ui/src/index.ts"
-import { techniques, TrainingItem, type Technique } from "../../../../packages/domain/src/training.ts"
+import {
+  answerId, invitationId, invited, isInvitation, techniques, TrainingItem, type Technique
+} from "../../../../packages/domain/src/training.ts"
 import { Dream } from "../domain/Dream.ts"
 import { ListDreams } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
@@ -17,13 +19,17 @@ const Message = UiSchema.TaggedEnum({
   Saved: {}, Failed: {}
 })
 
-// A session offer is claimed on first viewing. Only a deliberate response
-// can become evidence. Manual requests on another dream get a separate ID.
+// A question is offered when it is shown. Only a deliberate response can
+// become evidence. Each dream's answer has an id of its own. A session's one
+// invitation is a separate record, so two phones can answer two dreams of the
+// same sleep without writing over each other.
 const Question = Html.component({
   name: "TrainerQuestion",
   props: Schema.Struct({
     ownerId: Schema.String, item: TrainingItem, prompt: Schema.String, auto: Schema.Boolean,
-    exists: Schema.Boolean, classify: Schema.Boolean
+    exists: Schema.Boolean, classify: Schema.Boolean,
+    /** The session's invitation, written when this dream is the first to be shown the question. */
+    invitation: Schema.NullOr(TrainingItem)
   }),
   model: Schema.Struct({ expanded: Schema.Boolean, busy: Schema.Boolean, error: Schema.Boolean }),
   message: Message, restore: false
@@ -33,13 +39,14 @@ const Question = Html.component({
     Offered: ($) => {
       if (!$.props.auto || $.props.exists || $.model.busy) return $.model
       return $.evolve({ busy: true }).run(SaveTraining.make({
-        ownerId: $.props.ownerId, items: [{ ...$.props.item, outcome: "offered", updatedAt: Date.now() }], resolve: false
+        ownerId: $.props.ownerId, resolve: false,
+        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome: "offered", updatedAt: Date.now() }]
       }))
     },
     Open: ($) => $.evolve({ expanded: true }),
     Answer: ($, { outcome, values }) => $.model.busy ? $.model : $.evolve({ busy: true, error: false }).run(
       SaveTraining.make({ ownerId: $.props.ownerId, resolve: false,
-        items: [{ ...$.props.item, outcome, values, updatedAt: Date.now() }] })
+        items: [...($.props.invitation ? [$.props.invitation] : []), { ...$.props.item, outcome, values, updatedAt: Date.now() }] })
     ),
     Saved: ($) => $.evolve({ busy: false, expanded: false, error: false }),
     Failed: ($) => $.evolve({ busy: false, error: true, expanded: true })
@@ -96,33 +103,46 @@ export const Questions = Html.component({
     const active = techniques.filter(t => items.some(i => i.id === "routine:" + t && i.enabled))
     if (active.length === 0) return h.span.attr("hidden","")
     const session = sleepGroups(dreams, items, h.reads.preferences.prefs.sleep).find(g => g.dreamIds.includes(dream.id))
+    // The dream that holds a session's invitation, or null while the invitation is free.
+    const invitedDream = (question: string): string | null => {
+      const claim = session && records.find(r => r.item.id === invitationId(question, session.id) && !r.item.deleted)
+      return claim ? claim.item.dreamId ?? null : null
+    }
     const question = (technique: Technique, lucid = false) => {
       const routine = items.find(i => i.id === "routine:" + technique)!
       const frequency = lucid ? "manual" : routine.frequency ?? "manual"
       const slug = lucid ? "lucid" : technique
-      const perDream = "answer:" + slug + ":dream:" + dream.id
-      const perSession = frequency === "session" && session ? "answer:" + slug + ":sleep:" + session.id : null
+      const prefix = "answer:" + slug + ":"
+      // This dream's answer, wherever an earlier version kept it.
       const match = records.find(r => !r.item.deleted && r.item.kind === "answer" &&
-        r.item.dreamId === dream.id && r.item.id.startsWith("answer:" + slug + ":"))
-      const claimed = perSession && records.find(r => r.item.id === perSession && !r.item.deleted)
-      const claimedElsewhere = claimed && claimed.item.dreamId !== dream.id
-      const id = match?.item.id ?? (perSession && !claimedElsewhere ? perSession : perDream)
-      if (match?.conflict || records.some(r => r.item.id === id && r.conflict)) {
+        r.item.dreamId === dream.id && r.item.id.startsWith(prefix) && !isInvitation(r.item))
+      const id = match?.item.id ?? answerId(slug, dream.id)
+      const holder = invitedDream(slug)
+      if (match?.conflict || records.some(r => r.item.id === id && r.conflict) ||
+        records.some(r => r.conflict && r.conflict.kind === "answer" && r.conflict.id.startsWith(prefix) && r.conflict.dreamId === dream.id)) {
         return h.a.class("quiet-link").attr("href", AppRoute.Trainer.href()).children("Two answers need review in Trainer history")
       }
-      const auto = frequency === "dream" || Boolean(perSession && !claimedElsewhere)
+      const first = frequency === "session" && session ? holder === null || holder === dream.id : false
+      const invitation = frequency === "session" && session && holder === null
+        ? { id: invitationId(slug, session.id), kind: "answer" as const, technique, frequency: "session" as const, dreamId: dream.id,
+          sessionId: session.id, at: dream.createdAt, updatedAt: dream.createdAt, outcome: invited }
+        : null
+      const auto = frequency === "dream" || first
       const item: TrainingItem = match?.item ?? {
         id, kind: "answer", technique, frequency, dreamId: dream.id, at: dream.createdAt, updatedAt: dream.createdAt,
         ...(session ? { sessionId: session.id } : {})
       }
-      return Question(h, { key: id, props: { ownerId, auto, item, exists: !!match, classify: !lucid && technique === "signs",
+      return Question(h, { key: id, props: { ownerId, auto, item, exists: !!match, invitation, classify: !lucid && technique === "signs",
         prompt: lucid ? "Did you know you were dreaming?" : library[technique].question } })
     }
+    // Shown without asking: every dream, or the first dream of the sleep to be shown a question.
+    // A dream that arrives late, after another took the session's invitation, is only asked on request.
     const automatic = active.filter(t => {
       const freq = items.find(i => i.id === "routine:" + t)?.frequency
       if (freq === "dream") return true
       if (freq !== "session" || !session) return false
-      return !items.some(i => i.id === "answer:" + t + ":sleep:" + session.id && i.dreamId !== dream.id)
+      const holder = invitedDream(t)
+      return holder === null || holder === dream.id
     })
     return h.section.class("tr-card tr-questions").children(
       h.h2.class("tr-title").children("Lucid dreaming"),

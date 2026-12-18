@@ -1,5 +1,5 @@
 import type { SleepHours } from "../../../../packages/ui/src/index.ts"
-import type { Technique, TrainingItem, TrainingRecord } from "../../../../packages/domain/src/training.ts"
+import { isAnswer, type Technique, type TrainingItem, type TrainingRecord } from "../../../../packages/domain/src/training.ts"
 import type { Dream } from "../domain/Dream.ts"
 import { liveItems } from "./Data.ts"
 import { sleepGroups, type SleepGroup } from "./Sleep.ts"
@@ -20,7 +20,8 @@ export function observePractice(all: readonly Dream[], matching: readonly Dream[
   const groups = sleepGroups(all, items, hours)
   const groupOf = new Map(groups.flatMap(g => g.dreamIds.map(id => [id, g] as const)))
   const practice = new Map(items.filter(i => i.kind === "practice" && i.technique === technique).map(i => [i.id, i]))
-  const answers = new Map(items.filter(i => i.kind === "answer" && i.id.startsWith("answer:" + measure + ":"))
+  // Only what a person answered counts. An offer or an invitation is not an answer.
+  const answers = new Map(items.filter(i => i.kind === "answer" && i.id.startsWith("answer:" + measure + ":") && isAnswer(i))
     .map(i => [i.dreamId, i.outcome]))
   const observations: Observation[] = []
   for (const dream of matching) {
