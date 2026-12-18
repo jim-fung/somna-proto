@@ -8,9 +8,9 @@ import { syncApi, type SocketSession } from "../sync/api.ts"
 import { openJournal } from "../sync/journal.ts"
 import { storeLocation } from "../recovery/epoch.ts"
 import { syncKeys } from "../sync/keys.ts"
-import { isolationHeaders } from "./headers.ts"
+import { isolationHeaders, jsonResponse } from "./headers.ts"
 import { VoiceApi } from "../voice.ts"
-import { HttpRouter } from "./router.ts"
+import { HttpRouter, requestDeadlineMs } from "./router.ts"
 
 export class HttpListenError extends Schema.TaggedError<HttpListenError>()("HttpListenError", {
   port: Schema.Number,
@@ -22,6 +22,24 @@ const internalError = (): Response =>
     status: 500,
     headers: { ...isolationHeaders, "Content-Type": "text/plain; charset=utf-8" }
   })
+
+// A timed-out write may already have committed. Stop queued work and
+// bound the HTTP wait, but let a transaction finish under its original lock.
+export async function withinDeadline(request: Request, run: (signal: AbortSignal) => Promise<Response | undefined>) {
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), requestDeadlineMs)
+  const signal = AbortSignal.any([request.signal, deadline.signal])
+  const timeout = Promise.withResolvers<Response>()
+  const expired = () => timeout.resolve(jsonResponse({ error: "deadline_exceeded", outcome: "unconfirmed" }, 504))
+  if (signal.aborted) expired()
+  else signal.addEventListener("abort", expired, { once: true })
+  try {
+    return signal.aborted ? await timeout.promise : await Promise.race([timeout.promise, run(signal)])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", expired)
+  }
+}
 
 /**
  * Runs one request in its own fiber. When the client goes away the fiber is
@@ -77,7 +95,7 @@ export const HttpServerLive = Layer.effectDiscard(
       }
     }
 
-    async function dispatch(request: Request) {
+    async function dispatch(request: Request, signal = request.signal) {
       const path = new URL(request.url).pathname
       if (path.startsWith("/api/voice/")) {
         const controller = new AbortController()
@@ -87,7 +105,7 @@ export const HttpServerLive = Layer.effectDiscard(
           return await respond(router, new Request(request, { signal }))
         } finally { protectedWork.delete(controller) }
       }
-      const response = path.startsWith("/api/account/") ? await management.handle(request) : await respond(router, request)
+      const response = path.startsWith("/api/account/") ? await management.handle(request, signal) : await respond(router, request)
       if (response.ok && ["/api/account/revoke", "/api/account/close", "/api/account/register",
         "/api/auth/sign-out", "/api/auth/somna/reset", "/api/auth/somna/password"].includes(path)) {
         await revoked()
@@ -104,8 +122,12 @@ export const HttpServerLive = Layer.effectDiscard(
             // Voice analysis can hold a request for minutes; an idle connection is otherwise closed sooner.
             idleTimeout: 255,
             websocket: sync.websocket,
-            fetch: (request, server) => new URL(request.url).pathname.startsWith("/api/sync/")
-              ? sync.handle(request, server) : dispatch(request),
+            fetch: (request, server) => {
+              const path = new URL(request.url).pathname
+              if (path.startsWith("/api/sync/")) return withinDeadline(request, signal => sync.handle(request, server, signal))
+              if (path.startsWith("/api/account/")) return withinDeadline(request, signal => dispatch(request, signal))
+              return dispatch(request)
+            },
             error: internalError
           }),
         catch: (cause) => new HttpListenError({ port, cause })

@@ -124,7 +124,10 @@ export function recoveryLedger(directory: string, key: Uint8Array) {
       publish(account, "checkpoint", current, expected)
       return current
     }
-    return { write, commit }
+    function abort() {
+      if (read(account).current?.id !== id) rmSync(path, { recursive: true, force: true })
+    }
+    return { write, commit, abort }
   }
 
   function generation(account: string) {

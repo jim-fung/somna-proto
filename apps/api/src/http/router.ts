@@ -6,7 +6,7 @@ import { cacheControl, isolationHeaders, jsonResponse } from "./headers.ts"
 import { StaticFiles } from "./static.ts"
 
 /** Upper bound for one request. Sign-up and sign-in hash passwords, so it is generous. */
-const requestDeadline = "20 seconds"
+export const requestDeadlineMs = 20_000
 /** A whole recording can take minutes to transcribe; the server keeps the connection open just as long. */
 const analyzeDeadline = "250 seconds"
 
@@ -82,7 +82,7 @@ export class HttpRouter extends Context.Service<HttpRouter, {
         handle: (request) => {
           const pathname = new URL(request.url).pathname
           return route(request, pathname).pipe(
-            Effect.timeout(pathname === "/api/voice/analyze" ? analyzeDeadline : requestDeadline),
+            Effect.timeout(pathname === "/api/voice/analyze" ? analyzeDeadline : requestDeadlineMs),
             Effect.map((response) => finalise(pathname, response)),
             Effect.catchTags({
               VoiceRejection: (error) => Effect.succeed(jsonResponse({ error: error.code }, error.status)),

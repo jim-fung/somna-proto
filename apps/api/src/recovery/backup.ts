@@ -33,45 +33,56 @@ export function backups(directory: string, key: Uint8Array) {
     } catch { return empty("blocked") }
   }
 
-  // Called inside the same writer lane as journal changes and audio publication.
-  async function create(owner: string, journal: Journal, audio: Audio) {
+  // Yield only outside transactions. Each pause rechecks whether the source
+  // changed. The recovery ledger also compares generations at publication.
+  async function create(owner: string, journal: Journal, audio: Audio, pause: () => Promise<void> = async () => {}) {
     const { policy } = await journal.settings(owner)
     const writer = ledger.start(owner)
-    const media: Entry[] = []
-    let cursor = 0
-    let dreams = 0
-    for (;;) {
-      const page = await journal.changes(owner, cursor)
-      for (const row of page.records) {
-        if (row.dream && !row.life?.purged) dreams++
-        if (!policy.backupAudio || !row.ready || !row.recording || row.life?.audioExpired ||
-          row.wiped || row.life?.trash || row.life?.purged) continue
-        if (row.life?.audioExpiresAt && row.life.audioExpiresAt <= Date.now()) continue
-        const { bytes, transfer, sha256, missing } = await audio.manifest(owner, row.id, row.recording.bytes)
-        if (missing.length) throw boundaryFailure()
-        const hash = createHash("sha256")
-        for (let seq = 0; seq * PART_BYTES < bytes; seq++) {
-          const part = await audio.download(owner, row.id, transfer, seq)
-          hash.update(part)
-          writer.write(partName(media.length, seq), part)
+    try {
+      const media: Entry[] = []
+      let cursor = 0
+      let dreams = 0
+      for (;;) {
+        await pause()
+        const page = await journal.changes(owner, cursor)
+        for (const row of page.records) {
+          if (row.dream && !row.life?.purged) dreams++
+          if (!policy.backupAudio || !row.ready || !row.recording || row.life?.audioExpired ||
+            row.wiped || row.life?.trash || row.life?.purged) continue
+          if (row.life?.audioExpiresAt && row.life.audioExpiresAt <= Date.now()) continue
+          const { bytes, transfer, sha256, missing } = await audio.manifest(owner, row.id, row.recording.bytes)
+          if (missing.length) throw boundaryFailure()
+          const hash = createHash("sha256")
+          for (let seq = 0; seq * PART_BYTES < bytes; seq++) {
+            await pause()
+            const part = await audio.download(owner, row.id, transfer, seq)
+            hash.update(part)
+            writer.write(partName(media.length, seq), part)
+          }
+          if (hash.digest("hex") !== sha256) throw boundaryFailure()
+          media.push({ id: row.id, bytes, sha256 })
         }
-        if (hash.digest("hex") !== sha256) throw boundaryFailure()
-        media.push({ id: row.id, bytes, sha256 })
+        if (!page.more) break
+        if (page.cursor <= cursor) throw boundaryFailure()
+        cursor = page.cursor
       }
-      if (!page.more) break
-      if (page.cursor <= cursor) throw boundaryFailure()
-      cursor = page.cursor
+      await pause()
+      const snapshot = Schema.decodeUnknownSync(Snapshot)({
+        format: 1, savedAt: Date.now(), owner, media, tables: await journal.snapshots.capture(owner)
+      })
+      await pause()
+      writer.write("journal.bin", Buffer.from(JSON.stringify(snapshot)))
+      return ready(writer.commit({ dreams, recordings: media.length }))
+    } catch (error) {
+      writer.abort()
+      throw error
     }
-    const snapshot = Schema.decodeUnknownSync(Snapshot)({
-      format: 1, savedAt: Date.now(), owner, media, tables: await journal.snapshots.capture(owner)
-    })
-    writer.write("journal.bin", Buffer.from(JSON.stringify(snapshot)))
-    return ready(writer.commit({ dreams, recordings: media.length }))
   }
 
   // Verify every part before exposing any recovered data. An optional receiver
   // is used only for the quarantined, newly created destination.
-  async function inspect(account: string, receiver?: (snapshot: Snapshot, read: (index: number, seq: number) => Buffer) => Promise<void>) {
+  async function inspect(account: string, receiver?: (snapshot: Snapshot, read: (index: number, seq: number) => Buffer) => Promise<void>,
+    pause?: () => Promise<void>) {
     const generation = ledger.generation(account)
     const snapshot = Schema.decodeUnknownSync(Snapshot)(JSON.parse(generation.read("journal.bin").toString()))
     if (ledger.tag(snapshot.owner) !== account || snapshot.media.length !== generation.current.recordings) throw boundaryFailure()
@@ -79,6 +90,7 @@ export function backups(directory: string, key: Uint8Array) {
     for (const [index, item] of snapshot.media.entries()) {
       const hash = createHash("sha256")
       for (let seq = 0; seq * PART_BYTES < item.bytes; seq++) {
+        if (pause) await pause()
         const part = read(index, seq)
         if (part.length !== Math.min(PART_BYTES, item.bytes - seq * PART_BYTES)) throw boundaryFailure()
         hash.update(part)
@@ -89,8 +101,8 @@ export function backups(directory: string, key: Uint8Array) {
     if (ledger.read(account).current?.id !== generation.current.id) throw boundaryFailure()
     return ready(generation.current, true)
   }
-  async function verify(owner: string) {
-    try { return await inspect(ledger.tag(owner)) }
+  async function verify(owner: string, pause?: () => Promise<void>) {
+    try { return await inspect(ledger.tag(owner), undefined, pause) }
     catch { return empty("blocked") }
   }
   // Read only the authenticated active inventory, never restore its audio.

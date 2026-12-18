@@ -13,6 +13,7 @@ import { openAudio, TransferError } from "./audio.ts"
 import { Digest, MAX_VOICE_BYTES, PART_BYTES, ReceiptRequest, SyncOperation, SyncWindow } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
 import { PolicyChange, PolicyPreview } from "../../../../packages/domain/src/retention.ts"
+import { journalWriter, type Priority } from "./writer.ts"
 import type { Journal } from "./journal.ts"
 import { backups } from "../recovery/backup.ts"
 import { TrainingEdit } from "../../../../packages/domain/src/training.ts"
@@ -91,17 +92,35 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
 
   // Single writer per embedded database. Never hold the write lane while
   // receiving a body, waiting on a device or authenticating a socket.
-  let tail = Promise.resolve()
-  const serialize = <A>(work: () => Promise<A>): Promise<A> => {
-    const result = tail.then(work)
-    tail = result.then(() => undefined, () => undefined)
-    return result
-  }
+  const writer = journalWriter()
+  const serialize = writer.run
   let store: Awaited<ReturnType<typeof openAudio>> | undefined
   const audio = async () => store ??= await openAudio(join(storePath, "audio.db"), keys.audio)
-  const pending = new Set<string>()
+  // One pending generation per owner. A failed checkpoint stays pending
+  // until the next sweep or edit, without delaying any user request.
+  const pending = new Map<string, symbol>()
+  const due = new Set<string>()
+  let scheduled = false
+  let stopping = false
+  function scheduleBackup() {
+    if (stopping || scheduled || !due.size) return
+    scheduled = true
+    void serialize(async () => {
+      const owner = due.values().next().value
+      if (owner !== undefined) await checkpoint(owner)
+    }, "maintenance").catch(() => undefined).finally(() => {
+      scheduled = false
+      scheduleBackup()
+    })
+  }
+  function changed(owner: string) {
+    pending.set(owner, Symbol())
+    due.add(owner)
+    scheduleBackup()
+  }
   async function finishClosure(owner: string) {
     pending.delete(owner)
+    due.delete(owner)
     archive.retire(owner)
     await (await audio()).forgetOwner(owner)
     await journal.forgetOwner(owner)
@@ -110,45 +129,46 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
   // Share the writer with sync, media publication, expiry and recovery.
   // Revoke the archive before committing identity deletion. A committed
   // closure remains queued across restarts until both stores are cleared.
-  function closeAccount(owner: string, commit: (beforeCommit: () => void) => Promise<void>) {
+  function closeAccount(owner: string, commit: (beforeCommit: () => void) => Promise<void>, signal?: AbortSignal) {
     return serialize(async () => {
       await commit(() => {
         archive.block(owner, "closing")
-        pending.add(owner)
+        changed(owner)
       })
       notify(owner)
       try { await finishClosure(owner) }
       catch { return false }
       return true
-    })
+    }, "urgent", signal)
   }
   async function revalidate() {
     for (const socket of sockets) {
       if (socket.readyState === 1 && await identity(socket.data.headers) !== socket.data.owner) socket.close(1008)
     }
   }
-  async function checkpoint(owner: string) {
-    pending.add(owner)
-    const result = await archive.create(owner, journal, await audio())
+  async function checkpoint(owner: string, signal?: AbortSignal) {
+    const generation = pending.get(owner) ?? Symbol()
+    pending.set(owner, generation)
+    due.delete(owner)
+    const result = await archive.create(owner, journal, await audio(), async () => {
+      await writer.pause()
+      signal?.throwIfAborted()
+      // A newer save, policy, wipe or closure owns the next checkpoint.
+      if (pending.get(owner) !== generation) throw new TransferError(409)
+    })
     pending.delete(owner)
     return result
   }
-  // A failed backup must not undo an accepted deletion or prevent an
-  // unrelated local save. Its previous generation is already inaccessible.
-  async function preserve(owner: string) {
-    try { await checkpoint(owner) }
-    catch { pending.add(owner) }
-  }
   async function expire(owner?: string) {
-    const changed = await journal.sweep(owner)
-    for (const account of new Set(changed.map(row => row.owner))) {
+    const expired = await journal.sweep(owner)
+    for (const account of new Set(expired.map(row => row.owner))) {
+      changed(account)
       archive.block(account, "expiry")
-      for (const row of changed) {
+      for (const row of expired) {
         if (row.owner !== account) continue
         const head = await journal.get(row.owner, row.id)
         if (head?.life?.audioExpired || head?.wiped || head?.life?.purged) await (await audio()).drop(row.owner, row.id)
       }
-      await preserve(account)
       notify(account)
     }
   }
@@ -161,8 +181,9 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       const row = await journal.get(owner, id)
       if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged) return false
       if (complete && !row.ready) {
+        archive.block(owner, "entry")
+        changed(owner)
         await journal.publish(owner, id)
-        pending.add(owner)
         notify(owner)
       }
       return true
@@ -172,17 +193,23 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       // interrupted after revocation. Never replace inconsistent evidence.
       for (const owner of await journal.owners()) {
         const { state } = archive.status(owner)
-        if (state === "pending" || state === "none" || (adopted && state === "ready")) pending.add(owner)
+        if (state === "pending" || state === "none" || (adopted && state === "ready")) changed(owner)
       }
       checkExisting = false
     }
-    for (const owner of [...pending]) await preserve(owner)
+    for (const owner of pending.keys()) due.add(owner)
+    scheduleBackup()
   }
-  const sweep = () => { void serialize(reconcile).catch(() => undefined) }
+  let sweeping = false
+  const sweep = () => {
+    if (sweeping || stopping) return
+    sweeping = true
+    void serialize(reconcile, "maintenance").catch(() => undefined).finally(() => { sweeping = false })
+  }
   sweep()
   const clock = setInterval(sweep, 60_000)
 
-  async function handle(request: Request, server: Server<SocketSession>): Promise<Response | undefined> {
+  async function handle(request: Request, server: Server<SocketSession>, signal = request.signal): Promise<Response | undefined> {
     try {
       const url = new URL(request.url)
       const route = url.pathname.slice("/api/sync/".length)
@@ -192,6 +219,7 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       if ((origin !== null || method !== "GET" || route === "events") && origin !== config.origin) return denied(403)
       if (site && site !== "same-origin" && site !== "none") return denied(403)
       const owner = await identity(request.headers)
+      signal.throwIfAborted()
       if (!owner) return denied(401)
       if (route === "events" && method === "GET") {
         const headers = new Headers({ cookie: request.headers.get("cookie") ?? "" })
@@ -199,12 +227,13 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       }
       if (request.headers.get("X-Somna-Owner") !== owner) return denied(403)
       // Body upload and waiting for the writer may span a session revocation.
-      const authorized = <A>(work: () => Promise<A>) => serialize(async () => {
+      const authorized = <A>(work: () => Promise<A>, priority: Priority = "normal") => serialize(async () => {
         if (await identity(request.headers) !== owner) throw new TransferError(401)
+        signal.throwIfAborted()
         const answer = await work()
         if (await identity(request.headers) !== owner) throw new TransferError(401)
         return answer
-      })
+      }, priority, signal)
       const stale = (request.headers.get("X-Somna-Epoch") ?? "initial") !== epoch
       if (stale && method !== "GET") return denied(409)
       if (route === "changes" && method === "GET") {
@@ -229,7 +258,7 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
           const session = await Effect.runPromise(auth.session(request.headers))
           if (session?.user.id !== owner) return denied(401)
           return jsonResponse(await checkWipes(db, journal, audio, archive, owner, session.sessionId, checks), 200)
-        })
+        }, "urgent")
       }
       if (route === "privacy" && method === "GET") {
         return jsonResponse(await authorized(() => journal.settings(owner)), 200)
@@ -249,27 +278,29 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
           if (current.token !== preview.token || current.revision !== preview.revision ||
             current.audioDue !== preview.audioDue || current.aiDue !== preview.aiDue) return denied(409)
           archive.block(owner, "retention")
-          pending.add(owner)
+          changed(owner)
           const state = await journal.configure(owner, current)
           await (await audio()).sweep(async (userId, id) => {
             if (userId !== owner) return true
             const row = await journal.get(owner, id)
             return !!row?.recording && !row.life?.audioExpired && !row.wiped
           })
-          await preserve(owner)
           notify(owner)
           return jsonResponse(state, 200)
-        })
+        }, "urgent")
       }
       if (route === "backup" && (method === "GET" || method === "POST")) {
         const mode = method === "GET" ? "status" : (await payload(request,
           Schema.Struct({ mode: Schema.Literals(["create", "verify"]) }))).mode
         return await authorized(async () => {
           await expire(owner)
-          const result = mode === "create" ? await checkpoint(owner)
-            : mode === "verify" ? await archive.verify(owner) : archive.status(owner)
+          const result = mode === "create" ? await checkpoint(owner, signal)
+            : mode === "verify" ? await archive.verify(owner, async () => {
+              await writer.pause()
+              signal.throwIfAborted()
+            }) : archive.status(owner)
           return jsonResponse(result, 200)
-        })
+        }, mode === "status" ? "normal" : "archive")
       }
       if (route === "training" && (method === "GET" || method === "POST")) {
         const edit = method === "POST" ? Schema.decodeUnknownOption(TrainingEdit)(
@@ -278,9 +309,8 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
         return await authorized(async () => {
           if (!edit) return jsonResponse({ records: await journal.training(owner) }, 200)
           archive.block(owner, "entry")
-          pending.add(owner)
+          changed(owner)
           const record = await journal.practice(owner, edit.value)
-          await preserve(owner)
           notify(owner)
           return jsonResponse(record, 200)
         })
@@ -302,7 +332,7 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
         return await authorized(async () => {
           await expire(owner)
           archive.block(owner, op.action?.kind ?? (op.value.wiped ? "wipe" : "entry"))
-          pending.add(owner)
+          changed(owner)
           const receipt = await journal.apply(owner, op)
           // A lost-response retry can name an older version. The immutable
           // receipt settles that intent, but only the latest state may be installed.
@@ -311,9 +341,8 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
           // Commit the fence first. A crash or failed unlink leaves playback
           // forbidden. The periodic sweep and identical retry finish cleanup.
           if (result.wiped || result.life?.audioExpired || result.life?.purged) await (await audio()).drop(owner, op.id)
-          await preserve(owner)
           return jsonResponse(result, 200)
-        })
+        }, op.value.wiped || op.action?.kind === "trash" || op.action?.kind === "purge" ? "urgent" : "normal")
       }
       const id = url.searchParams.get("id") ?? ""
       if (!isId(id)) return denied(400)
@@ -340,11 +369,11 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
         if (!isTransfer(transfer)) return denied(400)
         if (route === "complete" && method === "POST") {
           await db.complete(owner, id, transfer)
-          const ready = row.ready ? row : await journal.publish(owner, id)
-          if (!row.ready) {
-            await preserve(owner)
-            notify(owner)
-          }
+          if (row.ready) return jsonResponse(row, 200)
+          archive.block(owner, "entry")
+          changed(owner)
+          const ready = await journal.publish(owner, id)
+          notify(owner)
           return jsonResponse(ready, 200)
         }
         if (route !== "part") return denied(404)
@@ -375,9 +404,10 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       return { transfer, sha256, until: row.recording.analysisUntil ?? Infinity }
     }),
     async close() {
+      stopping = true
       clearInterval(clock)
       for (const socket of sockets) socket.close(1001)
-      await tail
+      await writer.close()
       await store?.close()
     }
   }

@@ -29,7 +29,7 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
   cleanMail()
   const timer = setInterval(cleanMail, 60_000)
 
-  async function close(who: Principal, input: Record<string, unknown>) {
+  async function close(who: Principal, input: Record<string, unknown>, signal: AbortSignal) {
     if (input.confirm !== true || typeof input.password !== "string" || !input.password || input.password.length > 128) {
       throw new Denied(400)
     }
@@ -63,7 +63,7 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
       await tx.deleteFrom("account").where("userId", "=", owner).execute()
       await tx.deleteFrom("user").where("id", "=", owner).execute()
       block()
-    }))
+    }), signal)
     attempts.delete(owner)
     const result = jsonResponse({ ok: true, complete }, complete ? 200 : 202)
     const secure = config.origin.startsWith("https:")
@@ -72,19 +72,27 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
     return result
   }
 
-  async function handle(request: Request) {
+  // Account work uses the auth store separately. Leave room for revocation
+  // and closure even while ordinary requests are waiting for authentication.
+  let running = 0
+  async function handle(request: Request, signal = request.signal) {
+    const url = new URL(request.url)
+    const route = url.pathname.slice("/api/account/".length)
+    const limit = route === "close" || route === "revoke" ? 24 : 16
+    if (running >= limit) return jsonResponse({ error: "account_unavailable" }, 503)
+    running++
     try {
-      const url = new URL(request.url)
-      const route = url.pathname.slice("/api/account/".length)
       const read = route === "devices" && request.method === "GET"
       const site = request.headers.get("sec-fetch-site")
       const origin = request.headers.get("origin")
       if ((site && site !== "same-origin" && site !== "none") || ((!read || origin) && origin !== config.origin)) throw new Denied(403)
       if (url.search || !read && request.method !== "POST") throw new Denied(405)
       const input = read ? {} : await inputFor(request)
+      signal.throwIfAborted()
       if (route === "status" || route === "ack") return jsonResponse(await registry.status(input, route === "ack"), 200)
       if (route === "receipt") return jsonResponse(await registry.receipt(input), 200)
       const current = await Effect.runPromise(auth.session(request.headers))
+      signal.throwIfAborted()
       if (!current) throw new Denied(401)
       const who = { owner: current.user.id, session: current.sessionId }
       if (request.headers.get("X-Somna-Owner") !== who.owner) throw new Denied(403)
@@ -94,11 +102,11 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
         await registry.change(who, route, input)
         return jsonResponse({ ok: true }, 200)
       }
-      if (route === "close") return await close(who, input)
+      if (route === "close") return await close(who, input, signal)
       throw new Denied(404)
     } catch (error) {
       return jsonResponse({ error: "account_unavailable" }, error instanceof Denied ? error.status : 503)
-    }
+    } finally { running-- }
   }
 
   return { handle, stop: () => clearInterval(timer) }
