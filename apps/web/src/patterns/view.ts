@@ -69,6 +69,33 @@ export const noticesCard = (h: H, analysis: Analysis): Part =>
         analysis.notices.map((text) => h.p.key(text).class("pattern-note").children(text))
       )
 
+/**
+ * Dreams that exist only on this phone: nothing in them but an approved
+ * suggestion that expired in the cloud. Each is named and linked, so it stays
+ * reachable from here, and the card says why it is outside every count.
+ */
+export const localOnlyCard = (h: H, dreams: ReadonlyArray<Dream>): Part => {
+  if (dreams.length === 0) return null
+  const one = dreams.length === 1
+  return card(
+    h,
+    "pattern-local",
+    `${one ? "1 dream is" : `${dreams.length} dreams are`} on this phone only`,
+    note(
+      h,
+      "These suggestions are available only in this Logbook. Cloud expiry or an unverified device clock can make them local. Add your own words or a tag to include a dream in comparisons."
+    ),
+    h.ul.class("pattern-list").children(
+      dreams.map((dream) =>
+        h.li.key(dream.id).class("pattern-row").children(
+          h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(headingOf(dream) || "Voice entry"),
+          h.span.class("pattern-count").children(formatStamp(dream.createdAt))
+        )
+      )
+    )
+  )
+}
+
 /** Personal dreams by default; the samples are a separate, labelled collection. */
 export const collectionSwitch = (h: H, selection: Selection) =>
   h.div.class("pattern-switch").attr("role", "group").attr("aria-label", "Collection").children(

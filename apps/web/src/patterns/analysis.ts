@@ -56,6 +56,21 @@ const shiftDay = (time: number, days: number) => {
 /** Dreams that read as an entry: words, a tag or a voice note. */
 export const hasContent = (dream: Dream): boolean => !!(dream.text || dream.tags.length || dream.voice)
 
+/**
+ * Content every device of the account can see: the person's own words or
+ * tags, or an approved suggestion that has not expired in the cloud. Only
+ * these dreams are compared, so a count means the same on each device.
+ */
+export const sharedContent = (dream: Dream): boolean =>
+  !!(dream.text || dream.tags.length || (dream.voice && !dream.voice.localOnly))
+
+/**
+ * A dream whose only content is an approved suggestion that expired in the
+ * cloud and now survives on this phone alone. It stays in the journal, and
+ * out of every comparison, until the person adds words or a tag to it.
+ */
+export const localOnlyDream = (dream: Dream): boolean => hasContent(dream) && !sharedContent(dream)
+
 /** Local midnight of the day a time falls in. */
 export const dayStart = (time: number): number => {
   const date = new Date(time)
@@ -431,7 +446,7 @@ export interface Analysis {
 
 /** One pass over one collection: every view and every count reads from this. */
 export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: Identity): Analysis | null => {
-  const keyed = all.map((dream) => ({ ...dream, tags: identity.keysOf(dream) }))
+  const keyed = all.filter(sharedContent).map((dream) => ({ ...dream, tags: identity.keysOf(dream) }))
   const resolved = resolveSelection(chosen, identity, keyed)
   const selection = resolved.selection
   const period = periodOf(keyed, selection.range)

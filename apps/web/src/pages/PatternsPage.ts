@@ -11,9 +11,11 @@ import {
   analyse,
   hasContent,
   identityOf,
+  localOnlyDream,
   periodOf,
   periodText,
   resolveSelection,
+  sharedContent,
   type Analysis,
   type Identity
 } from "../patterns/analysis.ts"
@@ -26,6 +28,7 @@ import {
   collectionSwitch,
   comparisonCard,
   filtersCard,
+  localOnlyCard,
   mapCard,
   noticesCard,
   sourcesCard,
@@ -70,6 +73,17 @@ const nothingKept = (h: Html.H<typeof PatternsMessage.Type>, sample: boolean) =>
   h.div.class("empty").children(
     h.h2.class("empty-title").children(sample ? "The sample has no dreams" : "Nothing kept yet"),
     h.p.class("empty-text").children("There is nothing in this collection to look at.")
+  )
+
+/** The journal holds dreams, but none that another device can see. They are still reachable from here. */
+const nothingShared = (h: Html.H<typeof PatternsMessage.Type>, here: ReadonlyArray<Dream>) =>
+  h.div.class("empty").children(
+    h.h2.class("empty-title").children("Nothing to compare yet"),
+    h.p.class("empty-text").children(
+      "Only local suggestions remain. Add your own words or a tag to include a dream in comparisons."
+    ),
+    h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream"),
+    h.div.class("empty-sample").children(localOnlyCard(h, here))
   )
 
 /** Reads the account's remembered choices back when the page opens. */
@@ -169,14 +183,21 @@ export const PatternsPage = PatternsDef.make({
       h.div.class("skeleton-line"),
       h.div.class("skeleton-line")
     )
-    const content = (all: ReadonlyArray<Dream>, identity: Identity) => {
+    // `all` holds only what every device can see. `here` holds the dreams that
+    // exist only on this phone: counted nowhere, listed so they stay reachable.
+    const content = (all: ReadonlyArray<Dream>, identity: Identity, here: ReadonlyArray<Dream>) => {
       const analysis: Analysis | null = analyse(all, model.selection, identity)
       if (analysis === null) return nothingKept(h, sample)
       // The trainer's comparison reads dreams by their labels, as the journal shows them.
       const shown = new Map(all.map((dream) => [dream.id, dream] as const))
       return h.div.class("pattern-stack").children(
         collectionSwitch(h, analysis.selection),
+        !sample && h.p.class("hero-sub").children(
+          String(all.length), all.length === 1 ? " shared dream" : " shared dreams", " before filters. ",
+          "Counts include your words, tags and current approvals. They update after sync, edits or expiry. Local-only suggestions never count on their own."
+        ),
         noticesCard(h, analysis),
+        localOnlyCard(h, here),
         h.details.class("pattern-controls").children(
           h.summary.children("Filters · " + analysis.matching.length + " of " + analysis.eligible.length + " · " +
             (analysis.selection.range ? analysis.selection.range + " days" : "All time")),
@@ -191,7 +212,8 @@ export const PatternsPage = PatternsDef.make({
         analysis.selection.group !== null && sourcesCard(h, analysis),
         !sample && Comparisons(h, { key: "observations", props: { ownerId: h.props.ownerId, all,
           matching: analysis.matching.map((dream) => shown.get(dream.id) ?? dream),
-          tag: analysis.selection.focus === null ? null : analysis.label(analysis.selection.focus)
+          tag: analysis.selection.focus === null ? null : analysis.label(analysis.selection.focus),
+          excluded: here.length
         } }),
         timelineCard(h, analysis),
         analysis.selection.group === null && sourcesCard(h, analysis)
@@ -206,13 +228,13 @@ export const PatternsPage = PatternsDef.make({
             : AsyncResult.match(h.queries.dreams, {
                 onInitial: () => h.p.class("hero-sub").children("Reading your entries…"),
                 onFailure: () => h.p.class("hero-sub").children("Couldn't read the journal on this phone"),
-                onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value.filter(hasContent)))
+                onSuccess: ({ value }) => h.p.class("hero-sub").children(journalSummary(value.filter(sharedContent)))
               })
         )
       ),
       h.div.class("page-body").children(
         sample
-          ? content(sampleDreams, identityOf([]))
+          ? content(sampleDreams, identityOf([]), [])
           : AsyncResult.match(h.queries.dreams, {
               onInitial: () => reading,
               onFailure: (failure) =>
@@ -226,7 +248,13 @@ export const PatternsPage = PatternsDef.make({
               onSuccess: ({ value }) => {
                 if (!AsyncResult.isSuccess(h.queries.tags)) return reading
                 const all = value.filter(hasContent)
-                return all.length === 0
+                // Compared: what every device can see. On this phone only: nothing but an
+                // approved suggestion that expired in the cloud, kept in the journal and out of the counts.
+                const kept = all.filter(sharedContent)
+                const here = all.filter(localOnlyDream)
+                return kept.length === 0 && here.length > 0
+                  ? nothingShared(h, here)
+                  : kept.length === 0
                   ? h.div.class("empty").children(
                       Reflection(h, { class: "empty-mark" }),
                       h.h2.class("empty-title").children("Nothing to map yet"),
@@ -239,7 +267,7 @@ export const PatternsPage = PatternsDef.make({
                         h.button.class("mn-btn mn-btn-ghost mn-btn-md").on("click", PatternsMessage.ChoseDataset({ dataset: "sample" })).children("Open the sample")
                       )
                     )
-                  : content(all, identities(h.queries.tags))
+                  : content(kept, identities(h.queries.tags), here)
               }
             })
       )

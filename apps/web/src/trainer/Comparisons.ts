@@ -17,7 +17,9 @@ const Pick = UiSchema.TaggedEnum({ Technique: { technique: Technique }, Measure:
 export const Comparisons = Html.component({
   name: "TrainerComparisons",
   props: Schema.Struct({
-    ownerId: Schema.String, all: Schema.Array(Dream), matching: Schema.Array(Dream), tag: Schema.NullOr(Schema.String)
+    ownerId: Schema.String, all: Schema.Array(Dream), matching: Schema.Array(Dream), tag: Schema.NullOr(Schema.String),
+    /** Dreams in this journal that exist only on this phone, already left out of `all` and `matching`. */
+    excluded: Schema.Number
   }),
   model: Schema.Struct({ technique: Technique, measure: Measure }),
   message: Pick, restore: false,
@@ -71,6 +73,10 @@ export const Comparisons = Html.component({
         result.outside + (result.outside === 1 ? " dream outside sleep sessions" : " dreams outside sleep sessions")),
       cohort("After practice", result.earlier),
       cohort("No earlier practice recorded", result.other),
+
+      (h.props.excluded > 0 || result.localOnly > 0) && h.p.class("tr-note").attr("role", "status").children(
+        h.props.excluded + result.localOnly + " " + ((h.props.excluded + result.localOnly) === 1 ? "dream is" : "dreams are"),
+        " kept only on this phone and excluded from comparisons across your journal."),
       h.p.class("tr-note").children(measure === "tag" ? "The share counts dreams with the selected tag." :
         "Only Yes and No count towards the share. Skipped, cleared and missing answers are unanswered.",
         " Each dream counts once. These observations cannot establish cause and effect."),
