@@ -88,10 +88,15 @@ const deliver = async (event: WorkerPushEvent): Promise<void> => {
 }
 
 const open = async (event: WorkerNotificationEvent): Promise<void> => {
-  if (event.notification.tag !== tag) return
+  if (event.notification.tag !== tag && event.notification.tag !== "somna-timing") return
   event.notification.close()
   const windows = await scope.clients.matchAll({ type: "window", includeUncontrolled: true })
-  const window = windows.find(client => new URL(client.url).origin === self.location.origin)
+  // Keep the user's current activity intact, including a recording.
+  // A standalone help document is not a running copy of the app.
+  const window = windows.find(client => {
+    const url = new URL(client.url)
+    return url.origin === self.location.origin && !url.pathname.endsWith(".html")
+  })
   if (window !== undefined) await window.focus()
   else await scope.clients.openWindow("/trainer")
 }

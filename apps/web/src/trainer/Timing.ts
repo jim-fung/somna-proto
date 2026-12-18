@@ -94,7 +94,7 @@ const permissionNow = (): Permission =>
 
 // Browser permission, a request to show, and evidence of display are
 // separate. Never send journal details or schedule background delivery.
-let activeNotice: Notification | undefined
+let activeNotice: Pick<Notification, "close"> | undefined
 const closeNotice = () => {
   const prior = activeNotice
   activeNotice = undefined
@@ -114,7 +114,25 @@ const notifyBrowser = (ownerId: string): void => {
     notice.onshow = () => { if (notice === activeNotice) report("shown") }
     notice.onerror = () => { if (notice === activeNotice) report("unavailable") }
   } catch {
-    report("unavailable")
+    // Some mobile browsers only support notifications through a worker.
+    // This is a local request. It neither enrolls this device nor sends a push.
+    const tag = "somna-timing"
+    const token = crypto.randomUUID()
+    let shown: Notification | undefined
+    const attempt = { close: () => shown?.close() }
+    activeNotice = attempt
+    void (async () => {
+      const registration = await navigator.serviceWorker?.getRegistration()
+      if (activeNotice !== attempt || document.hidden) return
+      if (!registration?.active) return report("unavailable")
+      await registration.showNotification("Somna", {
+        body: "Time for a pause.", icon: "/icon-192.png", tag, data: token
+      })
+      const notices = await registration.getNotifications({ tag })
+      shown = notices.find(item => item.data === token)
+      if (activeNotice !== attempt || document.hidden) return shown?.close()
+      report(shown ? "shown" : "unavailable")
+    })().catch(() => { if (activeNotice === attempt) report("unavailable") })
   }
 }
 
