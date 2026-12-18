@@ -1,4 +1,4 @@
-import type { Pcm } from "./pcm.ts"
+import { usableSignal, type Pcm } from "./pcm.ts"
 
 /** 20 ms frames every 10 ms: fine enough for pauses, cheap on a phone-length clip. */
 const FRAME = 320
@@ -91,7 +91,7 @@ export const measure = (pcm: Pcm): AcousticFeatures => {
  * distorted for the measurements to mean anything.
  */
 export const describeTone = (pcm: Pcm): string | null => {
-  if (pcm.durationMs < 2000) return null
+  if (pcm.durationMs < 2000 || usableSignal(pcm) === null) return null
   const features = measure(pcm)
   if (features.signalMs < 1500 || features.peakDb < -45 || features.clippingShare > 0.02) return null
 
