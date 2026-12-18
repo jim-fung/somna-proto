@@ -23,7 +23,7 @@ export const accountForShown = (state: TimingState, shown: readonly number[]): T
   // removed as spent.
   const delivered = new Set(instants)
   const missed = next.missed?.filter(entry => {
-    if (!delivered.has(entry.at)) return true
+    if (entry.inAppOnly || !delivered.has(entry.at)) return true
     const plan = next.plans.find(other => other.id === entry.id)
     return plan !== undefined && !background(plan, next)
   })

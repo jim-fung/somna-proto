@@ -54,6 +54,7 @@ export const Missed = Schema.Struct({
   id: Schema.String,
   at: Schema.Number,
   technique: Technique,
+  inAppOnly: Schema.optionalKey(Schema.Boolean),
   /** False when the plan was a single moment, which is spent now. */
   recurring: Schema.Boolean
 })
@@ -255,7 +256,10 @@ export const missedPlans = (state: TimingState, now: number): ReadonlyArray<Miss
       latest = next.at
       after = next.at
     }
-    if (latest !== null) missed.push({ id: plan.id, at: latest, technique: plan.technique, recurring: plan.kind !== "once" })
+    if (latest !== null) missed.push({
+      id: plan.id, at: latest, technique: plan.technique, recurring: plan.kind !== "once",
+      ...(plan.inAppOnly ? { inAppOnly: true } : {})
+    })
   }
   return missed
 }

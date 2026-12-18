@@ -2,14 +2,14 @@ import { Schema } from "effect"
 import { bindingKey, lockKey, parseBinding } from "../../account/Binding.ts"
 import { isHomeScreen } from "../../install/OfflineStatus.ts"
 import {
-  activateReminder, invalidateReminder, reminderWindow, type LocalWindow
+  activateReminder, claimReminder, finishReminder, invalidateReminder, releaseReminder, reminderWindow, type LocalWindow
 } from "../../install/daytime-store.ts"
 import {
   describePush, dismissReminders, exclusive, preferenceKey, ReminderFailure, requestReminders,
   sameSigningKey, unsubscribeReminders
 } from "../../install/daytime-client.ts"
 import { daytimeSchedule } from "./schedule.ts"
-import { readTiming, timingKey, writeTiming } from "./plan.ts"
+import { afterCue, duePlans, readTiming, timingKey, writeTiming, type Due } from "./plan.ts"
 import { accountForShown } from "./receipts.ts"
 
 export const ReminderStatus = Schema.Struct({
@@ -61,6 +61,40 @@ export function readDelivered(owner: string, shown: readonly number[]) {
   const current = readTiming(owner)
   const next = accountForShown(current, shown)
   if (next !== current && wantsReminders(owner)) writeTiming(owner, next)
+}
+
+/** The visible app and the worker compete for the same occurrence. Only the
+ * winner may display it. Outside the booking window local cues still work. */
+export async function takeCue(owner: string, due: Due): Promise<boolean> {
+  const { at, plan } = due
+  const consume = () => {
+    if (document.hidden) return false
+    const state = readTiming(owner)
+    const current = duePlans(state, Date.now()).find(item => item.plan.id === plan.id && item.at === at)
+    return !!current && writeTiming(owner, afterCue(state, plan.id, at))
+  }
+  if (plan.inAppOnly || !wantsReminders(owner)) return consume()
+
+  const local = await reminderWindow().catch(() => undefined)
+  if (!bound(owner)) return false
+  if (!local || local.channel !== intent(owner) || local.until <= Date.now() || !local.times.includes(at)) {
+    return consume()
+  }
+  const claimed = await claimReminder(local.channel, at, Date.now()).catch(() => null)
+  if (claimed === null) return bound(owner) && consume()
+  if (!claimed) {
+    // A worker still displaying the notice can finish (or release) before the next tick.
+    if (local.shown.includes(at)) readDelivered(owner, [at])
+    return false
+  }
+  if (!bound(owner) || intent(owner) !== local.channel || !consume()) {
+    await releaseReminder(local.channel, at).catch(() => undefined)
+    return false
+  }
+  await finishReminder(local.channel, at).catch(() => false)
+  readDelivered(owner, [at])
+  planChanged(owner)
+  return bound(owner) && !document.hidden
 }
 
 const sameTimes = (a: readonly number[], b: readonly number[]) =>

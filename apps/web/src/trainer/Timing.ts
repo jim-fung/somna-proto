@@ -24,7 +24,6 @@ import {
   withMissed,
   TimingChange,
   type TimingPlan,
-  afterCue,
   applyChange,
   clearTiming,
   duePlans,
@@ -35,7 +34,7 @@ import {
 } from "./timing/plan.ts"
 import { formatTime } from "./timing/words.ts"
 import { timingView } from "./timing/view.ts"
-import { planChanged } from "./timing/background-runtime.ts"
+import { planChanged, takeCue } from "./timing/background-runtime.ts"
 
 /**
  * Timing tools for the Trainer: daytime reminders a person plans themselves,
@@ -340,7 +339,7 @@ class CheckCues extends Command.Service<CheckCues>()("somna/trainer/timing/Check
   success: CueMessage
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, showing }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
       if (document.hidden) return CueMessage.Checked({ cue: null })
       const now = Date.now()
       const { state, added } = withMissed(readTiming(ownerId), now)
@@ -352,7 +351,7 @@ class CheckCues extends Command.Service<CheckCues>()("somna/trainer/timing/Check
         return expired ? CueMessage.Expired() : CueMessage.Checked({ cue: null })
       }
       const first = duePlans(state, now)[0]
-      if (!first || !writeTiming(ownerId, afterCue(state, first.plan.id, first.at))) return CueMessage.Checked({ cue: null })
+      if (!first || !(await takeCue(ownerId, first))) return CueMessage.Checked({ cue: null })
       if (state.notify) notifyBrowser(ownerId)
       const cue: Cue = { id: first.plan.id, technique: first.plan.technique, at: first.at,
         recurring: first.plan.kind !== "once" }
