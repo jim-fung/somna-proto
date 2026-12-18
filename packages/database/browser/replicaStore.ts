@@ -256,6 +256,16 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
       } catch { /* Leave this device unconfirmed. */ }
     }
   }
+  const comparisons: Array<SyncRecord> = []
+  if (!deadlines.clockUncertain) {
+    for (const row of open) {
+      const stored = JSON.parse(await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord
+      // Never write a local alternative into the sealed server comparison.
+      // Show the pending edit for context until the server rebases it.
+      const edit = pending.find(op => op.id === row.id)
+      comparisons.push(edit ? { ...stored, conflicts: [edit.value, ...stored.conflicts] } : stored)
+    }
+  }
   return {
     ...deadlines,
     wipes: receipts.map(row => ({
@@ -265,8 +275,7 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,
-    conflicts: deadlines.clockUncertain ? [] : [...held, ...await Promise.all(open.map(async row => JSON.parse(
-      await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord))],
+    conflicts: deadlines.clockUncertain ? [] : [...held, ...comparisons],
   }
 }
 
@@ -572,6 +581,14 @@ export async function resolve(
         await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID(), 0)
         return
       }
+      // Even if the server version still matches, the user may have saved
+      // another edit or resolved this in a different tab since opening it.
+      // Compare and replace only within this write transaction.
+      const current = await tx.get(
+        `SELECT 1 FROM replica_conflicts c WHERE c.owner_id = ? AND c.id = ? AND c.version = ?
+         AND NOT EXISTS (SELECT 1 FROM replica_outbox q WHERE q.owner_id = c.owner_id AND q.id = c.id)`,
+        ownerId, id, version)
+      if (!current) throw new JournalError("conflict")
       const recording = value.recording
       // Removed audio stays removed, and something must be chosen.
       if ((entity.wiped === 1 && recording !== null) || (!value.wiped && value.dream === null && recording === null)) {

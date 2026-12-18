@@ -43,9 +43,14 @@ const Resolve = (ownerId: string, record: SyncRecord, version: number, value: Sy
 const Combined = Schema.Struct({
   id: Schema.String,
   version: Schema.Number,
+  /** What was compared when the editor opened. A change to either side invalidates the draft. */
+  mark: Schema.String,
   text: Schema.String,
   tags: Schema.Array(Schema.String)
 })
+
+/** The versions a choice is made against, as one comparable value. */
+const markOf = (record: SyncRecord): string => JSON.stringify([record.version, ...[record, ...record.conflicts].map(v => [textOf(v), [...tagsOf(v)].sort()])])
 
 const SyncPanelModel = Schema.Struct({
   status: Schema.NullOr(SyncStatus),
@@ -72,6 +77,9 @@ const policyItems: ReadonlyArray<{ readonly value: string; readonly label: strin
   { value: "recent", label: "Last 7 days" },
   { value: "all", label: "Everything" }
 ]
+
+const isWaiting = (status: SyncStatus | null, record: SyncRecord) =>
+  record.version !== 0 && !!status?.pendingIds?.includes(record.id)
 
 const conflictIn = (status: SyncStatus | null, id: string): SyncRecord | null =>
   status === null ? null : (status.conflicts.find((record) => record.id === id) ?? null)
@@ -100,8 +108,10 @@ const combinedValue = (record: SyncRecord, text: string, tags: ReadonlyArray<str
   return base
 }
 
-const combineError = (combined: typeof Combined.Type, version: number) => {
-  if (combined.version !== version) return "Another version arrived. Copy any words you want to keep, then cancel and compare again."
+const combineError = (combined: typeof Combined.Type, record: SyncRecord) => {
+  if (combined.version !== record.version || combined.mark !== markOf(record)) {
+    return "This entry changed while you were combining. Copy any words you want to keep, then cancel and compare again."
+  }
   if (combined.tags.length > DREAM_LIMITS.maxTags) return `Choose up to ${DREAM_LIMITS.maxTags} tags.`
   if (combined.text.length > DREAM_LIMITS.textMaxLength) return `Shorten the text to ${DREAM_LIMITS.textMaxLength} characters.`
   if (!combined.text.trim() && !combined.tags.length) return "Write something or choose a tag before saving."
@@ -204,21 +214,21 @@ export const SyncPanel = Html.component({
     ClickedRemoveCopy: ($, { id }) => $.run(Evict($.props.ownerId, id)),
     ClickedKeepCurrent: ($, { id }) => {
       const record = conflictIn($.model.status, id)
-      return record === null ? $.model : $.evolve({ combined: null }).run(Resolve($.props.ownerId, record, record.version, valueOf(record)))
+      return record === null || isWaiting($.model.status, record) ? $.model : $.evolve({ combined: null }).run(Resolve($.props.ownerId, record, record.version, valueOf(record)))
     },
     ClickedUseAlternative: ($, { id, index }) => {
       const record = conflictIn($.model.status, id)
       const alternative = record?.conflicts[index]
-      if (record === null || alternative === undefined) return $.model
+      if (record === null || isWaiting($.model.status, record) || alternative === undefined) return $.model
       return $.evolve({ combined: null }).run(
         Resolve($.props.ownerId, record, record.version, withoutResurrecting(alternative, record.wiped || alternative.wiped))
       )
     },
     ClickedCombine: ($, { id }) => {
       const record = conflictIn($.model.status, id)
-      return record === null
+      return record === null || isWaiting($.model.status, record)
         ? $.model
-        : $.set({ ...$.model, combined: { id, version: record.version, text: combinedText(record), tags: [...unionTags(record)] } })
+        : $.set({ ...$.model, combined: { id, version: record.version, mark: markOf(record), text: combinedText(record), tags: [...unionTags(record)] } })
     },
     UpdatedCombinedText: ($, { text }) =>
       $.model.combined === null ? $.model : { ...$.model, combined: { ...$.model.combined, text } },
@@ -227,7 +237,7 @@ export const SyncPanel = Html.component({
     ClickedSaveCombined: ($) => {
       const combined = $.model.combined
       const record = conflictIn($.model.status, combined?.id ?? "")
-      if (combined === null || record === null || combineError(combined, record.version)) return $.model
+      if (combined === null || record === null || isWaiting($.model.status, record) || combineError(combined, record)) return $.model
       return $.set({ ...$.model, combined: null }).run(
         Resolve($.props.ownerId, record, record.version, combinedValue(record, combined.text.trim(), normalizeTags(combined.tags)))
       )
@@ -286,6 +296,9 @@ export const SyncPanel = Html.component({
       conflicts.some(record => record.version > 0) && h.p.class("settings-help").children(
         "Two devices changed the same entry. Choose which words to keep, or combine them."
       ),
+      status?.phase === "failed" && status.message.startsWith("This item changed") && h.p.class("settings-help").attr("role", "status").children(
+        "Nothing was overwritten. Your latest edit is still on this phone. Retry to compare the newest version before choosing."
+      ),
       conflicts.map((record) => {
         if (record.version === 0) return h.article.key(record.id).class("sy-conflict").children(
           side(h, "Only on this phone", valueOf(record)),
@@ -296,24 +309,28 @@ export const SyncPanel = Html.component({
           Button(h, { variant: "tonal", size: "sm", onPress: SyncPanelMessage.ClickedKeepCurrent({ id: record.id }) })
             .children("Sync this version")
         )
+        const waiting = isWaiting(status, record)
         const open = combined !== null && combined.id === record.id
-        const issue = open ? combineError(combined, record.version) : null
+        const issue = open ? combineError(combined, record) : null
         const kind = kindOf(valueOf(record))
         return h.article.key(record.id).class("sy-conflict").children(
           h.p.class("sy-conflict-kind").children(kind === "dream" ? "Dream" : "Recording notes"),
-          side(h, "Current", valueOf(record)),
-          record.conflicts.map((alternative, index) => side(h, `Alternative ${index + 1}`, alternative)),
+          waiting && h.p.class("settings-help").attr("role", "status").children(
+            "A newer edit is saved on this device. Sync it first, then compare the updated versions before choosing."
+          ),
+          side(h, waiting ? "Last synced" : "Current", valueOf(record)),
+          record.conflicts.map((alternative, index) => side(h, waiting && index === 0 ? "Waiting to sync" : `Alternative ${index + 1}`, alternative)),
           h.div.class("sy-media-actions").children(
-            Button(h, { variant: "tonal", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedKeepCurrent({ id: record.id }) }).children("Keep current"),
+            Button(h, { variant: "tonal", size: "sm", disabled: open || waiting, onPress: SyncPanelMessage.ClickedKeepCurrent({ id: record.id }) }).children("Keep current"),
             record.conflicts.map((_, index) =>
               Button(h, {
                 variant: "ghost",
                 size: "sm",
-                disabled: open,
+                disabled: open || waiting,
                 onPress: SyncPanelMessage.ClickedUseAlternative({ id: record.id, index })
               }).children(index === 0 ? "Use alternative" : `Use alternative ${index + 1}`)
             ),
-            Button(h, { variant: "quiet", size: "sm", disabled: open, onPress: SyncPanelMessage.ClickedCombine({ id: record.id }) }).children("Combine")
+            Button(h, { variant: "quiet", size: "sm", disabled: open || waiting, onPress: SyncPanelMessage.ClickedCombine({ id: record.id }) }).children("Combine")
           ),
           open && h.div.class("sy-combine").children(
             h.p.class("settings-help").children("The editor includes words and tags from both sides. Remove repeated or unwanted details before saving."),
@@ -345,7 +362,7 @@ export const SyncPanel = Html.component({
               Button(h, {
                 variant: "primary",
                 size: "sm",
-                disabled: issue !== null,
+                disabled: waiting || issue !== null,
                 onPress: SyncPanelMessage.ClickedSaveCombined()
               }).children("Save combined")
             )

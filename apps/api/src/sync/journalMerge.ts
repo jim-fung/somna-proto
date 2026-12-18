@@ -337,6 +337,17 @@ const mergePlain = (
   } else {
     throw journalConflict()
   }
+  // Rebase earlier alternatives on the independent tag delta from a
+  // later edit. Leave the immutable historical versions and overflow alone.
+  if (current.dream && value.dream && !same(current.dream.tags, value.dream.tags)) {
+    const before = current.dream.tags
+    const after = value.dream.tags
+    conflicts = conflicts.map(choice => {
+      if (!choice.dream) return choice
+      const tags = mergeTags(before, after, choice.dream.tags)
+      return tags.length > DREAM_LIMITS.maxTags ? choice : { ...choice, dream: { ...choice.dream, tags } }
+    })
+  }
   value = withWipe(value, wiped)
   if (wiped) conflicts = keepManual(conflicts, value, base?.recording ?? null)
   return settled(value, conflicts, head, now, policy, wiped && !current.wiped, false)

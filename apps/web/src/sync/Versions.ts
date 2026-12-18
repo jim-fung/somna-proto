@@ -101,7 +101,10 @@ export const Versions = Html.component({
               h.summary.class("sy-version-summary").children(
                 h.span.class("sy-version-v").children(`Version ${record.version}`),
                 when > 0 && h.span.class("sy-version-time").children(formatWhen(when)),
-                h.span.class("sy-version-title").children(labelOf(record))
+                h.span.class("sy-version-title").children(labelOf(record)),
+                record.conflicts.length > 0 && h.span.class("sy-chip").children(
+                  record.conflicts.length === 1 ? "1 alternative" : `${record.conflicts.length} alternatives`
+                )
               ),
               h.div.class("sy-version-body").children(
                 record.dream !== null && paragraphs(record.dream.text).length > 0 &&
@@ -114,10 +117,11 @@ export const Versions = Html.component({
                 ),
                 record.wiped && h.span.class("sy-chip").children("Audio removed"),
                 record.conflicts.map((alternative, index) =>
-                  alternative.dream !== null && h.div.class("sy-side").children(
+                  (alternative.dream || alternative.recording) && h.div.class("sy-side").children(
                     h.h4.class("sy-side-title").children(`Alternative ${index + 1} at this revision`),
-                    h.p.class("sy-side-text").children(alternative.dream.text),
-                    h.div.class("sy-side-tags").children(alternative.dream.tags.map(tag => h.span.class("mn-tag").children(tag)))
+                    h.p.class("sy-side-text").children(alternative.dream?.text ?? alternative.recording?.notes ?? ""),
+                    h.div.class("sy-side-tags").children((alternative.dream?.tags ?? alternative.recording?.tags ?? [])
+                      .map(tag => h.span.class("mn-tag").children(tag)))
                   ))
               )
             )
