@@ -2,7 +2,7 @@ import { Effect, Schema, Stream } from "effect"
 import { Command, Router, Subscription, UiSchema } from "effect/ui"
 import { playableDuration } from "../../../../packages/audio/browser/capture.ts"
 import { journal } from "../../../../packages/database/browser/index.ts"
-import { voice } from "../../../../packages/database/browser/voice.ts"
+import { reviewClock, voice } from "../../../../packages/database/browser/voice.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
 import { DREAM_LIMITS, Dream, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
@@ -31,6 +31,8 @@ export const ReviewModel = Schema.Struct({
   held: Schema.NullOr(Held),
   /** The dream that replaced the recording, when there is one. */
   entry: Schema.NullOr(Dream),
+  /** The stored recording as last read. A later read is compared with it, never with the editor. */
+  stored: Schema.Struct({ revision: Schema.Number, notes: Schema.String, tags: Schema.Array(Schema.String), generated: Schema.Boolean }),
   error: Schema.NullOr(Schema.String),
   info: Schema.NullOr(Schema.String),
   liveSummary: Schema.String,
@@ -64,7 +66,11 @@ export const Message = UiSchema.TaggedEnum({
   CleanupPending: { action: Schema.Literals(["confirm", "discard", "trash"]) },
   Reload: {},
   CheckRemote: {},
-  Remote: { item: Schema.NullOr(VoiceItem), entry: Schema.NullOr(Dream), now: Schema.Number },
+  Deadline: { until: Schema.Number, uncertain: Schema.Boolean },
+  /** The sync clock can no longer place a deadline. */
+  SyncClock: { uncertain: Schema.Boolean },
+  /** `uncertain`: the phone's clock changed, so no deadline can be placed until it reconnects. */
+  Remote: { item: Schema.NullOr(VoiceItem), entry: Schema.NullOr(Dream), now: Schema.Number, uncertain: Schema.Boolean },
   /** `recheck`: the recording may have been removed while this save was running. */
   Failed: { reason: Schema.String, uncertain: Schema.Boolean, recheck: Schema.optionalKey(Schema.Boolean) },
   Copied: { ok: Schema.Boolean },
@@ -111,7 +117,7 @@ export type Message = typeof Message.Type
 export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, rescued: null, online: false, language: "auto",
-  authored: false, held: null, entry: null,
+  authored: false, held: null, entry: null, stored: { revision: 0, notes: "", tags: [], generated: false },
   permissions: { transcribe: false, tone: false }, requests: [], serial: 0, suggestions: [],
   liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: null, cleanup: null
 }
@@ -177,10 +183,10 @@ export class CheckRemote extends Command.Service<CheckRemote>()("somna/review/Ch
     Effect.tryPromise(async () => {
       const item = await voice.get(ownerId, id)
       // A recording removed elsewhere may have left a dream under the same id.
-      return { item, entry: item ? null : (await journal.list(ownerId, [id]))[0] ?? null }
+      return { item, entry: item ? null : (await journal.list(ownerId, [id]))[0] ?? null, ...await reviewClock(ownerId) }
     }).pipe(Effect.match({
-      onSuccess: ({ item, entry }) => Message.Remote({ item, entry, now: Date.now() }),
-      onFailure: (failure) => failed(failure.cause)
+      onSuccess: value => Message.Remote(value),
+      onFailure: () => Message.SyncClock({ uncertain: true })
     }))))
 }
 
@@ -304,8 +310,12 @@ export class Permission extends Command.Service<Permission>()("somna/review/Perm
         }
         cancelDeferred(ownerId, item.id, undefined, purpose)
         if (item.state !== "kept") throw new AnalysisIssue("Keep this recording before analysis.")
+        const clock = await reviewClock(ownerId)
+        if (clock.uncertain || (item.analysisUntil !== undefined && clock.now >= item.analysisUntil)) {
+          throw new AnalysisIssue("The analysis period ended or the device time needs to be checked.")
+        }
         const prepared = item.analysisUntil ? item : await voice.update(ownerId, item.id,
-          { analysisUntil: Date.now() + 30 * DAY }, item.revision)
+          { analysisUntil: clock.now + 30 * DAY }, item.revision)
         return Message.Prepared({ purpose, item: prepared, permissions: permissions(ownerId) })
       },
       catch: (error) => error
@@ -316,7 +326,12 @@ export class Permission extends Command.Service<Permission>()("somna/review/Perm
 export const processing = (ownerId: string, item: VoiceItem, request: typeof Request.Type) =>
   Subscription.make("voice-analysis-" + request.purpose, [ownerId, item.id, request.serial] as const, () =>
     Stream.fromEffect(Effect.tryPromise({
-      try: (signal) => analyze(voice, { ownerId, item, purpose: request.purpose, language: request.language }, signal),
+      try: async (signal) => {
+        const value = await analyze(voice, { ownerId, item, purpose: request.purpose, language: request.language }, signal)
+        const clock = await reviewClock(ownerId)
+        if (clock.uncertain || !item.analysisUntil || clock.now >= item.analysisUntil) throw new AnalysisIssue("Suggestion unavailable.")
+        return value
+      },
       catch: (error) => error
     }).pipe(
       Effect.timeout("255 seconds"),

@@ -16,6 +16,7 @@ import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/reten
 import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
+import { clockUncertain, retentionNow } from "./retentionClock.ts"
 import { checkpointContent, isUnlocked, unlockContent } from "./content.ts"
 import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type Chronology, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as replica from "./replicaStore.ts"
@@ -291,6 +292,8 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.voice.update(request.ownerId, request.recordingId, toPatch(request.patch), request.expectedRevision)
       case "voice-keep":
         return yield* journal.voice.keep(request.ownerId, request.recordingId, request.expectedRevision, request.playableMs)
+      case "voice-clock":
+        return { now: retentionNow(), uncertain: clockUncertain() }
       case "voice-list":
         return yield* journal.voice.list(request.ownerId)
       case "voice-get":

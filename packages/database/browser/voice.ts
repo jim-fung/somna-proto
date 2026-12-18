@@ -8,6 +8,10 @@ import type { VoiceApproval, VoiceItem, VoicePatch, VoiceService, VoiceStart } f
 import { AUDIO_TIMEOUT_MS, request } from "./connection.ts"
 import { JournalError } from "./errors.ts"
 
+/** Share the database clock with an editor without moving any journal fields. */
+export const reviewClock = async (ownerId: string) =>
+  (await request({ type: "voice-clock", ownerId })) as { now: number; uncertain: boolean }
+
 interface AudioReply {
   readonly mime: string
   readonly data: Uint8Array<ArrayBuffer>

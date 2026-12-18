@@ -1,13 +1,15 @@
 import { Access } from "../account/Access.ts"
-import { Layer, Schema } from "effect"
-import { Command, Component, Head, Router } from "effect/ui"
+import { Effect, Layer, Schema, Stream } from "effect"
+import { Command, Component, Head, Router, Subscription } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
 import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import type { PolicyState } from "../../../../packages/domain/src/retention.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { AppendWords, CheckRemote, CopyWords, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { expire, lapse, read, temporary, waitForDeadline } from "./Deadline.ts"
 import { onReplicaChange } from "../sync/Session.ts"
+import { syncStates } from "../sync/Shared.ts"
 import { reviewView } from "./ReviewView.ts"
 
 const choices = (item: VoiceItem | null, defaults: PolicyState) => ({
@@ -24,11 +26,12 @@ const edit = (model: ReviewModel, changes: Partial<VoiceItem>, typed = false): R
 }
 
 /** What the person wrote is kept when the recording leaves. Audio, suggestions and unconfirmed
- * corrections are not: they go with the recording. */
-const heldWords = (model: ReviewModel): ReviewModel["held"] => {
+ * corrections are not: they go with the recording. `late`: their period is over or can't be placed,
+ * so a corrected transcript doesn't count as the person's words. */
+const heldWords = (model: ReviewModel, late = false): ReviewModel["held"] => {
   const item = model.item
   if (!item || !model.authored) return null
-  const { text, tags } = finalContent(model, item)
+  const { text, tags } = finalContent(late ? { ...model, permanent: false } : model, item)
   return text || tags.length ? { text, tags } : null
 }
 
@@ -50,42 +53,42 @@ export const ReviewPage = Html.component({
   init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
     Loaded: ($, { item, permissions, online, liveSummary, defaults }) =>
-      ({ ...initial, item, permissions, online, liveSummary, defaults, ...choices(item, defaults), loading: false }),
+      ({ ...initial, item, permissions, online, liveSummary, defaults, ...choices(item, defaults), stored: read(item), loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
-    Remote: ($, { item, entry, now }) => {
-      const previous = $.model.item
+    SyncClock: ($, { uncertain }) => uncertain && temporary($.model) && $.model.item
+      ? expire($.model, "clock", $.model.item) : $.model,
+    Deadline: ($, { until, uncertain }) => $.model.item?.analysisUntil === until && temporary($.model)
+      ? expire($.model, uncertain ? "clock" : "deadline", $.model.item) : $.model,
+    Remote: ($, { item, entry, now, uncertain }) => {
+      const model = $.model
+      const previous = model.item
       // The words stay until the person copies or drops them. A later change only moves the dream on.
-      if ($.model.held) return item ? $.model : $.evolve({ entry })
-      if (!previous || $.model.outcome || $.model.saving || $.model.cleanup || $.model.uncertain) return $.model
+      if (model.held) return item ? model : $.evolve({ entry })
+      if (!previous || model.outcome || model.cleanup) return model
       if (!item) {
-        const held = heldWords($.model)
+        if (model.saving || model.uncertain) return model
+        const held = heldWords(model, previous.analysisUntil !== undefined && (uncertain || previous.analysisUntil <= now))
         return held
-          ? { ...initial, held, entry, dirty: true, online: $.model.online, loading: false }
+          ? { ...initial, held, entry, dirty: true, online: model.online, loading: false }
           : { ...initial, entry, loading: false }
       }
-      if (item.revision < previous.revision) return $.model
-      if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestions.length || $.model.requests.length)) {
-        return $.evolve({
-          item: $.model.dirty
-            ? { ...previous, chunks: item.chunks, transcript: "", tone: "", toneApproved: false }
-            : item,
-          requests: [], suggestions: [], dialog: null, edited: false, editingTone: false, permanent: false,
-          info: "Temporary suggestions expired. Your own notes and tags are still here.",
-          error: $.model.dirty && item.revision > previous.revision ? "Copy your unsaved notes before reopening this review." : null
-        })
-      }
-      if (item.revision === previous.revision || $.model.dirty) {
+      if (item.revision < previous.revision) return model
+      // The stored recording and the sync clock decide. This holds while a save runs or is unconfirmed too.
+      const why = lapse(model, item, now, uncertain)
+      if (why) return expire(model, why, item)
+      if (model.saving || model.uncertain) return model
+      if (item.revision === previous.revision || model.dirty) {
         const conflict = item.revision > previous.revision
         return $.evolve({
-          item: { ...previous, chunks: item.chunks },
-          requests: item.chunks && !conflict ? $.model.requests : [],
-          dialog: conflict ? null : $.model.dialog,
-          error: conflict ? "This review changed on another device. Copy your unsaved words before reopening it." : $.model.error
+          item: { ...previous, chunks: item.chunks }, stored: read(item),
+          requests: item.chunks && !conflict ? model.requests : [],
+          dialog: conflict ? null : model.dialog,
+          error: conflict ? "This review changed on another device. Copy your unsaved words before reopening it." : model.error
         })
       }
-      return $.evolve({ item, dialog: null, requests: [], suggestions: [],
-        info: "Updated from another device.", error: null, ...choices(item, $.model.defaults), editingTone: false })
+      return $.evolve({ item, stored: read(item), dialog: null, requests: [], suggestions: [],
+        info: "Updated from another device.", error: null, ...choices(item, model.defaults), editingTone: false })
     },
     Failed: ($, { reason, uncertain, recheck }) => {
       const next = $.evolve({
@@ -110,9 +113,13 @@ export const ReviewPage = Html.component({
     CleanupPending: ($, { action }) => $.evolve({
       cleanup: action, dirty: false, saving: null, uncertain: null, dialog: null
     }),
-    Network: ($, { online }) => !online && $.model.online && $.model.requests.length
-      ? $.evolve({ online, requests: [], info: "Connection lost. Audio may have reached the server. Tap again to retry." })
-      : $.evolve({ online }),
+    Network: ($, { online }) => {
+      const next = !online && $.model.online && $.model.requests.length
+        ? $.evolve({ online, requests: [], info: "Connection lost. Audio may have reached the server. Tap again to retry." })
+        : $.evolve({ online })
+      // A connection lets the worker place the clock again.
+      return online ? next.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })) : next
+    },
     UpdatedNotes: ($, { text }) => edit($.model, { notes: text }, true),
     UpdatedTags: ($, { tags }) => edit($.model, { tags }, true),
     UpdatedTranscript: ($, { text }) => ({
@@ -159,6 +166,7 @@ export const ReviewPage = Html.component({
       const serial = $.model.serial + 1
       return $.evolve({
         item: { ...item, ...$.model.item, revision: item.revision, analysisUntil: item.analysisUntil ?? 0 },
+        stored: read(item),
         permissions, loading: false, serial, suggestions: $.model.suggestions.filter(t => t.purpose !== purpose),
         requests: [...$.model.requests, { purpose, serial, language: $.model.language }]
       })
@@ -216,7 +224,7 @@ export const ReviewPage = Html.component({
       }))
     },
     Saved: ($, { action, item, dreamId }) => action === "keep"
-      ? $.evolve({ item, saving: null, dirty: false, authored: false, info: "Recording saved on this device." })
+      ? $.evolve({ item, stored: read(item), saving: null, dirty: false, authored: false, info: "Recording saved on this device." })
       : {
           ...initial, loading: false, outcome: action, dreamId,
           rescued: action === "confirm" && $.model.item?.state === "draft"
@@ -226,15 +234,29 @@ export const ReviewPage = Html.component({
     Leave: ($) => $.model.leaving === null ? $.model : $.set({ ...initial, loading: false }).run(
       Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))
   },
-  subscriptions: ({ props, model }) => [
-    onReplicaChange(props.ownerId, props.id, Message.CheckRemote()),
-    HtmlSubscription.onConnectivity((online) => Message.Network({ online })),
-    ...model.requests.map(request => model.item !== null && model.online &&
-      processing(props.ownerId, model.item, request)),
-    model.saving !== null && Router.blocked("review-commit"),
-    !model.saving && (model.dirty || model.requests.length > 0) &&
-      Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
-  ],
+  subscriptions: ({ props, model }) => {
+    // A result that was never stored has no deadline in the worker. This timer is its own.
+    const deadline = model.item?.analysisUntil
+    const timer = deadline === undefined || !temporary(model) ? null : Subscription.make(
+      "review-deadline", [props.ownerId, props.id, deadline] as const, () =>
+        Stream.fromEffect(waitForDeadline(props.ownerId, deadline).pipe(Effect.map(Message.Deadline))))
+    return [
+      onReplicaChange(props.ownerId, props.id, Message.CheckRemote()),
+      // The sync clock reports a changed phone clock as soon as it sees it.
+      syncStates(props.ownerId, (state) => Message.SyncClock({ uncertain: state.clockUncertain === true })),
+      HtmlSubscription.onConnectivity((online) => Message.Network({ online })),
+      ...model.requests.map(request => model.item !== null && model.online &&
+        processing(props.ownerId, model.item, request)),
+      timer,
+      // Time passes, or is changed, while the page is hidden or asleep.
+      Subscription.make("review-resume", [props.ownerId, props.id] as const, () =>
+        Stream.merge(Stream.fromEventListener(document, "visibilitychange"), Stream.fromEventListener(window, "pageshow")).pipe(
+          Stream.filter(() => !document.hidden), Stream.map(() => Message.CheckRemote()))),
+      model.saving !== null && Router.blocked("review-commit"),
+      !model.saving && (model.dirty || model.requests.length > 0) &&
+        Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
+    ]
+  },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],
   view: (h, model) => {
     const { status, away, visit } = h.reads.access
