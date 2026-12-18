@@ -9,17 +9,19 @@ import { assertSession, Denied, installations, type Principal } from "./devices.
 import type { syncApi } from "./sync/api.ts"
 import type { ApiConfigService } from "./config.ts"
 import { jsonResponse } from "./http/headers.ts"
+import { manageReminders } from "./reminders/bookings.ts"
+import type { PushTransport } from "./reminders/push.ts"
 
-const inputFor = async (request: Request): Promise<Record<string, unknown>> => {
+const inputFor = async (request: Request, limit: number): Promise<Record<string, unknown>> => {
   const size = Number(request.headers.get("content-length"))
-  if (!size || size > 4096 || request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Denied(400)
+  if (!size || size > limit || request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Denied(400)
   const data = await request.json().catch(() => null)
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Denied(400)
   return data as Record<string, unknown>
 }
 
 export function accountRoutes(config: ApiConfigService, auth: AuthService, db: Kysely<DatabaseSchema>,
-  key: Uint8Array, sync: ReturnType<typeof syncApi>) {
+  key: Uint8Array, sync: ReturnType<typeof syncApi>, reminderKey: Uint8Array, push: PushTransport | null) {
   const registry = installations(db, key)
   const attempts = new Map<string, number[]>()
   const cleanMail = () => {
@@ -88,7 +90,7 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
       const origin = request.headers.get("origin")
       if ((site && site !== "same-origin" && site !== "none") || ((!read || origin) && origin !== config.origin)) throw new Denied(403)
       if (url.search || !read && request.method !== "POST") throw new Denied(405)
-      const input = read ? {} : await inputFor(request)
+      const input = read ? {} : await inputFor(request, route === "reminders" ? 12_288 : 4096)
       signal.throwIfAborted()
       if (route === "status" || route === "ack") return jsonResponse(await registry.status(input, route === "ack"), 200)
       if (route === "receipt") return jsonResponse(await registry.receipt(input), 200)
@@ -98,6 +100,7 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
       const who = { owner: current.user.id, session: current.sessionId }
       if (request.headers.get("X-Somna-Owner") !== who.owner) throw new Denied(403)
       if (read) return jsonResponse(await registry.list(who), 200)
+      if (route === "reminders") return jsonResponse(await manageReminders(db, reminderKey, push, who, input), 200)
       if (route === "register") return jsonResponse(await registry.register(who, input), 200)
       if (route === "rename" || route === "revoke") {
         await registry.change(who, route, input)

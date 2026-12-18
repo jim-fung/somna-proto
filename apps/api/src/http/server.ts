@@ -10,6 +10,8 @@ import { storeLocation } from "../recovery/epoch.ts"
 import { syncKeys } from "../sync/keys.ts"
 import { isolationHeaders, jsonResponse } from "./headers.ts"
 import { VoiceApi } from "../voice.ts"
+import { pushTransport } from "../reminders/push.ts"
+import { startDispatcher } from "../reminders/dispatcher.ts"
 import { HttpRouter, requestDeadlineMs } from "./router.ts"
 
 export class HttpListenError extends Schema.TaggedError<HttpListenError>()("HttpListenError", {
@@ -82,12 +84,21 @@ export const HttpServerLive = Layer.effectDiscard(
 
     voice.bindSource(sync.voiceSource)
 
+    const push = yield* Effect.try({
+      try: pushTransport,
+      catch: () => new HttpListenError({ port, cause: "Check the reviewed Web Push configuration." })
+    })
+    const reminders = yield* Effect.acquireRelease(
+      Effect.sync(() => startDispatcher(kysely, keys.reminders, push)),
+      service => Effect.promise(() => service.close())
+    )
     const management = yield* Effect.acquireRelease(
-      Effect.sync(() => accountRoutes(config, auth, kysely, keys.recovery, sync)),
+      Effect.sync(() => accountRoutes(config, auth, kysely, keys.recovery, sync, keys.reminders, push)),
       routes => Effect.sync(routes.stop)
     )
     const protectedWork = new Map<AbortController, Headers>()
     async function revoked() {
+      await reminders.revalidate()
       await sync.revalidate()
       for (const [controller, headers] of protectedWork) {
         const session = await Effect.runPromiseExit(auth.session(headers))
@@ -110,6 +121,7 @@ export const HttpServerLive = Layer.effectDiscard(
         "/api/auth/sign-out", "/api/auth/somna/reset", "/api/auth/somna/password"].includes(path)) {
         await revoked()
       }
+      if (response.ok && path === "/api/account/reminders") await reminders.revalidate()
       return response
     }
     const server = yield* Effect.acquireRelease(
