@@ -27,3 +27,12 @@ export const ReminderWindow = Schema.Struct({
 export type ReminderWindow = typeof ReminderWindow.Type
 export const ReminderBooking = Schema.Struct({ ...ReminderWindow.fields, subscription: ReminderSubscription })
 export type ReminderBooking = typeof ReminderBooking.Type
+
+export const ReminderReply = Schema.Struct({
+  publicKey: Schema.NullOr(Schema.String),
+  revision: Schema.Natural,
+  channel: Schema.NullOr(Schema.String),
+  until: Schema.NullOr(Schema.Natural),
+  failed: Schema.Boolean
+})
+export type ReminderReply = typeof ReminderReply.Type

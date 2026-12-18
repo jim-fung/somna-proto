@@ -335,6 +335,7 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
                 // End only the session being presented. A late sign-out must
                 // not lock a device that has already registered a new session.
                 await kysely.transaction().execute(async tx => {
+                  await tx.deleteFrom("somna_reminder").where("session_id", "=", session.id).execute()
                   await tx.deleteFrom("session").where("userId", "=", user.id).where("id", "=", session.id).execute()
                   await tx.updateTable("somna_installation")
                     .set(eb => ({ revision: eb("revision", "+", 1), decision: "lock" as const, acknowledged: 0 }))

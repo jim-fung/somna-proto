@@ -11,4 +11,7 @@ export async function revokeInstallations(db: Kysely<DatabaseSchema>, owner: str
     eb("session_id", "is", null), eb("session_id", "!=", keepSessionId)
   ]))
   await query.execute()
+  let reminders = db.deleteFrom("somna_reminder").where("owner", "=", owner)
+  if (keepSessionId) reminders = reminders.where("session_id", "!=", keepSessionId)
+  await reminders.execute()
 }

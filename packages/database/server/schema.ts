@@ -87,7 +87,20 @@ export interface DatabaseSchema {
     consent: string | null
     withdrawn_at: number | null
   }
+  somna_reminder: {
+    device: string
+    owner: string
+    session_id: string
+    channel: string
+    endpoint_hash: string
+    sealed: string
+    until_at: number
+    next_at: number | null
+    retry_at: number
+    failed: number
+  }
   somna_installation: {
+    reminder_rev: Generated<number>
     id: string
     owner: string
     session_id: string | null

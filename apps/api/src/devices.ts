@@ -1,10 +1,10 @@
 import { createHash, createHmac, randomUUID } from "node:crypto"
-import type { Kysely } from "kysely"
+import type { Insertable, Kysely } from "kysely"
 import type { DatabaseSchema } from "../../../packages/database/server/index.ts"
 import { revokeInstallations } from "../../../packages/auth/src/installations.ts"
 
 type Db = Kysely<DatabaseSchema>
-type Device = DatabaseSchema["somna_installation"]
+type Device = Insertable<DatabaseSchema["somna_installation"]>
 export type Principal = { owner: string; session: string }
 
 export class Denied extends Error {
@@ -48,6 +48,7 @@ export function installations(db: Db, secret: Uint8Array) {
       const id = device?.id ?? randomUUID()
       const token = capability("status", id)
       const revision = current?.revision ?? ((previous?.revision ?? 0) + 1)
+      if (previous) await tx.deleteFrom("somna_reminder").where("device", "=", id).execute()
       if (previous?.session_id) {
         await tx.deleteFrom("session").where("userId", "=", owner).where("id", "=", previous.session_id).execute()
       }
@@ -91,6 +92,7 @@ export function installations(db: Db, secret: Uint8Array) {
       if (device.decision !== "active") return
       await tx.updateTable("somna_installation").set({ decision: "lock", revision: device.revision + 1, acknowledged: 0 })
         .where("id", "=", id).execute()
+      await tx.deleteFrom("somna_reminder").where("device", "=", device.id).execute()
       if (device.session_id) await tx.deleteFrom("session").where("id", "=", device.session_id).where("userId", "=", owner).execute()
     })
   }
@@ -137,6 +139,7 @@ export function installations(db: Db, secret: Uint8Array) {
     await tx.insertInto("somna_closure").values({
       owner, receipt, receipt_hash: digest(capability("receipt", receipt)), complete: 0
     }).execute()
+    await tx.deleteFrom("somna_reminder").where("owner", "=", owner).execute()
     await tx.updateTable("somna_installation").set(eb => ({
       decision: "erase" as const, label: "", seen_at: 0, acknowledged: 0, revision: eb("revision", "+", 1), session_id: null
     })).where("owner", "=", owner).execute()
