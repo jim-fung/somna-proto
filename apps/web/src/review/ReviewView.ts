@@ -16,6 +16,18 @@ type H = Html.H<M>
 const fullDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "long" })
 const expires = (value: number) => fullDate.format(value)
 
+const retentionNotice = (h: H, model: ReviewModel) => {
+  const { policy, revision } = model.defaults
+  const previous = model.item?.review
+  if (previous?.policyRevision === revision && policy.aiDays === model.days && policy.aiScope === model.scope) return null
+  if (!previous && policy.aiDays === model.days && policy.aiScope === model.scope) return null
+  return h.p.class("vr-note").attr("role", "status").children(
+    previous && previous.policyRevision !== revision ? "Account settings have changed since your last review. " : "",
+    `The current default is ${policy.aiDays} days, ${policy.aiScope === "all" ? "everywhere" : "cloud only"}. `,
+    `This review uses ${model.days} days, ${model.scope === "all" ? "everywhere" : "cloud only"}.`
+  )
+}
+
 const back = (h: H) => h.a.class("back-link").attr("href", AppRoute.ReviewQueue.href())
   .children(Icon(h, ArrowLeft), "Awaiting review")
 
@@ -75,6 +87,7 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem, ownerId: string) => {
             text && h.p.class("vr-words").children(text),
             tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: tags } }),
             approval && h.div.class("vr-derived").children(
+              retentionNotice(h, model),
               approval.transcript && h.p.class("vr-words").children(approval.transcript),
               approval.tone && h.p.children("Vocal tone · ", approval.tone),
               h.p.class("vr-note").children(model.scope === "cloud"
@@ -244,6 +257,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             onEmit: { Stop: () => undefined, Toggled: ({ value }) => M.UpdatedTags({ tags: value }) } }),
           content.approval && h.div.class("vr-section vr-language").children(
             h.h2.class("vr-heading").children("Keep approved suggestions for"),
+            retentionNotice(h, model),
             ChoiceGroup(h, { key: "days", label: "Keep approved suggestions for", value: String(model.days),
               items: [7, 30, 90].map((days) => ({ value: String(days), label: days + " days" })),
               onPicked: (days) => M.UpdatedDays({ days: days === "7" ? 7 : days === "90" ? 90 : 30 }) }),

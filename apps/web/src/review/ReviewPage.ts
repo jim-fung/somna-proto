@@ -3,10 +3,18 @@ import { Command, Component, Head, Router } from "effect/ui"
 import { Html, HtmlSubscription } from "effect/ui/html"
 import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
+import type { PolicyState } from "../../../../packages/domain/src/retention.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { CheckRemote, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import { reviewView } from "./ReviewView.ts"
+
+const choices = (item: VoiceItem | null, defaults: PolicyState) => ({
+  edited: !!item?.transcript && !!item.review?.edited,
+  permanent: !!item?.transcript && !!item.review?.edited && !!item.review.permanent,
+  days: item?.review?.days ?? defaults.policy.aiDays,
+  scope: item?.review?.scope ?? defaults.policy.aiScope
+})
 
 const edit = (model: ReviewModel, changes: Partial<VoiceItem>): ReviewModel => {
   if (!model.item || model.saving || model.uncertain || model.loading) return model
@@ -28,13 +36,13 @@ export const ReviewPage = Html.component({
 }).make({
   init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
-    Loaded: ($, { item, permissions, online, liveSummary, days, scope }) =>
-      ({ ...initial, item, permissions, online, liveSummary, days, scope, loading: false }),
+    Loaded: ($, { item, permissions, online, liveSummary, defaults }) =>
+      ({ ...initial, item, permissions, online, liveSummary, defaults, ...choices(item, defaults), loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
     CheckRemote: ($) => $.run(CheckRemote.make({ ownerId: $.props.ownerId, id: $.props.id })),
     Remote: ($, { item, now }) => {
       const previous = $.model.item
-      if (!previous || $.model.outcome || $.model.saving || $.model.cleanup) return $.model
+      if (!previous || $.model.outcome || $.model.saving || $.model.cleanup || $.model.uncertain) return $.model
       if (!item) return { ...initial, loading: false }
       if (item.revision < previous.revision) return $.model
       if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestion)) {
@@ -57,7 +65,7 @@ export const ReviewPage = Html.component({
         })
       }
       return $.evolve({ item, dialog: null, request: null, suggestion: null,
-        info: "Updated from another device.", error: null, edited: false, editingTone: false, permanent: false })
+        info: "Updated from another device.", error: null, ...choices(item, $.model.defaults), editingTone: false })
     },
     Failed: ($, { reason, uncertain }) => $.evolve({
       error: reason, info: null, loading: false, dialog: null, saving: null, uncertain, request: null
@@ -85,9 +93,9 @@ export const ReviewPage = Html.component({
       suggestion: $.model.suggestion?.purpose === "tone" ? null : $.model.suggestion
     }),
     ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
-    TogglePermanent: ($) => $.evolve({ permanent: $.model.edited && !$.model.permanent }),
-    UpdatedDays: ($, { days }) => $.evolve({ days }),
-    UpdatedScope: ($, { scope }) => $.evolve({ scope }),
+    TogglePermanent: ($) => $.evolve({ dirty: true, permanent: $.model.edited && !$.model.permanent }),
+    UpdatedDays: ($, { days }) => $.evolve({ dirty: true, days }),
+    UpdatedScope: ($, { scope }) => $.evolve({ dirty: true, scope }),
     UpdatedLanguage: ($, { language }) => $.evolve({ language }),
     Ask: ($, { purpose }) => {
       const item = $.model.item
@@ -138,7 +146,7 @@ export const ReviewPage = Html.component({
       applyResult($.model, $.model.suggestion.purpose, $.model.suggestion.value),
     DismissSuggestion: ($) => $.evolve({ suggestion: null }),
     CloseDialog: ($) => $.evolve({ dialog: null, leaving: null }),
-    Preview: ($, { at }) => $.evolve({ dialog: "confirm", previewAt: at }),
+    Preview: ($, { at, defaults }) => $.evolve({ loading: false, defaults, dialog: "confirm", previewAt: at }),
     ShowDiscard: ($) => $.evolve({ dialog: "discard" }),
     ClickedAction: ($, { action }) => {
       const item = $.model.item
@@ -148,10 +156,12 @@ export const ReviewPage = Html.component({
       const content = finalContent($.model, item)
       if (action === "confirm") {
         if (!content.valid) return $.model
-        if ($.model.dialog !== "confirm" && !$.model.uncertain && !$.model.cleanup) return $.run(OpenPreview.make())
+        if ($.model.dialog !== "confirm" && !$.model.uncertain && !$.model.cleanup) return $.evolve({ loading: true }).run(OpenPreview.make({ ownerId: $.props.ownerId }))
       }
       return $.evolve({ saving: action, dialog: null, error: null, info: null }).run(StoreReview.make({
-        ownerId: $.props.ownerId, action, item, text: content.text, approval: content.approval ?? null
+        ownerId: $.props.ownerId, action, item, text: content.text, approval: content.approval ?? null,
+        review: { edited: $.model.edited, permanent: $.model.permanent, days: $.model.days,
+          scope: $.model.scope, policyRevision: $.model.defaults.revision }
       }))
     },
     Saved: ($, { action, item, dreamId }) => action === "keep"

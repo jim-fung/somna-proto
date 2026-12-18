@@ -4,6 +4,16 @@ import type { Dream } from "./dream.ts"
 export const VoiceLanguage = Schema.Literals(["auto", "en", "nl"])
 export type VoiceLanguage = typeof VoiceLanguage.Type
 
+/** A review choice is attached to one transcript and is never itself an approval. */
+export const ReviewChoices = Schema.Struct({
+  edited: Schema.Boolean,
+  permanent: Schema.Boolean,
+  days: Schema.Literals([7, 30, 90]),
+  scope: Schema.Literals(["cloud", "all"]),
+  policyRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+})
+export type ReviewChoices = typeof ReviewChoices.Type
+
 /** Only explicit live transcription may transmit sound before Keep. */
 export const VoiceItem = Schema.Struct({
   id: Schema.String,
@@ -20,12 +30,13 @@ export const VoiceItem = Schema.Struct({
   transcript: Schema.String,
   tone: Schema.String,
   toneApproved: Schema.Boolean,
-  analysisUntil: Schema.optionalKey(Schema.Number)
+  analysisUntil: Schema.optionalKey(Schema.Number),
+  review: Schema.optionalKey(ReviewChoices)
 })
 export type VoiceItem = typeof VoiceItem.Type
 
 export type VoicePatch = Partial<Pick<VoiceItem,
-  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil"
+  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil" | "review"
 >>
 export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags"> & { readonly live?: boolean }
 
@@ -34,7 +45,8 @@ export const VoiceApproval = Schema.Struct({
   transcript: Schema.String,
   tone: Schema.String,
   days: Schema.Literals([7, 30, 90]),
-  scope: Schema.optionalKey(Schema.Literals(["cloud", "all"]))
+  scope: Schema.optionalKey(Schema.Literals(["cloud", "all"])),
+  policyRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
 })
 export type VoiceApproval = typeof VoiceApproval.Type
 

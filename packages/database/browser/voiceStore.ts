@@ -3,7 +3,7 @@ import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
-import { noteVoiceLife } from "./lifecycle.ts"
+import { noteVoiceLife, settings } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
 import { generateVoiceKey, openChunk, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
@@ -31,10 +31,11 @@ interface RecordingRow {
   tone: string
   tone_approved: number
   analysis_until: number | null
+  review: string
 }
 
 const COLUMNS =
-  "id, owner_id, created_at, updated_at, mime, duration_ms, chunks, bytes, revision, state, interrupted, tags, notes, transcript, tone, tone_approved, analysis_until"
+  "id, owner_id, created_at, updated_at, mime, duration_ms, chunks, bytes, revision, state, interrupted, tags, notes, transcript, tone, tone_approved, analysis_until, review"
 
 const toItem = (row: RecordingRow): VoiceItem => ({
   id: row.id,
@@ -51,6 +52,7 @@ const toItem = (row: RecordingRow): VoiceItem => ({
   transcript: row.transcript,
   tone: row.tone,
   toneApproved: row.tone_approved === 1,
+  ...(row.review ? { review: JSON.parse(row.review) } : {}),
   ...(row.analysis_until === null ? {} : { analysisUntil: row.analysis_until }),
 })
 
@@ -60,12 +62,19 @@ export type RemoteRecording = Readonly<Omit<VoiceItem, "tags" | "analysisUntil">
   readonly analysisUntil?: number
 }
 
+/** The review column arrived after the original content encryption migration. */
+async function openRecording(ownerId: string, row: RecordingRow): Promise<RecordingRow> {
+  const values = await readFields(ownerId, "recordings", row.id, row)
+  values.review = await unseal(ownerId, "recordings", row.id, "review", row.review)
+  return values
+}
+
 /** The recording when it is this account's. Another account's is indistinguishable from a missing one. */
 async function readOwned(db: Executor, ownerId: string, id: string): Promise<RecordingRow | null> {
   const row: RecordingRow | undefined = await db.get(`SELECT ${COLUMNS} FROM recordings WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
-  return readFields(ownerId, "recordings", id, row)
+  return openRecording(ownerId, row)
 }
 
 /**
@@ -74,7 +83,7 @@ async function readOwned(db: Executor, ownerId: string, id: string): Promise<Rec
  */
 export async function expireGenerated(db: Executor, ownerId: string): Promise<void> {
   await db.run(
-    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, revision = revision + 1 WHERE owner_id = ? AND analysis_until <= ? AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)",
+    "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, review = '', revision = revision + 1 WHERE owner_id = ? AND analysis_until <= ? AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)",
     ownerId,
     Date.now(),
   )
@@ -97,7 +106,7 @@ export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerI
         await assertOwner(tx, epoch)
         const now = Date.now()
         await tx.run(
-          `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
           start.id,
           ownerId,
           start.createdAt,
@@ -188,6 +197,11 @@ export async function update(
 ): Promise<VoiceItem> {
   const sets: Array<string> = []
   const values: Array<unknown> = []
+  if (patch.review || patch.transcript !== undefined) {
+    sets.push("review = ?")
+    // Never transfer a personal-text decision onto a newly generated transcript.
+    values.push(await seal(ownerId, "recordings", id, "review", patch.review ? JSON.stringify(patch.review) : ""))
+  }
   for (const field of Object.keys(PATCH_COLUMNS) as Array<keyof typeof PATCH_COLUMNS>) {
     const value = patch[field]
     if (value === undefined) continue
@@ -253,6 +267,8 @@ export async function keep(db: Database, epoch: number, ownerId: string, id: str
 export async function installRemote(tx: Executor, ownerId: string, item: RemoteRecording): Promise<void> {
   const row = await readOwned(tx, ownerId, item.id)
   const tags = JSON.stringify(normalizeTags(item.tags))
+  const review = item.review ? JSON.stringify(item.review) : ""
+  const storedReview = () => seal(ownerId, "recordings", item.id, "review", review)
   const protectedValues = () => Promise.all([
     seal(ownerId, "recordings", item.id, "tags", tags),
     seal(ownerId, "recordings", item.id, "notes", item.notes),
@@ -261,7 +277,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
   ])
   if (!row) {
     await tx.run(
-      `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id,
       ownerId,
       item.createdAt,
@@ -276,12 +292,13 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
       ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
+      await storedReview(),
     )
     await replicaQueue.noteMedia(tx, ownerId, item.id, false)
     return
   }
   if (row.state !== "kept") return
-  if (row.tags === tags && item.notes === row.notes && item.transcript === row.transcript &&
+  if (row.review === review && row.tags === tags && item.notes === row.notes && item.transcript === row.transcript &&
     item.tone === row.tone && item.toneApproved === !!row.tone_approved &&
     (item.analysisUntil ?? null) === row.analysis_until && item.bytes === row.bytes &&
     item.mime === row.mime && item.durationMs === row.duration_ms) return
@@ -289,11 +306,12 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
   if (row.chunks > 0) {
     // The audio here is the truth about size and length; only the details follow the server.
     await tx.run(
-      `UPDATE recordings SET tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?,
+      `UPDATE recordings SET tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?, review = ?,
          revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
       ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
+      await storedReview(),
       now,
       item.id,
       ownerId,
@@ -301,7 +319,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     return
   }
   await tx.run(
-    `UPDATE recordings SET mime = ?, duration_ms = ?, bytes = ?, tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?,
+    `UPDATE recordings SET mime = ?, duration_ms = ?, bytes = ?, tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?, review = ?,
        revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
     item.mime,
     item.durationMs,
@@ -309,6 +327,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     ...await protectedValues(),
     item.toneApproved ? 1 : 0,
     item.analysisUntil ?? null,
+    await storedReview(),
     now,
     item.id,
     ownerId,
@@ -322,7 +341,7 @@ export const current = (db: Executor, ownerId: string, id: string): Promise<Voic
 export async function list(db: Database, ownerId: string): Promise<VoiceItem[]> {
   await expireGenerated(db, ownerId)
   const rows: RecordingRow[] = await db.all(`SELECT ${COLUMNS} FROM recordings WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
-  return Promise.all(rows.map(async row => toItem(await readFields(ownerId, "recordings", row.id, row))))
+  return Promise.all(rows.map(async row => toItem(await openRecording(ownerId, row))))
 }
 
 export async function get(db: Database, ownerId: string, id: string): Promise<VoiceItem | null> {
@@ -379,8 +398,13 @@ export async function confirm(
   // Words, tags, or approved machine fields: an approval alone is an entry.
   if (prepared === null && approval === undefined) throw new JournalError("invalid")
   const entry = { text: prepared?.text ?? "", tags: prepared?.tags ?? [] }
-  // The receipt holds no generated content, only how long it was approved for.
-  const canonical = JSON.stringify([id, entry.text, entry.tags, approval === undefined ? null : approval.days])
+  // Bind the receipt to the exact decision without retaining a second copy
+  // of generated words or tone after their expiry.
+  const decision = JSON.stringify([id, expectedRevision, entry.text, entry.tags, approval ? [
+    approval.transcript, approval.tone, approval.days, approval.scope, approval.policyRevision
+  ] : null])
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(decision))
+  const canonical = "v2." + btoa(String.fromCharCode(...new Uint8Array(digest)))
   const dream = await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
@@ -400,6 +424,9 @@ export async function confirm(
       if (receipt) throw new JournalError("operation_mismatch")
       const row = await readOwned(tx, ownerId, id)
       if (!row || row.revision !== expectedRevision) throw new JournalError("conflict")
+      if (approval?.policyRevision !== undefined && approval.policyRevision !== (await settings(tx, ownerId)).revision) {
+        throw new JournalError("conflict")
+      }
       if (approval && (!row.analysis_until || row.analysis_until <= Date.now())) throw new JournalError("conflict")
 
       const saved = await applySave(tx, epoch, ownerId, {

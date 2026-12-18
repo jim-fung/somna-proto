@@ -88,11 +88,16 @@ const mergeRecording = (
   const tags = mergeTags(base?.tags ?? [], head.tags, offer.tags)
   const overflow = tags.length > DREAM_LIMITS.maxTags
   const until = Math.min(head.analysisUntil ?? Infinity, offer.analysisUntil ?? Infinity)
+  const choice = threeWay(base ? base.review ?? null : undefined, head.review ?? null, offer.review ?? null)
+  const { review: _review, ...fields } = head
+  // Choices to keep personal text never carry over to a different transcript.
+  const source = head.transcript === offer.transcript ? choice.value
+    : transcript.value === head.transcript ? head.review : offer.review
   const recording = {
-    ...head, notes: notes.value, transcript: transcript.value, ...tone.value,
+    ...fields, ...(source ? { review: source } : {}), notes: notes.value, transcript: transcript.value, ...tone.value,
     tags: overflow ? head.tags : tags, ...(Number.isFinite(until) ? { analysisUntil: until } : {})
   }
-  return { recording, conflict: overflow || notes.conflict || transcript.conflict || tone.conflict }
+  return { recording, conflict: overflow || notes.conflict || transcript.conflict || tone.conflict || choice.conflict }
 }
 
 /** Convert only manual notes and tags. All voice fields come from the approval. */

@@ -210,6 +210,7 @@ let runtime: Runtime | null = null
 
 /** The validated patch as the store takes it: plain arrays, only the keys that were sent. */
 const toPatch = (patch: typeof VoicePatchSchema.Type): VoicePatch => ({
+  ...(patch.review === undefined ? {} : { review: patch.review }),
   ...(patch.durationMs === undefined ? {} : { durationMs: patch.durationMs }),
   ...(patch.interrupted === undefined ? {} : { interrupted: patch.interrupted }),
   ...(patch.tags === undefined ? {} : { tags: [...patch.tags] }),

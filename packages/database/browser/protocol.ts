@@ -3,7 +3,7 @@ import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/d
 import { TrashAction } from "../../domain/src/retention.ts"
 import { ChangePage, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
-import { VoiceApproval } from "../../domain/src/voice.ts"
+import { ReviewChoices, VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
 
 const RequestId = Schema.Int
@@ -34,6 +34,7 @@ export const VoicePatchSchema = Schema.Struct({
   tone: Schema.optionalKey(Schema.String.pipe(Schema.check(Schema.isMaxLength(240)))),
   toneApproved: Schema.optionalKey(Schema.Boolean),
   analysisUntil: Schema.optionalKey(NonNegative),
+  review: Schema.optionalKey(ReviewChoices),
 })
 
 /** Everything the page may ask the database worker to do. Decoded again in the worker. */

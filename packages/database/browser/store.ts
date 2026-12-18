@@ -266,6 +266,11 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    id: 8,
+    name: "deferred-review-choices",
+    sql: "ALTER TABLE recordings ADD COLUMN review TEXT NOT NULL DEFAULT ''",
+  },
 ]
 
 interface EntryColumns {
