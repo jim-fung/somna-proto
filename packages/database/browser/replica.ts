@@ -5,7 +5,7 @@
  * network; a rejected promise means the call was not committed.
  */
 import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
-import type { ChangePage, DownloadStep, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import type { ApprovalDecision, ChangePage, DownloadStep, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { AUDIO_TIMEOUT_MS, CALL_TIMEOUT_MS, request } from "./connection.ts"
 
 export type { MediaState, ReplicaState, PolicyState, TrashAction, TrashItem }
@@ -32,6 +32,9 @@ export const replica = Object.freeze({
     await request({ type: "replica-evict", ownerId, recordingId: id }, CALL_TIMEOUT_MS)
   },
   /** Queues the person's choice among conflicting versions against the server's current version. */
+  decideApproval: async (ownerId: string, shown: ApprovalDecision, useCurrent: boolean): Promise<void> => {
+    await request({ type: "replica-approval", ownerId, shown, useCurrent })
+  },
   resolve: async (ownerId: string, id: string, version: number, value: SyncValue): Promise<void> => {
     await request({ type: "replica-resolve", ownerId, recordingId: id, version, value })
   },

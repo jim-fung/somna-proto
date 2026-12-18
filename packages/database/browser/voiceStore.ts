@@ -5,6 +5,7 @@ import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
 import { clockUncertain, retentionNow } from "./retentionClock.ts"
 import { TRASH_MS } from "../../domain/src/retention.ts"
+import type { SyncOperation } from "../../domain/src/sync.ts"
 import { noteVoiceLife, setLifecycle, settings } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
 import { applySave, assertOwner, readDreamVoice, readReceipt, toReceipt, type Executor, type Tx } from "./store.ts"
@@ -454,7 +455,14 @@ export async function confirm(
       )
       const receipt = await readReceipt(tx, ownerId, operationId)
       if (prior) {
-        if (await unseal(ownerId, "voice_receipts", operationId, "input", prior.input) !== canonical || !receipt) throw new JournalError("operation_mismatch")
+        const sealed = await unseal(ownerId, "voice_receipts", operationId, "input", prior.input)
+        let recorded = sealed
+        try {
+          const parsed: unknown = JSON.parse(sealed)
+          if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) &&
+            typeof (parsed as { d?: unknown }).d === "string") recorded = (parsed as { d: string }).d
+        } catch { /* a receipt sealed before origins kept the canonical text itself */ }
+        if (recorded !== canonical || !receipt) throw new JournalError("operation_mismatch")
         const original = toReceipt(receipt)
         const voice = await readDreamVoice(tx, ownerId, original.id, retentionNow())
         return voice === undefined ? original : { ...original, voice }
@@ -464,10 +472,23 @@ export async function confirm(
       const row = await readOwned(tx, ownerId, id)
       if (!row || row.revision !== expectedRevision) throw new JournalError("conflict")
       if (moveToTrash && row.state !== "kept") throw new JournalError("conflict")
-      if (approval?.policyRevision !== undefined && approval.policyRevision !== (await settings(tx, ownerId)).revision) {
+      const current = approval === undefined ? undefined : await settings(tx, ownerId)
+      if (approval?.policyRevision !== undefined && approval.policyRevision !== current?.revision) {
         throw new JournalError("conflict")
       }
       if (approval && (clockUncertain() || !row.analysis_until || row.analysis_until <= retentionNow())) throw new JournalError("conflict")
+      // What this approval copied from the account's defaults as they stood
+      // here. A scope or duration the person chose is left out, so the server
+      // can keep it even when the policy has since moved on.
+      const origin: NonNullable<SyncOperation["approval"]> | undefined = approval === undefined || current === undefined ? undefined : {
+        revision: current.revision,
+        ...(approval.days === current.policy.aiDays ? { days: approval.days } : {}),
+        ...(approval.scope === undefined || approval.scope === current.policy.aiScope
+          ? { scope: approval.scope ?? current.policy.aiScope } : {}),
+      }
+      const recorded = origin === undefined
+        ? canonical
+        : JSON.stringify({ d: canonical, o: origin })
 
       const saved = await applySave(tx, epoch, ownerId, {
         operationId,
@@ -522,7 +543,7 @@ export async function confirm(
         operationId,
         id,
         saved.id,
-        await seal(ownerId, "voice_receipts", operationId, "input", canonical),
+        await seal(ownerId, "voice_receipts", operationId, "input", recorded),
         committedAt,
       )
       return voice === undefined ? saved : { ...saved, voice }

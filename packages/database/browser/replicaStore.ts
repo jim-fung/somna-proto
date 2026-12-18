@@ -10,9 +10,9 @@ import { Schema } from "effect"
 import { rebaselineTraining } from "./trainingStore.ts"
 import type { Database } from "@tursodatabase/database-wasm"
 import { DREAM_LIMITS, mergeTags, type Dream } from "../../domain/src/dream.ts"
-import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
+import { DAY_MS, TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import { checkpoint, clockUncertain, refreshAfterClockRepair, retentionNow } from "./retentionClock.ts"
-import { MAX_VOICE_BYTES, PART_BYTES, type DownloadStep, type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { ApprovalOrigin, type ApprovalDecision, staleDefaults, MAX_VOICE_BYTES, PART_BYTES, type DownloadStep, type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
 import {
@@ -96,6 +96,65 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   return wiped ? { dream: null, recording: null, wiped: true } : null
 }
 
+const Receipt = Schema.Struct({ d: Schema.String, o: Schema.optionalKey(ApprovalOrigin) })
+
+// The operation that sealed the approval can differ from the latest edit
+// in the outbox. Authenticate using the original receipt's own identity.
+async function approvalReceipt(db: Executor, owner: string, id: string) {
+  const row = await db.get(
+    "SELECT operation_id, input FROM voice_receipts WHERE owner_id = ? AND dream_id = ? ORDER BY confirmed_at DESC LIMIT 1", owner, id)
+  if (!row) return
+  const key: string = row.operation_id
+  const value = await unseal(owner, "voice_receipts", key, "input", row.input)
+  const receipt = value.startsWith("{") ? Schema.decodeUnknownSync(Receipt)(JSON.parse(value)) : { d: value }
+  return { key, ...receipt }
+}
+
+async function updateOrigin(db: Executor, owner: string, receipt: { key: string; d: string }, origin?: ApprovalOrigin) {
+  const input = JSON.stringify({ d: receipt.d, o: origin })
+  await db.run("UPDATE voice_receipts SET input = ? WHERE owner_id = ? AND operation_id = ?",
+    await seal(owner, "voice_receipts", receipt.key, "input", input), owner, receipt.key)
+}
+
+function approvalDecision(dream: NonNullable<SyncValue["dream"]>, operationId: string, origin: ApprovalOrigin, state: PolicyState): ApprovalDecision | undefined {
+  const voice = dream.voice
+  if (!voice?.approvedAt || !staleDefaults(origin, state)) return
+  const days = (voice.expiresAt - voice.approvedAt) / DAY_MS
+  if (days !== 7 && days !== 30 && days !== 90) throw new JournalError("invalid")
+  const scope = voice.scope ?? "cloud"
+  return {
+    id: dream.id, operationId, createdAt: dream.createdAt, revision: state.revision,
+    approvedAt: voice.approvedAt, days, scope,
+    nextDays: origin.days === undefined ? days : state.policy.aiDays,
+    nextScope: origin.scope === undefined ? scope : state.policy.aiScope
+  }
+}
+
+/** Recheck both the outbox operation and the policy in this transaction.
+ * Deciding never restarts the lifetime, even after several days offline. */
+export async function decideApproval(db: Database, epoch: number, owner: string, shown: ApprovalDecision, useCurrent: boolean) {
+  await db.transactionAsync(async (tx: Tx) => {
+    await assertOwner(tx, epoch)
+    const now = await checkpoint(tx)
+    const { id } = shown
+    const receipt = await approvalReceipt(tx, owner, id)
+    const state = await readSettings(tx, owner)
+    const op = await tx.get("SELECT operation_id FROM replica_outbox WHERE owner_id = ? AND id = ?", owner, id)
+    const dream = await readStoredDream(tx, owner, id)
+    if (!receipt?.o || !op || !dream?.voice || clockUncertain() || dream.voice.expiresAt <= now ||
+        isSetAside(await lifecycleOf(tx, owner, id))) throw new JournalError("conflict")
+    const actual = approvalDecision(dream, op.operation_id, receipt.o, state)
+    if (!actual || Object.entries(actual).some(([k, v]) => shown[k as keyof ApprovalDecision] !== v)) throw new JournalError("conflict")
+    const days = useCurrent ? actual.nextDays : actual.days
+    const scope = useCurrent ? actual.nextScope : actual.scope
+    await tx.run("UPDATE dream_voice SET expires_at = ? WHERE owner_id = ? AND dream_id = ?", actual.approvedAt + days * DAY_MS, owner, id)
+    await tx.run("UPDATE dream_voice_life SET scope = ? WHERE owner_id = ? AND dream_id = ?", scope, owner, id)
+    await updateOrigin(tx, owner, receipt, { revision: state.revision })
+    await replicaQueue.enqueue(tx, owner, id, crypto.randomUUID())
+    await expireDreamVoice(tx, owner, now)
+  }).immediate()
+}
+
 /** Return the next local deadline so an open, disconnected journal also
  * refreshes on expiry. Do not copy any journal words into the timer.
  * Recently Deleted is deliberately absent: this phone never deletes on its
@@ -154,13 +213,15 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
      )`,
     ownerId,
   )
-  const queued: Array<IntentRow & { version: number; kind: string | null; event_id: string | null; at: number | null }> = await db.all(
-    `SELECT q.id, q.operation_id, q.base, q.resolve, e.version, a.kind, a.event_id, a.at FROM replica_outbox q
+  const queued: Array<IntentRow & { version: number; wipe_pending: number; kind: string | null; event_id: string | null; at: number | null }> = await db.all(
+    `SELECT q.id, q.operation_id, q.base, q.resolve, e.version, e.wipe_pending, a.kind, a.event_id, a.at FROM replica_outbox q
      JOIN replica_entities e ON e.owner_id = q.owner_id AND e.id = q.id
      LEFT JOIN replica_actions a ON a.owner_id = q.owner_id AND a.id = q.id AND a.operation_id = q.operation_id
      WHERE q.owner_id = ? ORDER BY q.created_at, q.id`,
     ownerId,
   )
+  const decisions: ApprovalDecision[] = []
+  const policy = await readSettings(db, ownerId)
   const pending: Array<SyncOperation> = []
   const held: Array<SyncRecord> = []
   for (const row of queued) {
@@ -183,6 +244,30 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
       : { kind: row.kind.replace(/^(local-)?(confirmed-)?/, "") as TrashAction["kind"], eventId: row.event_id ?? "", at: row.at ?? 0,
           ...(row.kind.endsWith("confirmed-purge") ? { confirmed: true } : {}),
           ...(row.kind.startsWith("local-") ? { unpublished: true } : {}) }
+    const dream = value.dream
+    let approval: ApprovalOrigin | undefined
+    if (dream?.voice?.approvedAt && row.resolve === 0 && !action) {
+      const receipt = await approvalReceipt(db, ownerId, row.id)
+      approval = receipt?.o
+      if (receipt && !approval && row.wipe_pending && policy.revision > 0) {
+        const days = (dream.voice.expiresAt - dream.voice.approvedAt) / DAY_MS
+        if (days === 7 || days === 30 || days === 90) {
+          approval = { revision: 0, days, scope: dream.voice.scope ?? "cloud" }
+          await updateOrigin(db, ownerId, receipt, approval)
+        }
+      }
+      const decision = approval && approvalDecision(dream, row.operation_id, approval, policy)
+      if (decision) {
+        // Send only the irreversible removal. The sealed approval and
+        // original intent remain local until the user chooses the rule.
+        decisions.push(decision)
+        if (row.wipe_pending) pending.push({
+          id: row.id, operationId: "wipe-" + row.operation_id, base: row.version === 0 ? 0 : row.base, resolve: false,
+          value: { dream: null, recording: null, wiped: true }
+        })
+        continue
+      }
+    }
     pending.push({
       id: row.id,
       operationId: row.operation_id,
@@ -190,6 +275,7 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
       resolve: row.resolve === 1,
       value,
       ...(action === undefined ? {} : { action }),
+      ...(approval === undefined ? {} : { approval }),
     })
   }
   const rows: Array<{
@@ -268,6 +354,7 @@ async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<
   }
   return {
     ...deadlines,
+    decisions,
     wipes: receipts.map(row => ({
       id: row.id, recordedAt: row.recordedAt, pending: row.pending === 1,
       local: row.absent === 1 && names !== null && !names.has(voiceKeyName(ownerId, row.id)),
@@ -301,6 +388,10 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     // A held local item reappeared remotely. The old epoch is no basis
     // for an overwrite even when the version numbers happen to match.
     await tx.run("UPDATE replica_outbox SET base = 0, resolve = 0 WHERE owner_id = ? AND id = ? AND base > 0", ownerId, record.id)
+  }
+  if (record.dream?.voice?.approvedAt && queued === undefined) {
+    const receipt = await approvalReceipt(tx, ownerId, record.id)
+    if (receipt?.o) await updateOrigin(tx, ownerId, receipt)
   }
   if (record.wiped && entity?.wiped === 1) {
     await tx.run("UPDATE replica_entities SET wipe_pending = 0 WHERE owner_id = ? AND id = ?", ownerId, record.id)

@@ -22,9 +22,28 @@ export const SyncRecord = Schema.Struct({
   life: Schema.optionalKey(Lifecycle)
 })
 export type SyncRecord = typeof SyncRecord.Type
+const ApprovalDays = Schema.Literals([7, 30, 90])
+const ApprovalScope = Schema.Literals(["cloud", "all"])
+// Present keys came from the defaults. Omitted keys were explicit choices.
+export const ApprovalOrigin = Schema.Struct({
+  revision: Count, days: Schema.optionalKey(ApprovalDays), scope: Schema.optionalKey(ApprovalScope)
+})
+export type ApprovalOrigin = typeof ApprovalOrigin.Type
+export const ApprovalDecision = Schema.Struct({
+  id: Id, operationId: Id, revision: Count, createdAt: Count, approvedAt: Count,
+  days: ApprovalDays, scope: ApprovalScope, nextDays: ApprovalDays, nextScope: ApprovalScope
+})
+export type ApprovalDecision = typeof ApprovalDecision.Type
+
+export const staleDefaults = (origin: ApprovalOrigin, state: PolicyState) =>
+  origin.revision > state.revision ||
+  (origin.days !== undefined && origin.days !== state.policy.aiDays) ||
+  (origin.scope !== undefined && origin.scope !== state.policy.aiScope)
+
 export const SyncOperation = Schema.Struct({
   id: Id, operationId: Id, base: Count, resolve: Schema.Boolean, value: SyncValue,
-  action: Schema.optionalKey(TrashAction)
+  action: Schema.optionalKey(TrashAction),
+  approval: Schema.optionalKey(ApprovalOrigin)
 })
 export type SyncOperation = typeof SyncOperation.Type
 
@@ -59,6 +78,7 @@ export const MediaState = Schema.Struct({
 export type MediaState = typeof MediaState.Type
 
 export const ReplicaState = Schema.Struct({
+  decisions: Schema.Array(ApprovalDecision),
   clockUncertain: Schema.Boolean,
   nextExpiry: Count, expiredIds: Schema.Array(Id), wipes: Schema.Array(LocalWipe),
   cursor: Count, pending: Schema.Array(SyncOperation), media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord)
@@ -68,6 +88,7 @@ export type ReplicaState = typeof ReplicaState.Type
 export const DownloadPolicy = Schema.Literals(["manual", "recent", "all"])
 export type DownloadPolicy = typeof DownloadPolicy.Type
 export const SyncStatus = Schema.Struct({
+  decisions: Schema.optionalKey(Schema.Array(ApprovalDecision)),
   clockUncertain: Schema.optionalKey(Schema.Boolean),
   phase: Schema.Literals(["checking", "offline", "auth", "failed", "current"]),
   pending: Count, lastChecked: Count, policy: DownloadPolicy,

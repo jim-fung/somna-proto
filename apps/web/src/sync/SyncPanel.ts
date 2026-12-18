@@ -3,6 +3,7 @@ import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, Notice, TagGroup, TextArea } from "../../../../packages/ui/src/index.ts"
 import {
+  ApprovalDecision,
   DownloadPolicy,
   SyncStatus,
   type DownloadPolicy as DownloadPolicyName,
@@ -13,6 +14,7 @@ import { DREAM_LIMITS, normalizeTags } from "../../../../packages/domain/src/dre
 import { AppRoute } from "../routes.ts"
 import {
   countConflicts,
+  DecideApproval,
   DownloadMedia,
   EvictMedia,
   describeDetail,
@@ -59,6 +61,7 @@ const SyncPanelModel = Schema.Struct({
 
 export const SyncPanelMessage = UiSchema.TaggedEnum({
   Changed: { state: SyncStatus },
+  DecidedApproval: { shown: ApprovalDecision, useCurrent: Schema.Boolean },
   ClickedRetry: {},
   PickedPolicy: { policy: DownloadPolicy },
   ClickedDownload: { id: Schema.String },
@@ -207,6 +210,7 @@ export const SyncPanel = Html.component({
 }).make({
   init: () => ({ status: null, combined: null }),
   update: {
+    DecidedApproval: ($, { shown, useCurrent }) => $.run(DecideApproval.make({ owner: $.props.ownerId, shown, useCurrent })),
     Changed: ($, { state }) => $.evolve({ status: state }),
     ClickedRetry: ($) => $.run(Retry($.props.ownerId)),
     PickedPolicy: ($, { policy }) => $.run(Policy($.props.ownerId, policy)),
@@ -292,6 +296,22 @@ export const SyncPanel = Html.component({
           )
         })
       ),
+      status?.decisions?.map(shown => {
+        const describe = (days: number, scope: string) => {
+          const until = new Date(shown.approvedAt + days * 86_400_000).toLocaleString("en-GB")
+          return days + " days · " + (scope === "all" ? "everywhere" : "cloud only") + " · " + until
+        }
+        return h.article.class("sy-conflict").key("policy-" + shown.id).children(
+          h.h3.class("sy-heading").children("Choose how long to keep this approval"),
+          h.p.class("settings-help").children("Dream from ", new Date(shown.createdAt).toLocaleString("en-GB"),
+            ". Your defaults changed while this approval was offline. The entry stays here until you choose. Audio removal syncs separately."),
+          h.p.class("settings-help").children("At approval · ", describe(shown.days, shown.scope)),
+          h.p.class("settings-help").children("With new defaults · ", describe(shown.nextDays, shown.nextScope)),
+          h.p.class("settings-help").children("The original approval date stays fixed. A deadline that has passed takes effect immediately."),
+          Button(h, { variant: "tonal", onPress: SyncPanelMessage.DecidedApproval({ shown, useCurrent: true }) }).children("Use new defaults"),
+          Button(h, { variant: "ghost", onPress: SyncPanelMessage.DecidedApproval({ shown, useCurrent: false }) }).children("Keep this entry’s earlier rule")
+        )
+      }) ?? [],
       conflicts.length > 0 && h.h3.class("sy-heading").children(countConflicts(conflicts.length)),
       conflicts.some(record => record.version > 0) && h.p.class("settings-help").children(
         "Two devices changed the same entry. Choose which words to keep, or combine them."

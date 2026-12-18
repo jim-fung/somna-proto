@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, mergeTags } from "../../../../packages/domain/src/dream.ts"
-import { DAY_MS, defaultPolicy, type Policy } from "../../../../packages/domain/src/retention.ts"
-import { SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
+import { DAY_MS, defaultPolicy, type Policy, type PolicyState } from "../../../../packages/domain/src/retention.ts"
+import { staleDefaults, SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict } from "./journalCrypto.ts"
 import {
   journalAnchor,
@@ -42,6 +42,21 @@ export const journalAccepts = (op: SyncOperation): boolean => {
   // The trash is for dreams; a recording is discarded, not trashed or restored.
   if (op.action !== undefined && op.action.kind !== "purge" && recording !== null) return false
   return true
+}
+
+/** Once accepted, approvals keep their original anchor and policy. */
+export const journalStaleApproval = (op: SyncOperation, head: JournalHead | null, current: PolicyState): boolean => {
+  const voice = op.value.dream?.voice
+  if (!voice || head?.life.approvedAt != null || op.action?.kind === "purge") return false
+  const days = voice.approvedAt === undefined ? undefined : (voice.expiresAt - voice.approvedAt) / DAY_MS
+  const scope = voice.scope ?? "cloud"
+  const origin = op.approval
+  // Older queued confirmations have no provenance. Never infer consent
+  // for a different rule on the basis of missing metadata.
+  if (!origin) return current.revision > 0 && (days !== current.policy.aiDays || scope !== current.policy.aiScope)
+  return staleDefaults(origin, current) ||
+    (origin.days !== undefined && days !== origin.days) ||
+    (origin.scope !== undefined && scope !== origin.scope)
 }
 
 /** One field against the version both sides started from. */

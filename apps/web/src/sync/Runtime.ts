@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { JournalError } from "../../../../packages/database/browser/errors.ts"
 import { replica } from "../../../../packages/database/browser/replica.ts"
 import {
-  DownloadPolicy, type MediaState, type ReplicaState, type SyncStatus, type SyncValue
+  type ApprovalDecision, DownloadPolicy, type MediaState, type ReplicaState, type SyncStatus, type SyncValue
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
@@ -152,10 +152,10 @@ class Coordinator {
     if (!this.scope.signal.aborted) releaseReadable()
     const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
     this.show({
-      clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length,
+      clockUncertain: state.clockUncertain, pending: new Set([...state.pending, ...state.decisions].map(row => row.id)).size + training.pending.length,
       // A save may have committed between the two asynchronous reads.
-      ...(revision === this.localRevision ? { pendingIds: state.pending.map(op => op.id) } : {}),
-      media, conflicts: state.conflicts, wipes: state.wipes
+      ...(revision === this.localRevision ? { pendingIds: [...state.pending, ...state.decisions].map(op => op.id) } : {}),
+      media, decisions: state.decisions, conflicts: state.conflicts, wipes: state.wipes
     })
     return state
   }
@@ -355,6 +355,9 @@ export function evict(owner: string, id: string) {
 }
 export function history(owner: string, id: string) {
   return forOwner(owner)?.history(id) ?? Promise.reject(new SyncFailure(401))
+}
+export function decideApproval(owner: string, shown: ApprovalDecision, useCurrent: boolean) {
+  void forOwner(owner)?.edit(shown.id, () => replica.decideApproval(owner, shown, useCurrent))
 }
 export function resolve(owner: string, id: string, version: number, value: SyncValue) {
   void forOwner(owner)?.edit(id, () => replica.resolve(owner, id, version, value))

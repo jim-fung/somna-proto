@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, DreamSchema, OwnerIdSchema, prepareEntry, SaveInputSchema } from "../../domain/src/dream.ts"
 import { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
-import { ChangePage, Digest, DownloadStep, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { ApprovalDecision, ChangePage, Digest, DownloadStep, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
@@ -115,6 +115,7 @@ export const JournalRequestSchema = Schema.Union([
     version: NonNegative,
     value: SyncValue,
   }),
+  Schema.Struct({ ...Header, type: Schema.Literal("replica-approval"), ownerId: OwnerIdSchema, shown: ApprovalDecision, useCurrent: Schema.Boolean }),
   Schema.Struct({ ...Header, type: Schema.Literal("replica-trash-list"), ownerId: OwnerIdSchema }),
   Schema.Struct({ ...Header, type: Schema.Literal("replica-trash"), ownerId: OwnerIdSchema, recordingId: RecordingId, action: TrashAction }),
   Schema.Struct({ ...Header, type: Schema.Literal("replica-settings"), ownerId: OwnerIdSchema }),
@@ -164,6 +165,7 @@ const Result = {
   "replica-download": NonNegative,
   "replica-evict": Schema.Undefined,
   "replica-resolve": Schema.Undefined,
+  "replica-approval": Schema.Undefined,
   "replica-trash-list": Schema.Array(TrashItem),
   "replica-trash": Schema.Undefined,
   "replica-settings": PolicyState,

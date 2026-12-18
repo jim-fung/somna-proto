@@ -1,6 +1,7 @@
 import { Effect, Layer, Queue, Schema, Stream } from "effect"
 import { Command, Subscription } from "effect/ui"
 import {
+  ApprovalDecision,
   DownloadPolicy,
   SyncValue,
   type MediaState,
@@ -71,7 +72,15 @@ export class ResolveSync extends Command.Service<ResolveSync>()("somna/sync/Reso
   }))
 }
 
+export class DecideApproval extends Command.Service<DecideApproval>()("somna/sync/DecideApproval", {
+  args: { owner: Schema.String, shown: ApprovalDecision, useCurrent: Schema.Boolean }
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ owner, shown, useCurrent }) =>
+    Effect.sync(() => Runtime.decideApproval(owner, shown, useCurrent))))
+}
+
 export const syncCommandLayers = Layer.mergeAll(
+  DecideApproval.layer,
   RetrySync.layer,
   SetDownloadPolicy.layer,
   DownloadMedia.layer,
@@ -107,6 +116,7 @@ export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonl
         text: state.message === "" ? "Sync stopped. Check local storage before retrying." : state.message
       }
     default:
+      if (state.decisions?.length) return { tone: "wait", text: "Retention changed · Choose in Settings" }
       if (state.conflicts.length) return { tone: "wait", text: "Conflicting edits · Review in Settings" }
       return {
         tone: "ok",

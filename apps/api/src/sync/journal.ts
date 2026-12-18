@@ -25,7 +25,8 @@ import {
   journalMerge,
   journalPurged,
   journalPurgedConflicts,
-  journalRecordOf
+  journalRecordOf,
+  journalStaleApproval
 } from "./journalMerge.ts"
 import {
   journalAudioEnded,
@@ -474,8 +475,12 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
         return journalOpen<SyncRecord>(master, receiptAad(account, op.operationId), replay.result)
       }
 
-      const policy = (await readPolicy(txn, account)).policy
+      const state = await readPolicy(txn, account)
       const head = await readHead(txn, account, op.id)
+      // An approval leaning on defaults of an older policy needs a fresh
+      // decision; nothing here is written and no other entry is held up.
+      if (journalStaleApproval(op, head, state)) throw journalConflict()
+      const policy = state.policy
       const base = head === null || op.base === 0 ? null : (await readStored(txn, account, op.id, op.base))?.value ?? null
       const outcome = journalMerge(head, base, op, now, policy)
       let answer: SyncRecord
