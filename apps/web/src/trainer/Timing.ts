@@ -35,6 +35,7 @@ import {
 } from "./timing/plan.ts"
 import { formatTime } from "./timing/words.ts"
 import { timingView } from "./timing/view.ts"
+import { planChanged } from "./timing/background-runtime.ts"
 
 /**
  * Timing tools for the Trainer: daytime reminders a person plans themselves,
@@ -154,6 +155,7 @@ const commit = (ownerId: string, change: TimingChange): TimingMessage => {
   const stored = writeTiming(ownerId, state)
   let notice: Notice | null = null
   if (stored) {
+    planChanged(ownerId)
     if (change.kind === "notify" && change.value) notifyBrowser(ownerId)
     if (!state.notify || state.remindersPaused || change.kind === "remove" || change.kind === "pause") closeNotice()
     if (change.kind === "remove" && before.plans.some(p => p.id === change.id && isSuggestion(p))) notice = "cancelled"
@@ -326,7 +328,7 @@ export const Timing = Html.component({
     Subscription.make("ticks", props.ownerId, () =>
       Stream.map(ticks(TICK_MS, props.ownerId), (now) => TimingMessage.Ticked({ now })))
   ],
-  view: (h, model) => timingView(h, model, h.props.records)
+  view: (h, model) => timingView(h, model, h.props.records, h.props.ownerId)
 }).pipe(
   Component.provide(Layer.mergeAll(LoadTiming.layer, ChangeTiming.layer, AddPlan.layer, AddTimer.layer, AllowNotifications.layer, LogPractice.layer))
 )

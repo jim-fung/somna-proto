@@ -3,6 +3,7 @@ import type { Html } from "effect/ui/html"
 import { Button } from "../../../../../packages/ui/src/Moonlight.ts"
 import { Technique, TrainingRecord } from "../../../../../packages/domain/src/training.ts"
 import { isClock, TimingMessage, type Permission, type TimingModel } from "./model.ts"
+import { Background } from "./Background.ts"
 import { timerRemaining, type PlanDays, type PlanKind, type TimingPlan, durationLabel, isSuggestion, pausedOnDevice, skipFor, techniqueLabel, zoneName } from "./plan.ts"
 import { clockAdvice, formatWhen, kindLabel, nextText, planLabel, recentPractice } from "./words.ts"
 
@@ -53,7 +54,7 @@ const permissionText = (permission: Permission, state: TimingModel["state"]): st
     case "default":
       return "In-app cues need no permission. If you opt in, Somna will try a neutral notification on this phone."
     case "granted":
-      if (!state.notify) return "Permission granted. Browser notifications are switched off here. In-app cues remain available."
+      if (!state.notify) return "Permission granted. Notifications while open are off. In-app cues remain available."
       if (state.delivery === "unavailable") return "Permission granted. Delivery unavailable. In-app cues remain available."
       if (state.delivery === "shown") return "Permission granted. The browser reported showing the last notification while Somna was open."
       return "Permission granted. Delivery is unconfirmed. Keep Somna visible for in-app cues."
@@ -64,13 +65,13 @@ const statusGroup = (h: H, model: TimingModel): Part =>
   group(
     h,
     "Reminders on this phone",
-    "Keep Somna visible for cues. Somna cannot deliver reminders while closed or on a locked screen. Set wake-up alarms in your phone’s Clock.",
+    "In-app cues appear while Somna is open. Background delivery is a separate choice below. Set wake-up alarms in your phone’s Clock.",
     h.p.class("settings-help").attr("role", "status").children(permissionText(model.permission, model.state)),
     model.permission === "default" && !model.state.remindersPaused &&
       Button(h, { variant: "tonal", size: "sm", onPress: TimingMessage.ClickedAllow() }).children("Allow and try browser notifications"),
     (model.permission === "granted" || model.state.notify) &&
       Button(h, { variant: "tonal", size: "sm", disabled: !model.state.notify && model.state.remindersPaused === true,
-        onPress: TimingMessage.ClickedNotify() }).children(model.state.notify ? "Use in-app cues only" : "Try browser notifications while open"),
+        onPress: TimingMessage.ClickedNotify() }).children(model.state.notify ? "Stop notifications while open" : "Try browser notifications while open"),
     Button(h, { variant: "ghost", size: "sm", onPress: TimingMessage.PauseAll({ suggestions: false, paused: !model.state.remindersPaused }) })
       .children(model.state.remindersPaused ? "Resume daytime reminders" : "Pause daytime reminders"),
     model.state.missed?.length ? h.div.class("timing-plan").children(
@@ -282,12 +283,13 @@ const noticeText: Record<NonNullable<TimingModel["notice"]>, string> = {
 }
 
 /** The whole Timing tool. */
-export const timingView = (h: H, model: TimingModel, records: ReadonlyArray<TrainingRecord>): View.Content<M> =>
+export const timingView = (h: H, model: TimingModel, records: ReadonlyArray<TrainingRecord>, ownerId: string): View.Content<M> =>
   h.div.class("timing").children(
     !model.loaded
       ? h.p.class("settings-help").attr("role", "status").children("Reading your reminders…")
       : [
           statusGroup(h, model),
+          Background(h, { key: ownerId, props: { ownerId } }),
           model.notice !== null && h.p.class("settings-help").attr("role", "status").children(noticeText[model.notice]),
           plansGroup(h, model, false),
           plansGroup(h, model, true),

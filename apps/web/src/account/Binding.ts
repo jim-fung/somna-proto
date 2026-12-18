@@ -1,4 +1,5 @@
 import { Context, Layer, Schema } from "effect"
+import { forgetReminders } from "../install/daytime-client.ts"
 
 const KEY = "somna.binding.v1"
 /** Written by an explicit sign-out. While it exists, a session the server may still hold cannot reopen the journal. */
@@ -27,6 +28,8 @@ const read = (): string | null => {
 }
 
 const set = (accountId: string): void => {
+  const prior = read()
+  if (prior && prior !== accountId) forgetReminders(prior)
   try {
     // A binding is written only by a fresh explicit login, which lifts a sign-out lock first.
     localStorage.removeItem(LOCK_KEY)
@@ -53,6 +56,8 @@ const locked = (): boolean => {
 }
 
 const lock = (): void => {
+  const owner = read()
+  if (owner) forgetReminders(owner)
   try {
     localStorage.setItem(LOCK_KEY, "1")
   } catch {
