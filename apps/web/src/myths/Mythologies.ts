@@ -18,11 +18,11 @@
  * Back keeps the chosen image; Return to dream closes the entry, also
  * keeping it. Drafts stay while the entry is open.
  */
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
-import { ArrowLeft, Check, ChevronDown, ChevronRight, ExternalLink, Pencil, Trash2 } from "lucide"
+import { Command, Component, Subscription, UiSchema } from "effect/ui"
+import { Html, HtmlCommand } from "effect/ui/html"
+import { ArrowLeft, Check, ChevronRight, ExternalLink, Pencil, Trash2 } from "lucide"
 import { Button, Icon, Notice, Sheet, Spinner, TextArea } from "../../../../packages/ui/src/index.ts"
 import { DreamNote, NOTE_LIMITS, prepareNote } from "../../../../packages/domain/src/notes.ts"
 import { JournalTag, paragraphs } from "../domain/Dream.ts"
@@ -93,6 +93,8 @@ type Model = typeof Model.Type
 
 const Message = UiSchema.TaggedEnum({
   Toggled: {},
+  /** The entry opened on arrival: it is brought into view, once, without taking focus. */
+  Arrived: {},
   PickedMotif: { motif: Motif },
   OpenedStory: { story: StoryId },
   /** From My notes straight into that connection's editor, for a story or a pair. */
@@ -127,6 +129,8 @@ const Message = UiSchema.TaggedEnum({
 type Message = typeof Message.Type
 
 type H = Html.H<Message>
+
+const panel = Html.ref("Mythologies", "section")
 
 const init = (): Model => ({
   open: false,
@@ -518,7 +522,7 @@ const connection = (h: H, model: Model, key: SubjectKey, value: DreamNotes | nul
 
 export const Mythologies = Html.component({
   name: "DreamMythologies",
-  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String, dreamText: Schema.String }),
+  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String, dreamText: Schema.String, openAt: Schema.Boolean }),
   model: Model,
   message: Message,
   restore: false,
@@ -526,9 +530,13 @@ export const Mythologies = Html.component({
     notes: { query: ListDreamNotes, args: ({ props, model }) => ({ ownerId: props.ownerId, dreamId: props.dreamId, attempt: model.attempt }) }
   }
 }).make({
-  init,
+  // Open on arrival only when the Logbook asked for this section.
+  init: ($) => ({ ...init(), open: $.props.openAt }),
+  // Only when the Logbook asked for this section. A normal link, and every later save, leaves the view where it is.
+  subscriptions: ({ props }) => [props.openAt && Subscription.make("arrive", Stream.make(Message.Arrived()))],
   update: {
     Toggled: ($) => ({ ...$.model, open: !$.model.open, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
+    Arrived: ($) => $.set($.model).run(HtmlCommand.scrollIntoView(panel, () => Component.noop, { block: "start" })),
     PickedMotif: ($, { motif }) => ({ ...$.model, filter: motif }),
     OpenedStory: ($, { story }) => {
       const key = keyOfStory(story)
@@ -661,15 +669,15 @@ export const Mythologies = Html.component({
       ),
       onSuccess: () => null
     })
-    return h.section.class("tr-card mythology").attr("aria-label", "World Mythologies").children(
-      h.button.attrs({ type: "button", "aria-expanded": open ? "true" : "false" }).class("tr-lesson")
+    return h.section.ref(panel).class("tr-card mythology explore-entry").attr("aria-label", "World Mythologies").children(
+      // The same header as Self-reflection: a button naming the entry, with its state told.
+      h.button.attrs({ type: "button", "aria-expanded": open ? "true" : "false" }).class("explore-head")
         .on("click", Message.Toggled()).children(
-          Icon(h, open ? ChevronDown : ChevronRight),
-          h.span.class("tr-copy").children(
+          h.span.class("tr-actions").children(
+            Icon(h, ChevronRight),
             h.strong.children("World Mythologies"),
             h.small.children("Optional · Browse symbols and stories")
-          ),
-          h.span.attr("aria-hidden", "true").children("")
+          )
         ),
       open && h.div.class("tr-stack").children(
         ...notices(h, model),

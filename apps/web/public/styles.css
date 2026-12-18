@@ -1058,29 +1058,31 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .empty-text { max-width: 18rem; font-size: var(--text-md); color: var(--ink-2); }
 .empty .mn-btn { margin-top: var(--space-3); }
 
-/* Placeholder cards (coming-later features) */
-.placeholders {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-  width: 100%;
-  margin-top: 1.5rem;
+/* Explore a saved dream: Self-reflection and World Mythologies, on the Logbook and on a dream's page */
+.explore-entry { display: flex; flex-direction: column; min-width: 0; gap: .85rem; overflow-wrap: anywhere; }
+.explore-head {
+  display: block; width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: .35rem 0;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
-
-.placeholder-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: .35rem;
-  padding: var(--space-4);
-  border: 1px dashed var(--line);
-  border-radius: 1.1rem;
-  color: var(--ink-3);
+.explore-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-md); }
+.explore-head .tr-actions { flex-wrap: wrap; gap: .4rem; align-items: center; min-height: 44px; }
+/* One cue everywhere: a chevron that turns as the entry opens, following aria-expanded. */
+.explore-head .icon { flex: none; width: 1.25rem; height: 1.25rem; color: var(--accent); transition: transform .18s ease; }
+.explore-head[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.explore-head strong { flex: 1 1 8rem; }
+@media (prefers-reduced-motion: reduce) { .explore-head .icon { transition: none; } }
+.explore-head strong { font-family: var(--font-read); font-size: 1.23rem; font-weight: 600; line-height: 1.2; }
+.explore-head small { font-size: .88rem; line-height: 1.55; color: var(--ink-2); }
+.explore-pick { display: flex; flex-direction: column; min-width: 0; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.explore-pick a {
+  display: flex; flex-direction: column; min-width: 0; gap: .15rem; padding: .55rem .7rem;
+  border: 1px solid var(--line); border-radius: var(--radius-md); color: inherit; text-decoration: none;
 }
-
-.placeholder-card .icon { width: 1.2rem; height: 1.2rem; }
-.placeholder-title { font-size: .85rem; font-weight: 600; color: var(--ink-2); }
-.placeholder-note { font-size: var(--text-xs); color: var(--ink-3); }
+.explore-pick a:hover { border-color: var(--accent); }
+.explore-pick small { font-size: var(--text-xs); color: var(--ink-2); }
+.page-logbook > .page-body > .explore-entry + .explore-entry { margin-top: var(--space-3); }
+.page-logbook > .page-body > .explore-entry:first-of-type { margin-top: 1.5rem; }
 
 /* --- 17. Dream page: reading view + editor ------------------------------------ */
 

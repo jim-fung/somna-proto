@@ -30,6 +30,10 @@ import { Reflection } from "../notes/Reflection.ts"
 import { Mythologies } from "../myths/Mythologies.ts"
 import { canKeep, KeepWords } from "../privacy/KeepWords.ts"
 
+/** The optional section the Logbook asks to open on arrival. */
+const DreamSection = Schema.Literals(["reflection", "mythology"])
+type DreamPageSection = typeof DreamSection.Type
+
 const editBody = Html.ref("DreamBody", "textarea")
 const readArticle = Html.ref("DreamArticle", "article")
 const focusReading = () => HtmlCommand.focus(readArticle, () => Component.noop)
@@ -303,7 +307,11 @@ const editCombine = (model: DreamPageModel, dream: Dream | null, change: (draft:
  */
 export const DreamPage = Html.component({
   name: "DreamPage",
-  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, theme: Theme }),
+  props: Schema.Struct({
+    ownerId: Schema.String, id: Schema.String, theme: Theme,
+    /** The optional section to open on arrival, as the Logbook asked for it. Ordinary links leave both collapsed. */
+    section: Schema.NullOr(DreamSection)
+  }),
   model: DreamPageModel,
   message: DreamPageMessage,
   reads: { preferences: PreferencesProvider },
@@ -482,7 +490,7 @@ export const DreamPage = Html.component({
                 ? editor(h, model, dream, h.reads.preferences.prefs.pins, h.props.ownerId)
                 : model.mode._tag === "Comparing" && model.base !== null
                   ? comparison(h, model, dream, model.base, h.reads.preferences.prefs.pins, h.props.ownerId)
-                  : reading(h, model, dream, h.props.ownerId)
+                  : reading(h, model, dream, h.props.ownerId, h.props.section)
         })
       ),
       model.mode._tag !== "Reading" && Sheet(h, {
@@ -502,7 +510,9 @@ export const DreamPage = Html.component({
   Component.provide(Layer.mergeAll(SaveEdit.layer, CheckEdit.layer, TrashDream.layer).pipe(Layer.provide(Journal.layer)))
 )
 
-const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string) => {
+const reading = (
+  h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string, section: DreamPageSection | null
+) => {
   const { title, body } = parseDream(dream.text)
   const text = paragraphs(title === "" ? dream.text : body)
   const edited = new Date(dream.createdAt).toDateString() === new Date(dream.updatedAt).toDateString()
@@ -549,12 +559,17 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       children: ["Couldn't move this dream. Check the Logbook and try again."]
     }),
     Questions(h, { key: "questions:" + dream.id, props: { ownerId, dream } }),
-    // Two optional ways to explore this dream. Both are collapsed until opened.
+    // Two optional ways to explore this dream, side by side in the same form.
+    // Each opens on arrival only when the Logbook asked for it; both write beside the dream, never the dream.
     h.p.class("eyebrow").children("Explore this dream · Optional"),
-    // It reads and writes notes beside the dream, never the dream.
-    Reflection(h, { key: "reflection:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id } }),
-    // Also optional and collapsed: three curated stories to browse, read and connect to.
-    Mythologies(h, { key: "myths:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id, dreamText: dream.text } }),
+    Reflection(h, {
+      key: "reflection:" + ownerId + ":" + dream.id + ":" + (section === "reflection"),
+      props: { ownerId, dreamId: dream.id, openAt: section === "reflection" }
+    }),
+    Mythologies(h, {
+      key: "myths:" + ownerId + ":" + dream.id + ":" + (section === "mythology"),
+      props: { ownerId, dreamId: dream.id, dreamText: dream.text, openAt: section === "mythology" }
+    }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {
       open: model.trashOpen,

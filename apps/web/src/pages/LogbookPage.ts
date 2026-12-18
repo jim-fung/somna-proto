@@ -1,4 +1,4 @@
-import { BookOpen, Search, Sparkles } from "lucide"
+import { ChevronRight, Search } from "lucide"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, Head, UiSchema } from "effect/ui"
@@ -6,7 +6,7 @@ import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Landscape, Reflection, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import { Account } from "../account/Auth.ts"
 import { SessionState } from "../account/Access.ts"
-import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
+import { Dream, formatStamp, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
 import { Keeps, PendingKeep } from "../journal/Keeps.ts"
 import { JournalPage } from "../journal/Queries.ts"
 import { failureText, localStatus, ProbeJournal } from "../journal/Status.ts"
@@ -50,7 +50,14 @@ const AudioRemovals = Html.component({
     )
 })
 
+/** The two ways to explore a saved dream. Each opens on that dream's page, so nothing is written here. */
+const SECTIONS = [
+  { section: "reflection", title: "Self-reflection", note: "Personal notes, with an optional Jungian lens" },
+  { section: "mythology", title: "World Mythologies", note: "Three curated stories to browse and compare" }
+] as const
+
 const LogbookMessage = UiSchema.TaggedEnum({
+  ClickedExplore: { section: Schema.Literals(["reflection", "mythology"]) },
   ClickedPage: { page: Schema.Number },
   ClickedRetry: {}, ToggleSearch: {}, Reset: {}, Words: { value: Schema.String }, Day: { value: Schema.String }
 })
@@ -66,6 +73,49 @@ const excerptOf = (dream: Dream): string | null => {
   return rest === "" ? null : rest.length > 160 ? `${rest.slice(0, 159).trimEnd()}…` : rest
 }
 
+/** A dream's page with its section already open. The address carries only the opaque id and the section's name. */
+const sectionHref = (id: string, section: "reflection" | "mythology"): string =>
+  AppRoute.Dream.href({ params: { id }, search: { section } })
+
+/**
+ * The dreams a section can be opened on: those on the page as it stands.
+ * Loading, a failed read and a search with no matches each say only that, and
+ * make no claim about the journal. Only a journal with nothing in it at all
+ * is told how to begin.
+ */
+const exploreChoices = (
+  h: Html.H<typeof LogbookMessage.Type>,
+  result: { readonly rows: ReadonlyArray<Dream>; readonly total: number } | null,
+  failed: boolean,
+  saving: boolean,
+  section: "reflection" | "mythology"
+) => {
+  // Each state says only what is true of it. Nobody is asked to choose until there is something to choose.
+  if (failed) return h.p.class("tr-note").attr("role", "status").children("Couldn't open your dreams. Try again above.")
+  if (result === null) return h.p.class("tr-note").attr("role", "status").children("Opening the journal…")
+  if (result.total === 0) return saving
+    ? h.p.class("tr-note").children("Waiting for your dream to be saved.")
+    : h.div.class("tr-stack").children(
+      h.p.class("tr-note").children("This opens on a dream you have saved. Keep a dream first, then come back to it here."),
+      h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream")
+    )
+  if (result.rows.length === 0) {
+    return h.p.class("tr-note").children("No matching dreams. Clear the filters or choose another page.")
+  }
+  return h.div.class("tr-stack").children(
+    h.p.class("tr-note").children("Choose a saved dream."),
+    h.ul.class("explore-pick").attr("aria-label", "Saved dreams").children(
+      result.rows.map(dream => h.li.key(dream.id).children(
+        // A dream gone by the time it is opened is caught on its own page, which says so and offers a retry.
+        h.a.attr("href", sectionHref(dream.id, section)).children(
+          h.strong.children(headingOf(dream)),
+          h.small.children(formatStamp(dream.createdAt))
+        )
+      ))
+    )
+  )
+}
+
 /**
  * The journal on this phone, newest first. A list that hasn't answered is
  * never drawn as an empty one, and nothing here speaks for any other device.
@@ -79,7 +129,11 @@ export const LogbookPage = Html.component({
     pendingIds: Schema.Array(Schema.String),
     theme: Theme
   }),
-  model: Schema.Struct({ attempt: Schema.Number, page: Schema.Number, search: Schema.Boolean, words: Schema.String, day: Schema.String }),
+  model: Schema.Struct({
+    attempt: Schema.Number, page: Schema.Number, search: Schema.Boolean, words: Schema.String, day: Schema.String,
+    /** The explore entry that is open. One at a time keeps the list short on a phone. */
+    explore: Schema.NullOr(Schema.Literals(["reflection", "mythology"]))
+  }),
   restore: false,
   message: LogbookMessage,
   reads: { keeps: Keeps },
@@ -93,8 +147,9 @@ export const LogbookPage = Html.component({
     ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) }
   }
 }).make({
-  init: () => ({ attempt: 0, ...blank }),
+  init: () => ({ attempt: 0, ...blank, explore: null }),
   update: {
+    ClickedExplore: ($, { section }) => $.evolve({ explore: $.model.explore === section ? null : section }),
     ToggleSearch: ($) => $.evolve({ ...blank, search: !$.model.search }),
     Reset: ($) => $.evolve({ ...blank, search: true }),
     ClickedPage: ($, { page }) => $.evolve({ page }).run(HtmlCommand.focus(Results, () => Component.noop)),
@@ -201,18 +256,23 @@ export const LogbookPage = Html.component({
           h.strong.children("Interested in lucid dreaming?"),
           h.span.children("Explore the Trainer →")
         ),
-        h.div.class("placeholders").children(
-          h.div.class("placeholder-card").children(
-            Icon(h, Sparkles),
-            h.span.class("placeholder-title").children("Self-Reflection & Decolonized Jungian Psychology"),
-            h.span.class("placeholder-note").children("Coming in V2")
+        // Both open on a saved dream, so the reader picks the dream first. The
+        // list is the page of dreams as it stands, under the same search and
+        // paging as the Logbook above.
+        SECTIONS.map(section => h.section.class("tr-card explore-entry").attr("aria-label", section.title).children(
+          h.button.attrs({
+            type: "button", "aria-expanded": model.explore === section.section ? "true" : "false"
+          }).class("explore-head").on("click", LogbookMessage.ClickedExplore({ section: section.section })).children(
+            h.span.class("tr-actions").children(
+              Icon(h, ChevronRight),
+              h.strong.children(section.title),
+              h.small.children(section.note)
+            )
           ),
-          h.div.class("placeholder-card").children(
-            Icon(h, BookOpen),
-            h.span.class("placeholder-title").children("World Mythologies"),
-            h.span.class("placeholder-note").children("Coming in V2")
+          model.explore === section.section && h.div.class("tr-stack").children(
+            exploreChoices(h, result, AsyncResult.isFailure(h.queries.dreams), pending.length > 0, section.section)
           )
-        )
+        ))
       )
     )
   }

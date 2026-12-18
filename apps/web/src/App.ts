@@ -143,7 +143,9 @@ const AccountGate = Html.component({
           phase: waiting(h.reads.reviews, ownerId, route.params.id)?.phase ?? ""
         } }),
         Logbook: () => LogbookPage(h, { key: path, props: journalProps }),
-        Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
+        Dream: (route) => DreamPage(h, {
+          key: path, props: { ownerId, id: route.params.id, theme, section: route.search.section ?? null }
+        }),
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
         Trainer: () => TrainerPage(h, { key: path, props: { ownerId, theme } }),
         Settings: () => SettingsPage(h, { key: path, props: journalProps }),

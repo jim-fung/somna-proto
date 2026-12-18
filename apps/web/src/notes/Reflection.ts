@@ -13,11 +13,11 @@
  * drops it. Nothing is ever written over a note that changed elsewhere: a
  * conflict is put to the person with both sides shown.
  */
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Query, UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
-import { Check, Trash2 } from "lucide"
+import { Command, Component, Query, Subscription, UiSchema } from "effect/ui"
+import { Html, HtmlCommand } from "effect/ui/html"
+import { Check, ChevronRight, Trash2 } from "lucide"
 import { Button, Icon, Notice, Sheet, Spinner, TagGroup, TextArea } from "../../../../packages/ui/src/index.ts"
 import { DreamNote, NOTE_LIMITS, prepareNote, WAKING_FEELINGS, type NoteKey } from "../../../../packages/domain/src/notes.ts"
 import { JournalTag } from "../domain/Dream.ts"
@@ -100,6 +100,8 @@ const Stamps = Schema.Struct({ waking: Stamp, residue: Stamp, associations: Stam
 const Word = UiSchema.TaggedEnum({ None: {}, Saved: {}, Removed: {}, Resolved: {}, Failed: {}, Stale: {}, Invalid: {} })
 
 const Model = Schema.Struct({
+  /** Whether the entry is open. */
+  expanded: Schema.Boolean,
   /** The layer shown. The personal one comes first; the lens is opened on request. */
   layer: Stratum,
   /** The prompt being answered, always on the layer shown. Null shows the notes alone. */
@@ -127,7 +129,13 @@ const Model = Schema.Struct({
 })
 type Model = typeof Model.Type
 
+const panel = Html.ref("Reflection", "section")
+
 const Message = UiSchema.TaggedEnum({
+  /** Opens or closes the entry. */
+  Toggled: {},
+  /** The entry opened on arrival: it is brought into view, once, without taking focus. */
+  Arrived: {},
   ClickedTab: { topic: Topic },
   UpdatedText: { topic: Topic, text: Schema.String },
   ToggledFeelings: { topic: Topic, feelings: Schema.Array(Schema.String) },
@@ -155,6 +163,7 @@ type At = { readonly model: Model; readonly queries: { readonly notes: Notes } }
 
 const emptyDraft = (): Draft => ({ text: "", feelings: [] })
 const init = (): Model => ({
+  expanded: false,
   layer: "personal",
   open: null,
   touched: { waking: false, residue: false, associations: false, shadow: false, archetypes: false, ancestry: false },
@@ -449,7 +458,7 @@ const answer = (
  */
 export const Reflection = Html.component({
   name: "DreamReflection",
-  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String }),
+  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String, openAt: Schema.Boolean }),
   model: Model,
   message: Message,
   restore: false,
@@ -457,8 +466,13 @@ export const Reflection = Html.component({
     notes: { query: ListDreamNotes, args: ({ props, model }) => ({ ownerId: props.ownerId, dreamId: props.dreamId, attempt: model.attempt }) }
   }
 }).make({
-  init,
+  // Open on arrival only when the Logbook asked for this section.
+  init: ($) => ({ ...init(), expanded: $.props.openAt }),
+  // Only when the Logbook asked for this section. A normal link, and every later save, leaves the view where it is.
+  subscriptions: ({ props }) => [props.openAt && Subscription.make("arrive", Stream.make(Message.Arrived()))],
   update: {
+    Toggled: ($) => $.model.busy ? $.model : { ...$.model, expanded: !$.model.expanded },
+    Arrived: ($) => $.set($.model).run(HtmlCommand.scrollIntoView(panel, () => Component.noop, { block: "start" })),
     // A note reopened from My notes lands on its own layer.
     ClickedTab: ($, { topic }) => $.model.busy ? $.model : { ...$.model, open: topic, layer: promptOf(topic).layer },
     // The lens is optional and needs no earlier note. Drafts on both layers stay where they are.
@@ -554,15 +568,17 @@ export const Reflection = Html.component({
     const value = loaded(h.queries.notes)
     // Only this entry's own notes count. Story connections belong to World Mythologies.
     const count = value?.notes.filter((note) => topicOf(note.key) !== undefined).length ?? 0
-    return h.details.class("tr-card reflection").children(
-      h.summary.children(
-        // A flex row with the theme's spacing; the count sits apart from the label.
-        h.span.class("tr-actions").children(
-          h.strong.children("Self-reflection"),
-          h.small.children(count === 0 ? "Optional" : `${count} ${count === 1 ? "note" : "notes"}`)
-        )
-      ),
-      AsyncResult.match(h.queries.notes, {
+    return h.section.ref(panel).class("tr-card reflection explore-entry").attr("aria-label", "Self-reflection").children(
+      // The same header as World Mythologies: a button naming the entry, with its state told.
+      h.button.attrs({ type: "button", "aria-expanded": model.expanded ? "true" : "false" }).class("explore-head")
+        .on("click", Message.Toggled()).children(
+          h.span.class("tr-actions").children(
+            Icon(h, ChevronRight),
+            h.strong.children("Self-reflection"),
+            h.small.children(count === 0 ? "Optional" : `Optional · ${count} ${count === 1 ? "note" : "notes"}`)
+          )
+        ),
+      model.expanded && AsyncResult.match(h.queries.notes, {
         onInitial: () => h.p.class("tr-note").attr("role", "status").children(Spinner(h), "Opening your notes…"),
         // Notes could not be read. Said here; the dream above goes on as it was.
         onFailure: () => h.div.class("tr-stack").children(
