@@ -34,9 +34,9 @@ export const ReviewModel = Schema.Struct({
   online: Schema.Boolean,
   language: VoiceLanguage,
   permissions: Permissions,
-  request: Schema.NullOr(Request),
+  requests: Schema.Array(Request),
   serial: Schema.Number,
-  suggestion: Schema.NullOr(Schema.Struct({ purpose: Purpose, value: Schema.String })),
+  suggestions: Schema.Array(Schema.Struct({ purpose: Purpose, value: Schema.String })),
   edited: Schema.Boolean,
   editingTone: Schema.Boolean,
   permanent: Schema.Boolean,
@@ -78,11 +78,11 @@ export const Message = UiSchema.TaggedEnum({
   Prepared: { item: VoiceItem, purpose: Purpose, permissions: Permissions },
   Result: { serial: Schema.Number, purpose: Purpose, value: Schema.String },
   NoResult: { serial: Schema.Number, reason: Schema.String },
-  CancelRequest: {},
-  QueueRequest: {},
+  CancelRequest: { purpose: Purpose },
+  QueueRequest: { purpose: Purpose },
   Queued: {},
-  UseSuggestion: {},
-  DismissSuggestion: {},
+  UseSuggestion: { purpose: Purpose },
+  DismissSuggestion: { purpose: Purpose },
   CloseDialog: {},
   Preview: { at: Schema.Number, defaults: PolicyState },
   ShowDiscard: {},
@@ -95,7 +95,7 @@ export type Message = typeof Message.Type
 export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
   saving: null, outcome: null, dreamId: null, rescued: null, online: false, language: "auto",
-  permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
+  permissions: { transcribe: false, tone: false }, requests: [], serial: 0, suggestions: [],
   liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: null, cleanup: null
 }
 
@@ -251,7 +251,7 @@ export class Permission extends Command.Service<Permission>()("somna/review/Perm
           cancelRequests(ownerId, purpose)
           return Message.Preferences({ permissions: permissions(ownerId) })
         }
-        cancelDeferred(ownerId, item.id)
+        cancelDeferred(ownerId, item.id, undefined, purpose)
         if (item.state !== "kept") throw new AnalysisIssue("Keep this recording before analysis.")
         const prepared = item.analysisUntil ? item : await voice.update(ownerId, item.id,
           { analysisUntil: Date.now() + 30 * DAY }, item.revision)
@@ -263,7 +263,7 @@ export class Permission extends Command.Service<Permission>()("somna/review/Perm
 
 /** Exiting, cancelling or signing out interrupts the scoped fetch. A late reply cannot replace edits. */
 export const processing = (ownerId: string, item: VoiceItem, request: typeof Request.Type) =>
-  Subscription.make("voice-analysis", [ownerId, item.id, request.serial] as const, () =>
+  Subscription.make("voice-analysis-" + request.purpose, [ownerId, item.id, request.serial] as const, () =>
     Stream.fromEffect(Effect.tryPromise({
       try: (signal) => analyze(voice, { ownerId, item, purpose: request.purpose, language: request.language }, signal),
       catch: (error) => error

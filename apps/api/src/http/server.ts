@@ -10,6 +10,7 @@ import { openJournal } from "../sync/journal.ts"
 import { storeLocation } from "../recovery/epoch.ts"
 import { syncKeys } from "../sync/keys.ts"
 import { isolationHeaders } from "./headers.ts"
+import { VoiceApi } from "../voice.ts"
 import { HttpRouter } from "./router.ts"
 
 export class HttpListenError extends Schema.TaggedError<HttpListenError>()("HttpListenError", {
@@ -61,6 +62,9 @@ export const HttpServerLive = Layer.effectDiscard(
       Effect.sync(() => syncApi(config, accounts, kysely, journal, keys, location.path, location.epoch, location.adopted)),
       (service) => Effect.promise(() => service.close())
     )
+
+    const voice = yield* VoiceApi
+    voice.bindSource(sync.voiceSource)
 
     const management = yield* Effect.acquireRelease(
       Effect.sync(() => accountRoutes(config, auth, kysely, keys.recovery, sync)),

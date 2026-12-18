@@ -1,5 +1,7 @@
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { AnalysisBusy, AudioFailure, VoiceAnalysis, VoiceMode, demuxerFor, type VoiceInput } from "../../../packages/ai/src/index.ts"
+import { createHash } from "node:crypto"
+import { VOICE_CONSENT, voiceRecipient } from "../../../packages/domain/src/processing.ts"
 import { VoiceLanguage } from "../../../packages/domain/src/voice.ts"
 import { Auth } from "../../../packages/auth/src/index.ts"
 import { Database } from "../../../packages/database/server/index.ts"
@@ -22,6 +24,7 @@ export const VoiceErrorCode = Schema.Literals([
   "invalid_mode",
   "invalid_language",
   "invalid_live_attempt",
+  "stale_consent",
   "no_audio",
   "upload_failed",
   "too_long",
@@ -58,7 +61,9 @@ const failureRejection = (mode: VoiceMode, failure: AudioFailure | AnalysisBusy)
   }
 }
 
+type Source = (owner: string, recording: string) => Promise<{ transfer: string; sha256: string; until: number } | null>
 export interface VoiceApiService {
+  readonly bindSource: (lookup: Source) => void
   /** One-shot requests and separately authorized foreground transcription. */
   readonly handle: (request: Request, pathname: string) => Effect.Effect<Response, VoiceRejection | ServiceUnavailable>
 }
@@ -76,6 +81,8 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       const analysis = yield* VoiceAnalysis
       const { origin } = yield* ApiConfig
       const auth = yield* Auth
+      let source: Source = async () => null
+      const active = new Map<string, AbortController>()
       const jobs = voiceJobs((yield* Database).kysely)
       yield* Effect.tryPromise(jobs.sweep)
       yield* Effect.acquireRelease(
@@ -152,6 +159,31 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         return { owner: session.user.id, session: session.sessionId }
       })
 
+      const savedClaim = (request: Request, purpose: VoiceMode) => {
+        const recording = request.headers.get("X-Somna-Recording") ?? ""
+        const attempt = request.headers.get("X-Somna-Attempt") ?? ""
+        const generation = request.headers.get("X-Somna-Generation") ?? ""
+        const recipient = request.headers.get("X-Somna-Recipient")
+        const consent = request.headers.get("X-Somna-Consent")
+        const expires_at = Number(request.headers.get("X-Somna-Until"))
+        if (!isRecording(recording) || !isRecording(attempt) || !isRecording(generation) ||
+            !Number.isSafeInteger(expires_at) || expires_at <= Date.now() ||
+            consent !== VOICE_CONSENT || recipient !== voiceRecipient(origin, purpose)) return null
+        return { recording, attempt, generation, consent, recipient, expires_at, sequence: -1, purpose }
+      }
+
+      const cancel = Effect.fn("VoiceApi.cancel")(function* (request: Request) {
+        yield* authorize(request)
+        const who = yield* principal(request)
+        const mode = request.headers.get("X-Somna-Mode")
+        if (!Schema.is(VoiceMode)(mode)) return yield* rejection(422, "invalid_mode")
+        const claim = savedClaim(request, mode)
+        if (!claim) return yield* rejection(403, "stale_consent")
+        const withdrawn = yield* ledger(() => jobs.withdraw(who, claim))
+        if (withdrawn) active.get(who.owner + ":" + claim.attempt)?.abort()
+        return jsonResponse({ withdrawn }, 200)
+      })
+
       // Reserve before reading the audio. Once dispatch is possible, never
       // repeat it automatically, even if the worker vanishes without a reply.
       const dispatch = Effect.fn("VoiceApi.dispatch")(function* (request: Request, input: Omit<VoiceInput, "audio">,
@@ -160,27 +192,55 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         const recording = request.headers.get("X-Somna-Recording") ?? ""
         const attempt = request.headers.get("X-Somna-Attempt") ?? ""
         if (!isRecording(recording) || !isRecording(attempt)) return yield* rejection(403, "invalid_live_attempt")
-        const claim = { recording, attempt, sequence, purpose: input.mode, recipient: origin,
-          expires_at: Number(request.headers.get("X-Somna-Until") ?? Date.now() + 30 * 86_400_000) }
+        const claim = sequence === -1 ? savedClaim(request, input.mode) : {
+          recording, attempt, sequence, purpose: input.mode, generation: null,
+          recipient: voiceRecipient(origin, input.mode), consent: VOICE_CONSENT,
+          expires_at: Number(request.headers.get("X-Somna-Until") ?? Date.now() + 30 * 86_400_000)
+        }
+        if (!claim) return yield* rejection(403, "stale_consent")
+        const initial = sequence === -1 ? yield* ledger(() => source(who.owner, recording)) : null
+        if (sequence === -1 && (!initial || initial.transfer !== claim.generation || initial.until < claim.expires_at)) {
+          return yield* rejection(403, "stale_consent")
+        }
+        const valid = () => sequence !== -1 ? Effect.succeed(true) : ledger(async () => {
+          const latest = await source(who.owner, recording)
+          return !!latest && latest.transfer === claim.generation && latest.until >= claim.expires_at
+        })
+        const id = who.owner + ":" + attempt
+        const controller = new AbortController()
         return yield* Effect.acquireUseRelease(
           ledger(() => jobs.reserve(who, claim)),
           reserved => Effect.gen(function* () {
             if (!reserved) return yield* rejection(403, "invalid_live_attempt")
+            if (sequence === -1) active.set(id, controller)
             const audio = yield* readBody(request, sequence === -1 ? MAX_UPLOAD_BYTES : 1024 * 1024)
+            if (initial && createHash("sha256").update(audio).digest("hex") !== initial.sha256) return yield* rejection(403, "stale_consent")
+            if (!(yield* valid())) return yield* rejection(403, "stale_consent")
             const latest = yield* principal(request)
             if (latest.session !== who.session || !current() || !(yield* ledger(() => jobs.dispatch(who, claim))) || !current()) {
               return yield* rejection(403, "invalid_live_attempt")
             }
+            const withdrawn = Effect.callback<never, VoiceRejection>(resume => {
+              const stop = () => resume(rejection(403, "stale_consent"))
+              if (controller.signal.aborted) return stop()
+              controller.signal.addEventListener("abort", stop, { once: true })
+              return Effect.sync(() => controller.signal.removeEventListener("abort", stop))
+            })
+            if (controller.signal.aborted) return yield* rejection(403, "stale_consent")
             const result = yield* analysis.analyze({ ...input, audio }).pipe(
-              Effect.mapError(failure => failureRejection(input.mode, failure))
+              Effect.mapError(failure => failureRejection(input.mode, failure)), Effect.raceFirst(withdrawn)
             )
+            if (!(yield* valid())) return yield* rejection(403, "stale_consent")
             const after = yield* principal(request)
             if (after.session !== who.session || !current() || !(yield* ledger(() => jobs.complete(who, claim)))) {
               return yield* rejection(403, "invalid_live_attempt")
             }
             return result
           }),
-          reserved => reserved ? Effect.promise(() => jobs.release(who, claim).catch(() => undefined)) : Effect.void
+          reserved => reserved ? Effect.promise(async () => {
+            if (active.get(id) === controller) active.delete(id)
+            await jobs.release(who, claim).catch(() => undefined)
+          }) : Effect.void
         )
       })
 
@@ -279,11 +339,14 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         yield* sameOrigin(request, false)
         yield* signedIn(request)
         const available = yield* analysis.available
-        return jsonResponse({ transcribe: available.transcribe, tone: available.tone }, 200)
+        return jsonResponse({ transcribe: available.transcribe, tone: available.tone, consent: VOICE_CONSENT,
+          recipients: { transcribe: voiceRecipient(origin, "transcribe"), tone: voiceRecipient(origin, "tone") } }, 200)
       })
 
       return VoiceApi.of({
+        bindSource: lookup => { source = lookup },
         handle: (request, pathname) => {
+          if (pathname === "/api/voice/cancel") return cancel(request)
           if (pathname === "/api/voice/attempt") return receipt(request)
           if (pathname === "/api/voice/analyze") return analyze(request)
           if (pathname === "/api/voice/status") return status(request)

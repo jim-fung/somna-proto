@@ -4,7 +4,7 @@ import { assertSession, type Principal } from "../devices.ts"
 
 type Db = Kysely<DatabaseSchema>
 type Job = DatabaseSchema["somna_voice_job"]
-type Claim = Pick<Job, "recording" | "attempt" | "sequence" | "purpose" | "recipient" | "expires_at">
+type Claim = Pick<Job, "recording" | "attempt" | "sequence" | "purpose" | "recipient" | "expires_at" | "generation" | "consent">
 const MAX_LIFETIME = 30 * 86_400_000
 
 /** A single server owns this embedded store. A new process never inherits
@@ -37,7 +37,7 @@ export function voiceJobs(db: Db) {
       const expires_at = Math.min(now + MAX_LIFETIME, claim.expires_at)
       if (!Number.isSafeInteger(expires_at) || expires_at <= now) return false
       const result = await tx.insertInto("somna_voice_job").values({
-        ...claim, owner: who.owner, session_id: who.session, run, expires_at,
+        ...claim, withdrawn_at: null, owner: who.owner, session_id: who.session, run, expires_at,
         lease_until: Math.min(now + 255_000, expires_at), phase: "reserved",
         received_at: now, dispatched_at: null, released_at: null
       }).onConflict(oc => oc.doNothing()).executeTakeFirst()
@@ -49,7 +49,7 @@ export function voiceJobs(db: Db) {
     const now = Date.now()
     const result = await update(who.owner, claim).set({ phase: "dispatched", dispatched_at: now })
       .where("phase", "=", "reserved").where("session_id", "=", who.session)
-      .where("lease_until", ">", now).executeTakeFirst()
+      .where("withdrawn_at", "is", null).where("lease_until", ">", now).executeTakeFirst()
     return result.numUpdatedRows === 1n
   }
 
@@ -57,7 +57,7 @@ export function voiceJobs(db: Db) {
     const now = Date.now()
     const result = await update(who.owner, claim).set({ phase: "completed", released_at: now })
       .where("phase", "=", "dispatched").where("session_id", "=", who.session)
-      .where("lease_until", ">", now).executeTakeFirst()
+      .where("withdrawn_at", "is", null).where("lease_until", ">", now).executeTakeFirst()
     return result.numUpdatedRows === 1n
   }
 
@@ -70,13 +70,27 @@ export function voiceJobs(db: Db) {
       .where("phase", "=", "dispatched").execute()
   }
 
+  // Reserve a refusal if a cancellation overtakes the original request.
+  async function withdraw(who: Principal, claim: Claim) {
+    await reserve(who, claim)
+    const result = await update(who.owner, claim).set({ withdrawn_at: Date.now() })
+      .where("recording", "=", claim.recording).where("purpose", "=", claim.purpose)
+      .where("phase", "in", ["reserved", "dispatched"]).executeTakeFirst()
+    if (result.numUpdatedRows === 1n) {
+      await update(who.owner, claim).set({ phase: "not_sent", released_at: Date.now() })
+        .where("phase", "=", "reserved").execute()
+      return true
+    }
+    return false
+  }
+
   async function receipt(owner: string, recording: string, attempt: string, sequence: number) {
     const row = await lookup(owner, attempt, sequence).where("recording", "=", recording)
       .where("expires_at", ">", Date.now())
-      .select(["purpose", "phase", "recipient", "received_at", "dispatched_at", "expires_at", "released_at"])
+      .select(["purpose", "phase", "recipient", "received_at", "dispatched_at", "expires_at", "released_at", "withdrawn_at"])
       .executeTakeFirst()
     return row ?? null
   }
 
-  return { reserve, dispatch, complete, release, receipt, sweep }
+  return { reserve, dispatch, complete, release, receipt, sweep, withdraw }
 }

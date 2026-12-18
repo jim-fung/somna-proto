@@ -81,6 +81,9 @@ export interface DatabaseSchema {
     expires_at: number
     lease_until: number
     released_at: number | null
+    generation: string | null
+    consent: string | null
+    withdrawn_at: number | null
   }
   somna_installation: {
     id: string

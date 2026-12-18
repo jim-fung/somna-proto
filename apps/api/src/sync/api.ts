@@ -352,6 +352,14 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
   }
   return {
     handle, websocket, closeAccount, revalidate,
+    /** Saved analysis may use only the immutable, verified generation the person selected. */
+    voiceSource: (owner: string, id: string) => serialize(async () => {
+      const row = await journal.get(owner, id)
+      if (!row?.ready || !row.recording || row.wiped || row.life?.audioExpired || row.life?.purged ||
+          (row.life?.audioExpiresAt !== undefined && row.life.audioExpiresAt <= Date.now())) return null
+      const { transfer, sha256 } = await (await audio()).manifest(owner, id, row.recording.bytes)
+      return { transfer, sha256, until: row.recording.analysisUntil ?? Infinity }
+    }),
     async close() {
       clearInterval(clock)
       for (const socket of sockets) socket.close(1001)

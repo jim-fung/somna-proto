@@ -21,10 +21,12 @@ const edit = (model: ReviewModel, changes: Partial<VoiceItem>): ReviewModel => {
   return { ...model, item: { ...model.item, ...changes }, dirty: true, error: null, info: null }
 }
 
-const applyResult = (model: ReviewModel, purpose: "tone" | "transcribe", value: string): ReviewModel =>
-  purpose === "tone"
-    ? { ...edit(model, { tone: value, toneApproved: false }), suggestion: null }
-    : { ...edit(model, { transcript: value }), suggestion: null, permanent: false, edited: false }
+const applyResult = (model: ReviewModel, purpose: "tone" | "transcribe", value: string): ReviewModel => {
+  const suggestions = model.suggestions.filter(s => s.purpose !== purpose)
+  return purpose === "tone"
+    ? { ...edit(model, { tone: value, toneApproved: false }), suggestions }
+    : { ...edit(model, { transcript: value }), suggestions, permanent: false, edited: false }
+}
 
 export const ReviewPage = Html.component({
   name: "ReviewPage",
@@ -45,12 +47,12 @@ export const ReviewPage = Html.component({
       if (!previous || $.model.outcome || $.model.saving || $.model.cleanup || $.model.uncertain) return $.model
       if (!item) return { ...initial, loading: false }
       if (item.revision < previous.revision) return $.model
-      if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestion)) {
+      if (item.analysisUntil !== undefined && item.analysisUntil <= now && (previous.transcript || previous.tone || $.model.suggestions.length || $.model.requests.length)) {
         return $.evolve({
           item: $.model.dirty
             ? { ...previous, chunks: item.chunks, transcript: "", tone: "", toneApproved: false }
             : item,
-          request: null, suggestion: null, dialog: null, edited: false, editingTone: false, permanent: false,
+          requests: [], suggestions: [], dialog: null, edited: false, editingTone: false, permanent: false,
           info: "Temporary suggestions expired. Your own notes and tags are still here.",
           error: $.model.dirty && item.revision > previous.revision ? "Copy your unsaved notes before reopening this review." : null
         })
@@ -59,23 +61,23 @@ export const ReviewPage = Html.component({
         const conflict = item.revision > previous.revision
         return $.evolve({
           item: { ...previous, chunks: item.chunks },
-          request: item.chunks && !conflict ? $.model.request : null,
+          requests: item.chunks && !conflict ? $.model.requests : [],
           dialog: conflict ? null : $.model.dialog,
           error: conflict ? "This review changed on another device. Copy your unsaved words before reopening it." : $.model.error
         })
       }
-      return $.evolve({ item, dialog: null, request: null, suggestion: null,
+      return $.evolve({ item, dialog: null, requests: [], suggestions: [],
         info: "Updated from another device.", error: null, ...choices(item, $.model.defaults), editingTone: false })
     },
     Failed: ($, { reason, uncertain }) => $.evolve({
       error: reason, info: null, loading: false, dialog: null, saving: null,
-      uncertain: uncertain ? ($.model.saving === "trash" ? "trash" : "confirm") : null, request: null
+      uncertain: uncertain ? ($.model.saving === "trash" ? "trash" : "confirm") : null
     }),
     CleanupPending: ($, { action }) => $.evolve({
       cleanup: action, dirty: false, saving: null, uncertain: null, dialog: null
     }),
-    Network: ($, { online }) => !online && $.model.online && $.model.request
-      ? $.evolve({ online, request: null, info: "Connection lost. Audio may have reached the server. Tap again to retry." })
+    Network: ($, { online }) => !online && $.model.online && $.model.requests.length
+      ? $.evolve({ online, requests: [], info: "Connection lost. Audio may have reached the server. Tap again to retry." })
       : $.evolve({ online }),
     UpdatedNotes: ($, { text }) => edit($.model, { notes: text }),
     UpdatedTags: ($, { tags }) => edit($.model, { tags }),
@@ -84,14 +86,14 @@ export const ReviewPage = Html.component({
     }),
     RemovedTranscript: ($) => ({
       ...edit($.model, { transcript: "" }), edited: false, permanent: false,
-      request: $.model.request?.purpose === "transcribe" ? null : $.model.request,
-      suggestion: $.model.suggestion?.purpose === "transcribe" ? null : $.model.suggestion
+      requests: $.model.requests.filter(t => t.purpose !== "transcribe"),
+      suggestions: $.model.suggestions.filter(t => t.purpose !== "transcribe")
     }),
     UpdatedTone: ($, { text }) => ({ ...edit($.model, { tone: text, toneApproved: false }), editingTone: true }),
     DismissedTone: ($) => ({
       ...edit($.model, { tone: "", toneApproved: false }), editingTone: false,
-      request: $.model.request?.purpose === "tone" ? null : $.model.request,
-      suggestion: $.model.suggestion?.purpose === "tone" ? null : $.model.suggestion
+      requests: $.model.requests.filter(t => t.purpose !== "tone"),
+      suggestions: $.model.suggestions.filter(t => t.purpose !== "tone")
     }),
     ApprovedTone: ($) => edit($.model, { toneApproved: !$.model.item?.toneApproved }),
     TogglePermanent: ($) => $.evolve({ dirty: true, permanent: $.model.edited && !$.model.permanent }),
@@ -100,7 +102,7 @@ export const ReviewPage = Html.component({
     UpdatedLanguage: ($, { language }) => $.evolve({ language }),
     Ask: ($, { purpose }) => {
       const item = $.model.item
-      if (!item || item.state !== "kept" || $.model.request || $.model.saving || $.model.loading) return $.model
+      if (!item || item.state !== "kept" || $.model.requests.some(r => r.purpose === purpose) || $.model.saving || $.model.loading) return $.model
       if (!$.model.permissions[purpose]) return $.evolve({ dialog: purpose, info: null, error: null })
       return $.evolve({ loading: true, error: null, info: null }).run(
         Permission.make({ ownerId: $.props.ownerId, item, purpose, choice: "once" }))
@@ -113,7 +115,7 @@ export const ReviewPage = Html.component({
       }))
     },
     Forget: ($, { purpose }) => !$.model.item ? $.model :
-      $.evolve({ request: null, info: null }).run(Permission.make({
+      $.evolve({ requests: $.model.requests.filter(t => t.purpose !== purpose), info: null }).run(Permission.make({
         ownerId: $.props.ownerId, item: $.model.item, purpose, choice: "forget"
       })),
     Preferences: ($, { permissions }) => $.evolve({ permissions, info: "Permission removed. You'll be asked again." }),
@@ -121,38 +123,47 @@ export const ReviewPage = Html.component({
       const serial = $.model.serial + 1
       return $.evolve({
         item: { ...item, ...$.model.item, revision: item.revision, analysisUntil: item.analysisUntil ?? 0 },
-        permissions, loading: false, serial, suggestion: null,
-        request: { purpose, serial, language: $.model.language }
+        permissions, loading: false, serial, suggestions: $.model.suggestions.filter(t => t.purpose !== purpose),
+        requests: [...$.model.requests, { purpose, serial, language: $.model.language }]
       })
     },
     Result: ($, { serial, purpose, value }) => {
-      if ($.model.request?.serial !== serial || !$.model.item) return $.model
-      const model = { ...$.model, request: null }
+      if (!$.model.requests.some(t => t.serial === serial && t.purpose === purpose) || !$.model.item) return $.model
+      const model = { ...$.model, requests: $.model.requests.filter(t => t.serial !== serial) }
       const existing = purpose === "tone" ? $.model.item.tone : $.model.item.transcript
       const editing = purpose === "tone" ? model.editingTone : model.edited
-      return existing.trim() || editing ? { ...model, suggestion: { purpose, value } } : applyResult(model, purpose, value)
+      return existing.trim() || editing || model.loading
+        ? { ...model, suggestions: [...model.suggestions, { purpose, value }] }
+        : applyResult(model, purpose, value)
     },
-    NoResult: ($, { serial, reason }) => $.model.request?.serial !== serial ? $.model :
-      $.evolve({ request: null, error: reason }),
-    QueueRequest: $ => {
-      const { request, item, online, dirty, loading } = $.model
+    NoResult: ($, { serial, reason }) => !$.model.requests.some(t => t.serial === serial) ? $.model :
+      $.evolve({ requests: $.model.requests.filter(t => t.serial !== serial), error: reason }),
+    QueueRequest: ($, { purpose }) => {
+      const { requests, item, online, dirty, loading } = $.model
+      const request = requests.find(t => t.purpose === purpose)
       if (online || dirty || loading || !item || !request) return $.model
-      return $.evolve({ request: null, loading: true }).run(QueueRequest.make({ ownerId: $.props.ownerId, request, item }))
+      return $.evolve({ requests: requests.filter(t => t.purpose !== purpose), loading: true })
+        .run(QueueRequest.make({ ownerId: $.props.ownerId, request, item }))
     },
-    Queued: () => ({ ...initial, loading: false, outcome: "queued" as const }),
-    CancelRequest: ($) => $.evolve({
-      request: null, info: "Request stopped. Any audio already sent may have reached the Somna server."
+    Queued: ($) => $.model.requests.length || $.model.dirty || $.model.suggestions.length
+      ? $.evolve({ loading: false, info: "Request queued. Your other choice is unchanged." })
+      : { ...initial, loading: false, outcome: "queued" as const },
+    CancelRequest: ($, { purpose }) => $.evolve({
+      requests: $.model.requests.filter(t => t.purpose !== purpose),
+      info: "Request stopped. Any audio already sent may have reached the Somna server."
     }),
-    UseSuggestion: ($) => !$.model.suggestion ? $.model :
-      applyResult($.model, $.model.suggestion.purpose, $.model.suggestion.value),
-    DismissSuggestion: ($) => $.evolve({ suggestion: null }),
+    UseSuggestion: ($, { purpose }) => {
+      const suggestion = $.model.suggestions.find(s => s.purpose === purpose)
+      return suggestion ? applyResult($.model, purpose, suggestion.value) : $.model
+    },
+    DismissSuggestion: ($, { purpose }) => $.evolve({ suggestions: $.model.suggestions.filter(s => s.purpose !== purpose) }),
     CloseDialog: ($) => $.evolve({ dialog: null, leaving: null }),
     Preview: ($, { at, defaults }) => $.evolve({ loading: false, defaults, dialog: "confirm", previewAt: at }),
     ShowTrash: ($) => $.evolve({ dialog: "trash" }),
     ShowDiscard: ($) => $.evolve({ dialog: "discard" }),
     ClickedAction: ($, { action }) => {
       const item = $.model.item
-      if (!item || $.model.saving || $.model.request || $.model.loading) return $.model
+      if (!item || $.model.saving || $.model.requests.length || $.model.loading) return $.model
       if (action === "discard" && $.model.dialog !== "discard" && $.model.cleanup !== action) return $.model
       if ($.model.uncertain && action !== $.model.uncertain) return $.model
       if (action === "trash" && (item.state !== "kept" || (!item.notes.trim() && !item.tags.length) ||
@@ -182,10 +193,10 @@ export const ReviewPage = Html.component({
   subscriptions: ({ props, model }) => [
     onReplicaChange(props.ownerId, props.id, Message.CheckRemote()),
     HtmlSubscription.onConnectivity((online) => Message.Network({ online })),
-    model.item !== null && model.request !== null && model.online &&
-      processing(props.ownerId, model.item, model.request),
+    ...model.requests.map(request => model.item !== null && model.online &&
+      processing(props.ownerId, model.item, request)),
     model.saving !== null && Router.blocked("review-commit"),
-    !model.saving && (model.dirty || model.request !== null) &&
+    !model.saving && (model.dirty || model.requests.length > 0) &&
       Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Review & Wipe")],

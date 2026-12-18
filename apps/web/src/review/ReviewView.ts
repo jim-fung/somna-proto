@@ -37,10 +37,11 @@ const consent = (h: H, purpose: Purpose, online: boolean) => {
     open: true,
     title: words ? "Allow transcription?" : "Allow vocal tone detection?",
     description: words
-      ? "Somna will send this saved recording to the Somna server. Whisper will turn speech into text. Tone detection stays off."
+      ? "Somna will send this saved recording to the Somna server for Whisper transcription. This request does not use tone detection."
       : "Somna will send this saved recording to the Somna server to measure pauses and volume. This request produces no transcript.",
     onRequestClose: () => M.CloseDialog(),
     children: [
+      h.p.class("vr-note").children("Processor on ", location.origin, ". Wait for the recording to sync before processing."),
       h.p.class("vr-note").children("This is separate from syncing your recording. No outside provider receives audio. MP4 decoding may use a temporary file."),
       !online && h.p.class("vr-note").children("Offline now. Stay on this screen to send when you reconnect, or review later."),
       h.p.class("vr-note").children("Remembering skips this question for this tool on this account. Each recording still needs your tap."),
@@ -124,22 +125,22 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem, ownerId: string) => {
 }
 
 const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
-  const pending = model.request
-  const suggestion = model.suggestion
+  const pendingFor = (purpose: Purpose) => model.requests.some(t => t.purpose === purpose)
   return h.section.class("vr-section").children(
     h.h2.class("vr-heading").children("Listen for details"),
     h.p.class("vr-note").children("Choose either tool or write your own notes. Each tool uses the saved audio independently."),
-    pending ? h.div.class("vr-tool").attr("role", "status").children(
+    model.requests.map(pending => h.div.class("vr-tool").key(pending.purpose).attr("role", "status").children(
       h.p.class("status-row").children(Spinner(h), model.online
         ? pending.purpose === "tone" ? "Measuring pauses and volume…" : "Transcribing…"
-        : "Waiting for a connection. Leaving cancels this request unless you queue it."),
+        : (pending.purpose === "tone" ? "Tone" : "Transcription") + " is waiting for a connection. Leaving cancels this request unless you queue it."),
       !model.online && !model.dirty && !(pending.purpose === "tone" ? item.tone : item.transcript) &&
         h.div.children(
-          h.p.class("vr-note").children("Queue this request to send once when Somna is open and synced, even after restarting. Saving changes or starting another request cancels it. You can also cancel in the Logbook."),
-          Button(h, { variant: "tonal", onPress: M.QueueRequest() }).children("Queue and leave")
+          h.p.class("vr-note").children("Queue this request to send once when Somna is open and synced, even after restarting. Saving changes or requesting the same tool again cancels it. You can also cancel in the Logbook."),
+          Button(h, { variant: "tonal", onPress: M.QueueRequest({ purpose: pending.purpose }) }).children(model.requests.length > 1 ? "Queue request" : "Queue and leave")
         ),
-      Button(h, { variant: "ghost", onPress: M.CancelRequest() }).children("Cancel request")
-    ) : h.div.class("vr-tools").children(
+      Button(h, { variant: "ghost", onPress: M.CancelRequest({ purpose: pending.purpose }) }).children(pending.purpose === "tone" ? "Cancel tone" : "Cancel transcription")
+    )),
+    h.div.class("vr-tools").children(
       h.div.class("vr-language").children(
         h.span.class("mn-label").children("Spoken language"),
         ChoiceGroup(h, {
@@ -149,23 +150,23 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
         })
       ),
       h.div.class("vr-actions").children(
-        Button(h, { variant: "tonal", disabled: !item.chunks, onPress: M.Ask({ purpose: "transcribe" }) })
+        Button(h, { variant: "tonal", disabled: !item.chunks || pendingFor("transcribe"), onPress: M.Ask({ purpose: "transcribe" }) })
           .children(Icon(h, NotebookPen), item.transcript ? "Transcribe again" : "Transcribe"),
-        Button(h, { variant: "tonal", disabled: !item.chunks, onPress: M.Ask({ purpose: "tone" }) })
+        Button(h, { variant: "tonal", disabled: !item.chunks || pendingFor("tone"), onPress: M.Ask({ purpose: "tone" }) })
           .children(Icon(h, AudioLines), item.tone ? "Check tone again" : "Detect tone")
       ),
       (["transcribe", "tone"] as const).map((purpose) => model.permissions[purpose] &&
         Button(h, { variant: "quiet", size: "sm", onPress: M.Forget({ purpose }) })
           .children(purpose === "transcribe" ? "Forget transcription permission" : "Forget tone permission"))
     ),
-    suggestion && h.div.class("vr-tool").children(
-      h.strong.children("New suggestion"),
+    model.suggestions.map(suggestion => h.div.class("vr-tool").key("suggestion-" + suggestion.purpose).children(
+      h.strong.children(suggestion.purpose === "tone" ? "New tone suggestion" : "New transcript"),
       h.p.class("vr-words").children(suggestion.value),
       h.div.class("vr-actions").children(
-        Button(h, { onPress: M.UseSuggestion() }).children("Use new version"),
-        Button(h, { variant: "quiet", onPress: M.DismissSuggestion() }).children("Keep current")
+        Button(h, { onPress: M.UseSuggestion({ purpose: suggestion.purpose }) }).children("Use new version"),
+        Button(h, { variant: "quiet", onPress: M.DismissSuggestion({ purpose: suggestion.purpose }) }).children("Keep current")
       )
-    ),
+    )),
     (item.transcript || model.edited) && h.div.class("vr-tool").children(
       TextArea(h, {
         key: "transcript", label: "Transcript", value: item.transcript, error: null, rows: 5,
@@ -302,15 +303,15 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
             !item.notes && !item.tags.length && !item.transcript && !item.toneApproved
               ? "Add a note or tag, use a transcript or confirm a tone before wiping."
               : "Shorten your entry or use fewer tags to continue."),
-          Button(h, { variant: "primary", size: "lg", disabled: !!model.request || !content.valid, onPress: M.ClickedAction({ action: "confirm" }) })
+          Button(h, { variant: "primary", size: "lg", disabled: model.requests.length > 0 || !content.valid, onPress: M.ClickedAction({ action: "confirm" }) })
             .children(rescue ? "Keep notes and tags" : "Review & Wipe"),
-          kept && Button(h, { variant: "ghost", disabled: !!model.request, onPress: M.ClickedAction({ action: "later" }) })
+          kept && Button(h, { variant: "ghost", disabled: model.requests.length > 0, onPress: M.ClickedAction({ action: "later" }) })
             .children(Icon(h, Clock3), "Review later")
         ),
         kept && (!!item.notes.trim() || item.tags.length > 0) &&
-          Button(h, { variant: "ghost", disabled: !!model.request, onPress: M.ShowTrash() })
+          Button(h, { variant: "ghost", disabled: model.requests.length > 0, onPress: M.ShowTrash() })
             .children("Move notes and tags to Recently Deleted"),
-        Button(h, { variant: "quiet", class: "vr-discard", disabled: !!model.request, onPress: M.ShowDiscard() })
+        Button(h, { variant: "quiet", class: "vr-discard", disabled: model.requests.length > 0, onPress: M.ShowDiscard() })
           .children(Icon(h, Trash2), "Discard recording")
       ),
       dialog(h, model, item, ownerId)
