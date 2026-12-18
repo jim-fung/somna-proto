@@ -42,6 +42,7 @@ type JournalVoid = Effect.Effect<void, JournalError>
 type Attempt<A> = Effect.Effect<A, JournalError>
 
 interface VoiceApi {
+  readonly removal: (ownerId: string, id: string) => Attempt<{ removed: boolean; operationId: string | null; cleanup: boolean }>
   readonly begin: (ownerId: string, start: VoiceStart) => Attempt<VoiceItem>
   readonly append: (ownerId: string, id: string, sequence: number, data: Uint8Array<ArrayBuffer>, durationMs: number) => Attempt<VoiceItem>
   readonly update: (ownerId: string, id: string, patch: VoicePatch, expectedRevision: number) => Attempt<VoiceItem>
@@ -204,6 +205,16 @@ class JournalStore extends Context.Service<
         clearPreview: (ownerId) => attempt(() => store.clearPreview(db, ownerId)),
         clear: (ownerId, token) => withKeys((keys) => store.clearOwner(db, epoch, keys, ownerId, token)).pipe(Effect.asVoid),
         voice: {
+          // A receipt proves the SQL commit, including a move to trash. Only
+          // check the associated key after proving the audio is no longer live.
+          removal: (ownerId, id) => guarded(async tx => {
+            const live = await tx.get("SELECT 1 FROM recordings WHERE owner_id = ? AND id = ?", ownerId, id)
+            if (live) return { removed: false, operationId: null, cleanup: false }
+            const receipt = await tx.get(
+              "SELECT operation_id FROM voice_receipts WHERE owner_id = ? AND recording_id = ? ORDER BY confirmed_at DESC LIMIT 1", ownerId, id)
+            const cleanup = !keys || !await voice.finishRemoval(keys, ownerId, id).then(() => true, () => false)
+            return { removed: true, operationId: receipt?.operation_id ?? null, cleanup }
+          }),
           begin: (ownerId, start) => withKeys((keys) => voice.begin(db, epoch, keys, ownerId, start)),
           append: (ownerId, id, sequence, data, durationMs) => withKeys((keys) => voice.append(db, epoch, keys, ownerId, id, sequence, data, durationMs)),
           update: (ownerId, id, patch, expectedRevision) => attempt(() => voice.update(db, epoch, ownerId, id, patch, expectedRevision)),
@@ -292,6 +303,8 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.voice.update(request.ownerId, request.recordingId, toPatch(request.patch), request.expectedRevision)
       case "voice-keep":
         return yield* journal.voice.keep(request.ownerId, request.recordingId, request.expectedRevision, request.playableMs)
+      case "voice-removal":
+        return yield* journal.voice.removal(request.ownerId, request.recordingId)
       case "voice-clock":
         return { now: retentionNow(), uncertain: clockUncertain() }
       case "voice-list":

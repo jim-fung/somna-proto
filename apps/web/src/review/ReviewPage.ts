@@ -6,10 +6,11 @@ import { Theme } from "../../../../packages/ui/src/index.ts"
 import type { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import type { PolicyState } from "../../../../packages/domain/src/retention.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
-import { AppendWords, CheckRemote, CopyWords, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, StoreReview, finalContent, initial, processing } from "./Review.ts"
+import { AppendWords, CheckRemote, CopyWords, Load, Message, OpenPreview, Permission, QueueRequest, ReviewModel, finalContent, initial, processing } from "./Review.ts"
 import { expire, lapse, read, temporary, waitForDeadline } from "./Deadline.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import { syncStates } from "../sync/Shared.ts"
+import { ReviewApprovals, ReviewMessage, waiting } from "./Approvals.ts"
 import { reviewView } from "./ReviewView.ts"
 
 const choices = (item: VoiceItem | null, defaults: PolicyState) => ({
@@ -44,14 +45,45 @@ const applyResult = (model: ReviewModel, purpose: "tone" | "transcribe", value: 
 
 export const ReviewPage = Html.component({
   name: "ReviewPage",
-  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, theme: Theme }),
+  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, theme: Theme, phase: Schema.String }),
   model: ReviewModel,
   message: Message,
   restore: false,
-  reads: { preferences: PreferencesProvider, access: Access }
+  reads: { preferences: PreferencesProvider, access: Access, reviews: ReviewApprovals }
 }).make({
-  init: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
+  init: ($) => $.props.phase ? initial : $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
   update: {
+    ApprovalChanged: $ => {
+      const { ownerId, id } = $.props
+      const row = waiting($.reads.reviews, ownerId, id)
+      if (!row) return $.model
+      const { action } = row.reference
+      if (row.phase === "saving" || row.phase === "checking") return $.evolve({ saving: action })
+      if ((row.phase === "cleanup" || row.phase === "uncertain") && action !== "keep" && action !== "later") {
+        return { ...initial, loading: false, cleanup: row.phase === "cleanup" ? action : null,
+          uncertain: row.phase === "uncertain" ? action : null }
+      }
+      const release = ReviewMessage.Release({ ownerId, id })
+      if (row.phase === "rejected") {
+        const rescue = !$.model.item && (row.notes || row.tags.length) ? { text: row.notes, tags: row.tags } : null
+        return $.evolve({ loading: false, saving: null, dialog: null, error: row.reason, held: rescue,
+          dirty: !!rescue || $.model.dirty }).send(ReviewApprovals, release).run(CheckRemote.make({ ownerId, id }))
+      }
+      // A later visit to a deferred recording opens its newly saved contents.
+      if (action === "keep" || (action === "later" && !$.model.item)) {
+        return $.set(initial).send(ReviewApprovals, release).run(Load.make({ ownerId, id }))
+      }
+      const item = $.model.item
+      return $.set({ ...initial, loading: false, outcome: action, dreamId: action === "confirm" ? id : null,
+        rescued: action === "confirm" && item?.state === "draft" ? { createdAt: item.createdAt, tags: item.tags } : null
+      }).send(ReviewApprovals, release)
+    },
+    CheckApproval: $ => {
+      const { ownerId, id } = $.props
+      return waiting($.reads.reviews, ownerId, id)
+        ? $.send(ReviewApprovals, ReviewMessage.Recheck({ ownerId, id }))
+        : $.set(initial).run(Load.make({ ownerId, id }))
+    },
     Loaded: ($, { item, permissions, online, liveSummary, defaults }) =>
       ({ ...initial, item, permissions, online, liveSummary, defaults, ...choices(item, defaults), stored: read(item), loading: false }),
     Reload: ($) => $.set(initial).run(Load.make({ ownerId: $.props.ownerId, id: $.props.id })),
@@ -207,21 +239,20 @@ export const ReviewPage = Html.component({
     ShowDiscard: ($) => $.evolve({ dialog: "discard" }),
     ClickedAction: ($, { action }) => {
       const item = $.model.item
-      if (!item || $.model.saving || $.model.requests.length || $.model.loading) return $.model
-      if (action === "discard" && $.model.dialog !== "discard" && $.model.cleanup !== action) return $.model
-      if ($.model.uncertain && action !== $.model.uncertain) return $.model
+      if (!item || $.props.phase || $.model.saving || $.model.uncertain || $.model.cleanup || $.model.requests.length || $.model.loading) return $.model
+      if (action === "discard" && $.model.dialog !== "discard") return $.model
       if (action === "trash" && (item.state !== "kept" || (!item.notes.trim() && !item.tags.length) ||
-          ($.model.dialog !== "trash" && $.model.cleanup !== action && $.model.uncertain !== action))) return $.model
+          $.model.dialog !== "trash")) return $.model
       const content = finalContent($.model, item)
       if (action === "confirm") {
         if (!content.valid) return $.model
-        if ($.model.dialog !== "confirm" && !$.model.uncertain && !$.model.cleanup) return $.evolve({ loading: true }).run(OpenPreview.make({ ownerId: $.props.ownerId }))
+        if ($.model.dialog !== "confirm") return $.evolve({ loading: true }).run(OpenPreview.make({ ownerId: $.props.ownerId }))
       }
-      return $.evolve({ saving: action, dialog: null, error: null, info: null }).run(StoreReview.make({
+      return $.evolve({ saving: action, dialog: null, error: null, info: null }).send(ReviewApprovals, ReviewMessage.Decide({ request: {
         ownerId: $.props.ownerId, action, item, text: content.text, approval: content.approval ?? null,
         review: { edited: $.model.edited, permanent: $.model.permanent, days: $.model.days,
           scope: $.model.scope, policyRevision: $.model.defaults.revision }
-      }))
+      } }))
     },
     Saved: ($, { action, item, dreamId }) => action === "keep"
       ? $.evolve({ item, stored: read(item), saving: null, dirty: false, authored: false, info: "Recording saved on this device." })
@@ -241,6 +272,7 @@ export const ReviewPage = Html.component({
       "review-deadline", [props.ownerId, props.id, deadline] as const, () =>
         Stream.fromEffect(waitForDeadline(props.ownerId, deadline).pipe(Effect.map(Message.Deadline))))
     return [
+      props.phase !== "" && Subscription.make("review-state", props.phase, () => Stream.make(Message.ApprovalChanged())),
       onReplicaChange(props.ownerId, props.id, Message.CheckRemote()),
       // The sync clock reports a changed phone clock as soon as it sees it.
       syncStates(props.ownerId, (state) => Message.SyncClock({ uncertain: state.clockUncertain === true })),
@@ -252,7 +284,7 @@ export const ReviewPage = Html.component({
       Subscription.make("review-resume", [props.ownerId, props.id] as const, () =>
         Stream.merge(Stream.fromEventListener(document, "visibilitychange"), Stream.fromEventListener(window, "pageshow")).pipe(
           Stream.filter(() => !document.hidden), Stream.map(() => Message.CheckRemote()))),
-      model.saving !== null && Router.blocked("review-commit"),
+      model.saving !== null && model.held !== null && Router.blocked("review-commit"),
       !model.saving && (model.dirty || model.requests.length > 0) &&
         Router.blocked("review-changes", (attempt) => Message.TryLeave({ attempt }))
     ]
@@ -263,4 +295,4 @@ export const ReviewPage = Html.component({
     const playable = !away && status._tag === "Open" && !status.rechecking && status.ownerId === h.props.ownerId
     return reviewView(h, model, h.props.ownerId, h.reads.preferences.prefs.pins, playable ? visit : null)
   }
-}).pipe(Component.provide(Layer.mergeAll(AppendWords.layer, CheckRemote.layer, Load.layer, StoreReview.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer, CopyWords.layer)))
+}).pipe(Component.provide(Layer.mergeAll(AppendWords.layer, CheckRemote.layer, Load.layer, Permission.layer, OpenPreview.layer, QueueRequest.layer, CopyWords.layer)))

@@ -289,13 +289,22 @@ const finished = (h: H, model: ReviewModel, ownerId: string) => h.div.class("emp
 export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>, visit: number | null) => {
   const item = model.item
   if (model.outcome) return finished(h, model, ownerId)
+  if (model.uncertain) return h.div.class("empty vr-result").attr("role", "alert").children(
+    h.h1.class("empty-title").children("Waiting for confirmation"),
+    h.p.class("empty-text").children("Check the original decision and its audio cleanup before continuing."),
+    Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.CheckApproval() })
+      .children(model.saving ? "Checking…" : "Check this review")
+  )
   if (model.cleanup) return h.div.class("empty vr-result").attr("role", "alert").children(
     h.h1.class("empty-title").children(model.cleanup === "confirm" ? "Dream saved · Cleanup pending" : "Cleanup pending"),
     h.p.class("empty-text").children("The recording was removed. Somna couldn't verify deletion of its local encryption key. Retry now or reopen the journal."),
-    Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.ClickedAction({ action: model.cleanup }) })
+    Button(h, { variant: "primary", disabled: !!model.saving, onPress: M.CheckApproval() })
       .children(model.saving ? "Checking…" : "Retry key removal")
   )
   if (model.held) return heldView(h, model, model.held, ownerId)
+  if (!item && model.saving) return h.div.class("empty vr-result").attr("role", "status").children(
+    Spinner(h), h.p.class("empty-text").children("Finishing your original review…")
+  )
   if (!item) return h.div.class("page").children(
     h.header.class("page-head").children(back(h)),
     h.div.class("empty").children(
@@ -337,8 +346,6 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
       model.info && h.p.class("vr-note").attr("role", "status").children(model.info),
       busy && h.p.class("status-row").attr("role", "status").children(Spinner(h),
         model.saving === "confirm" ? "Saving before removing audio…" : "Updating recording…"),
-      model.uncertain && Button(h, { variant: "primary", disabled: busy, onPress: M.ClickedAction({ action: model.uncertain }) })
-        .children(model.uncertain === "trash" ? "Check this deletion" : "Check this save"),
       h.div.class("vr-stack").attr("inert", busy || model.uncertain ? "" : undefined).children(
         !kept && !!item.playableMs && h.div.class("vr-section").children(
           item.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: item.tags } }),

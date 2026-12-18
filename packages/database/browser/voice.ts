@@ -12,6 +12,13 @@ import { JournalError } from "./errors.ts"
 export const reviewClock = async (ownerId: string) =>
   (await request({ type: "voice-clock", ownerId })) as { now: number; uncertain: boolean }
 
+/** A serialized read of one receipt, also finishing any outstanding key
+ * removal for this recording. It cannot issue another journal decision. */
+export const reviewReceipt = async (ownerId: string, recordingId: string) =>
+  (await request({ type: "voice-removal", ownerId, recordingId })) as {
+    removed: boolean; operationId: string | null; cleanup: boolean
+  }
+
 interface AudioReply {
   readonly mime: string
   readonly data: Uint8Array<ArrayBuffer>

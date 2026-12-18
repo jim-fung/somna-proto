@@ -2,7 +2,7 @@ import { Effect, Schema, Stream } from "effect"
 import { Command, Router, Subscription, UiSchema } from "effect/ui"
 import { playableDuration } from "../../../../packages/audio/browser/capture.ts"
 import { journal } from "../../../../packages/database/browser/index.ts"
-import { reviewClock, voice } from "../../../../packages/database/browser/voice.ts"
+import { reviewClock, reviewReceipt, voice } from "../../../../packages/database/browser/voice.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
 import { DREAM_LIMITS, Dream, JournalTag, normalizeTags } from "../domain/Dream.ts"
 import { AnalysisIssue, DAY, Purpose, analyze, remember, remembered } from "./Analysis.ts"
@@ -55,7 +55,7 @@ export const ReviewModel = Schema.Struct({
   scope: Scope,
   defaults: PolicyState,
   previewAt: Schema.Number,
-  uncertain: Schema.NullOr(Schema.Literals(["confirm", "trash"])),
+  uncertain: Schema.NullOr(Schema.Literals(["confirm", "trash", "discard"])),
   cleanup: Schema.NullOr(Schema.Literals(["confirm", "discard", "trash"]))
 })
 export type ReviewModel = typeof ReviewModel.Type
@@ -65,6 +65,8 @@ export const Message = UiSchema.TaggedEnum({
     defaults: PolicyState },
   CleanupPending: { action: Schema.Literals(["confirm", "discard", "trash"]) },
   Reload: {},
+  ApprovalChanged: {},
+  CheckApproval: {},
   CheckRemote: {},
   Deadline: { until: Schema.Number, uncertain: Schema.Boolean },
   /** The sync clock can no longer place a deadline. */
@@ -166,14 +168,20 @@ export class Load extends Command.Service<Load>()("somna/review/Load", {
   args: { ownerId: Schema.String, id: Schema.String }, success: Message
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
-    Effect.tryPromise(() => Promise.all([loadRecording(ownerId, id), replica.settings(ownerId)])).pipe(Effect.match({
-      onSuccess: ([item, defaults]) => Message.Loaded({
-        defaults,
-        item, permissions: permissions(ownerId), online: navigator.onLine,
+    Effect.tryPromise(async () => {
+      const [item, defaults] = await Promise.all([loadRecording(ownerId, id), replica.settings(ownerId)])
+      if (!item) {
+        // The account could have closed after commit but before the reply.
+        const receipt = await reviewReceipt(ownerId, id)
+        const action = receipt.operationId?.startsWith("trash-") ? "trash" : receipt.operationId ? "confirm" : "discard"
+        if (receipt.cleanup) return Message.CleanupPending({ action })
+        if (receipt.operationId) return Message.Saved({ action, item: null, dreamId: action === "confirm" ? id : null })
+      }
+      return Message.Loaded({
+        defaults, item, permissions: permissions(ownerId), online: navigator.onLine,
         liveSummary: item ? liveSummary(ownerId, item.id, item.durationMs) : ""
-      }),
-      onFailure: (failure) => failed(failure.cause)
-    }))))
+      })
+    }).pipe(Effect.catch(failure => Effect.succeed(failed(failure.cause))))))
 }
 
 export class CheckRemote extends Command.Service<CheckRemote>()("somna/review/CheckRemote", {
@@ -275,7 +283,7 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
         if (action === "trash") cancelDeferred(ownerId, item.id)
         return Effect.succeed(Message.CleanupPending({ action }))
       }
-      const uncertain = (action === "confirm" || action === "trash") && !(error instanceof AnalysisIssue) &&
+      const uncertain = (action === "confirm" || action === "trash" || action === "discard") && !(error instanceof AnalysisIssue) &&
         !["conflict", "invalid", "quota", "operation_mismatch"].includes(String(code))
       return Effect.succeed(Message.Failed({ reason: uncertain
         ? action === "trash" ? "The deletion wasn’t confirmed. Check this same request before making other changes."

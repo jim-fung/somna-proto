@@ -11,6 +11,7 @@ import { Icon } from "../../../packages/ui/src/index.ts"
 import { Access, SessionState, accessLayers } from "./account/Access.ts"
 import { Account } from "./account/Auth.ts"
 import { Keeps, keepLayer } from "./journal/Keeps.ts"
+import { approvalLayer, ReviewApprovals, waiting } from "./review/Approvals.ts"
 import { journalLayers } from "./journal/Queries.ts"
 import { onReplicaChange, RefreshJournal, SyncMessage, syncSession } from "./sync/Session.ts"
 import { AuthPage } from "./pages/AuthPage.ts"
@@ -98,7 +99,7 @@ const AccountGate = Html.component({
   }),
   model: Schema.Null,
   message: SyncMessage,
-  reads: { keeps: Keeps }
+  reads: { keeps: Keeps, reviews: ReviewApprovals }
 }).make({
   init: () => null,
   update: ($) => $.run(RefreshJournal.make()),
@@ -107,6 +108,7 @@ const AccountGate = Html.component({
     const { ownerId, account, session, theme } = h.props
     const path = AppRoute.printPath(h.props.route)
     const { pending, saved } = h.reads.keeps
+    const reviews = h.reads.reviews.filter(r => r.reference.ownerId === ownerId && r.phase !== "saved")
     const captureProps = { ownerId, theme, saved }
     const journalProps = { ownerId, account, session, theme, pendingIds: pending.map(p => p.input.id) }
     const route = h.props.route
@@ -122,6 +124,11 @@ const AccountGate = Html.component({
       (route._tag === "Logbook" || route._tag === "Trainer" || route._tag === "Patterns" ||
         (route._tag === "Home" && !h.props.sleep)) &&
         FirstRun(h, { key: "first-run", props: { ownerId } }),
+      (route._tag === "Logbook" || route._tag === "ReviewQueue" || (route._tag === "Home" && !h.props.sleep)) &&
+        reviews.length > 0 && h.div.class("page-head").children(reviews.map(r =>
+          h.a.key("pending-review:" + r.reference.id).class("quiet-link")
+            .attr("href", AppRoute.Review.href({ params: { id: r.reference.id } }))
+            .children(r.phase === "cleanup" ? "Finish audio cleanup" : "Check pending review"))),
       AppRoute.match(h.props.route, {
         // Home is Capture during sleep hours and the Logbook the rest of the time.
         Home: () =>
@@ -131,7 +138,10 @@ const AccountGate = Html.component({
         Capture: () => CapturePage(h, { key: path, props: captureProps }),
         Record: () => RecordPage(h, { key: path, props: { ownerId, theme } }),
         ReviewQueue: () => Recordings(h, { key: path, props: { ownerId, theme, compact: false } }),
-        Review: (route) => ReviewPage(h, { key: path, props: { ownerId, theme, id: route.params.id } }),
+        Review: (route) => ReviewPage(h, { key: path, props: {
+          ownerId, theme, id: route.params.id,
+          phase: waiting(h.reads.reviews, ownerId, route.params.id)?.phase ?? ""
+        } }),
         Logbook: () => LogbookPage(h, { key: path, props: journalProps }),
         Dream: (route) => DreamPage(h, { key: path, props: { ownerId, id: route.params.id, theme } }),
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
@@ -143,7 +153,7 @@ const AccountGate = Html.component({
       })
     )
   }
-}).pipe(Component.provide([Query.layer(), journalLayers, Keeps, keepLayer, patternsLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
+}).pipe(Component.provide([Query.layer(), journalLayers, Keeps, keepLayer, ReviewApprovals, approvalLayer, patternsLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
 
 /** A neutral surface with no journal content, shown while access is checked. */
 const Shield = <M>(h: Html.H<M>) =>
