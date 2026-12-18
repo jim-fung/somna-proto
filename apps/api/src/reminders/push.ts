@@ -7,7 +7,7 @@ export type Delivery = "accepted" | "gone" | "retry" | "failed" | "expired"
 const provider = (url: URL) =>
   url.protocol === "https:" && !url.port && !url.username && !url.password && !url.hash &&
   (url.hostname === "fcm.googleapis.com" || url.hostname === "updates.push.services.mozilla.com" ||
-    url.hostname.endsWith(".push.apple.com"))
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+push\.apple\.com$/.test(url.hostname))
 
 /**
  * The operator supplies only exact provider origins whose whole delivery
