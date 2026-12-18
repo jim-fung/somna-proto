@@ -826,6 +826,8 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .record-label { font-size: var(--text-md); font-weight: 600; color: var(--ink-2); }
 .record-note { font-size: .8rem; color: var(--ink-3); }
 
+.record-copy { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+
 .capture-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1522,4 +1524,37 @@ body.static { padding: 0 1rem calc(2rem + env(safe-area-inset-bottom)); }
   .mn-input { min-width: 0; padding-inline: .5em; }
   .page-dream .comparison .composer-actions .mn-btn-primary { min-width: 0; }
   .page-dream .composer-actions .mn-btn { flex-basis: 100%; }
+}
+
+/* Keep the waking actions in reach when the text grows relative to the phone.
+   Scope the shorter illustration to the opening screen. */
+.page-capture:has(.capture-home) { container: waking / inline-size; }
+@container waking (max-width: 21em) {
+  .page-capture .hero { padding-top: calc(3.35rem + env(safe-area-inset-top)); }
+  .page-capture .landscape { aspect-ratio: auto; height: min(3.5rem, 8dvh); margin-bottom: .25rem; }
+  .page-capture .hero-body { gap: .25rem; padding: 0 14px .65rem; }
+  .page-capture .hero-title { font-size: min(var(--text-display), 12cqw); }
+  .page-capture .hero-sub { font-size: min(var(--text-md), 6.5cqw); }
+  .capture-home { gap: .6rem; padding-top: 0; }
+  .capture-home .record-link { grid-template-columns: auto 1fr; align-items: center; gap: .65rem; text-align: left; }
+  .capture-home .record-btn { width: min(4rem, 22cqw); height: min(4rem, 22cqw); }
+  .capture-home .record-btn .icon { width: min(1.4rem, 11cqw); height: auto; }
+  .capture-home .record-note { font-size: min(.8rem, 5cqw); }
+  .capture-actions { gap: 10px; }
+  .capture-actions .mn-btn { justify-content: center; padding-inline: .25em; min-height: max(44px, 2.45rem); }
+}
+@container waking (max-width: 14em) {
+  .page-capture .landscape, .capture-actions .icon { display: none; }
+  .page-capture .page-body { padding-inline: 14px; }
+  .page-capture .hero-title { font-size: min(12cqw, 1.25rem); }
+  .page-capture .hero-sub { font-size: min(6.5cqw, .7rem); }
+  .capture-home .record-note { font-size: min(5cqw, .55rem); }
+  .capture-home .record-link .record-btn { box-shadow: 0 0 0 7px var(--accent-soft); }
+}
+@media (max-width: 480px) {
+  .tabbar { padding-inline: 0; }
+  .tab { gap: .15rem; min-height: 2.75rem; padding: .15rem 2px; }
+  .tab-capture-btn { max-width: 16vw; max-height: 16vw; margin-top: max(-1rem, -12px); }
+  .tab .icon { width: min(1.4rem, 10vw); height: auto; }
+  .tab-label { font-size: min(.75rem, 4vw); letter-spacing: 0; white-space: nowrap; }
 }

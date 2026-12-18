@@ -20,8 +20,5 @@
 .tr-entry .mn-btn { align-self: flex-start; }
 .tr-stack label, .tr-stack input { min-width: 0; max-width: 100%; }
 @media (max-width: 360px) {
-  .tabbar { padding-inline: .12rem; }
-  .tab { padding-inline: 0; }
-  .tab-label { font-size: .65rem; }
   .tr-card, .tr-lesson { padding: .9rem; }
 }
