@@ -1,15 +1,19 @@
 /**
  * World Mythologies on a saved dream: three curated examples, browsed by
  * image and read with their source, each with an optional personal
- * connection. The catalogue works offline. The passage online opens only
- * when the reader asks, and no link carries a dream, an owner or a note.
+ * connection, and any two of them compared with a connection of their own.
+ * The catalogue works offline. The passage online opens only when the reader
+ * asks, and no link carries a dream, an owner or a note.
  *
- * A connection is one note per dream per story, read and written through
- * notes/Notes.ts like every other note. Its question comes from the story
- * but assumes nothing about the dream, and nothing here interprets the
- * dream: only the reader writes what fits. Each story keeps its own draft
- * and its own base, frozen when the draft began, so nothing is ever written
- * over a connection that changed elsewhere.
+ * A connection is one note per dream per subject, where a subject is one
+ * story or two different stories in either order. It is read and written
+ * through notes/Notes.ts like every other note, under the subject's canonical
+ * key, so a comparison begun from either story is the same connection. The
+ * question comes from the story or the pair but assumes nothing about the
+ * dream, and nothing here interprets the dream: only the reader writes what
+ * fits. Each subject keeps its own draft and its own base, frozen when the
+ * draft began, so nothing is ever written over a connection that changed
+ * elsewhere.
  *
  * Back keeps the chosen image; Return to dream closes the entry, also
  * keeping it. Drafts stay while the entry is open.
@@ -20,13 +24,16 @@ import { Command, Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { ArrowLeft, Check, ChevronDown, ChevronRight, ExternalLink, Pencil, Trash2 } from "lucide"
 import { Button, Icon, Notice, Sheet, Spinner, TextArea } from "../../../../packages/ui/src/index.ts"
-import { DreamNote, noteKey, NOTE_LIMITS, prepareNote, type NoteKey } from "../../../../packages/domain/src/notes.ts"
+import { DreamNote, NOTE_LIMITS, prepareNote } from "../../../../packages/domain/src/notes.ts"
 import { JournalTag, paragraphs } from "../domain/Dream.ts"
 import { ListDreamNotes } from "../notes/Reflection.ts"
 import {
   NoteConflict, NoteWriteResult, removeNote, resolveNote, writeNote, SavedNote, type DreamNotes, type NoteStamp
 } from "../notes/Notes.ts"
-import { connectionTarget, MOTIFS, Motif, storiesWith, storyWith, StoryId } from "./Catalogue.ts"
+import {
+  MOTIFS, Motif, PAIR_QUESTION, sharedMotifsOf, storiesOf, storiesWith, Story, STORIES, StoryId, subjectKey, subjectOf, SUBJECTS,
+  Subject, titleOf
+} from "./Catalogue.ts"
 
 // ---- What is read, and what is kept on screen -------------------------------------------------
 
@@ -38,10 +45,26 @@ const Stamp = Schema.NullOr(Schema.Struct({ version: Schema.Number, updatedAt: S
 type Stamp = typeof Stamp.Type
 const stampArg = (base: Stamp): NoteStamp => base === null ? undefined : base
 
-/** One story's unsaved words. The base is frozen when the draft began and never read again at submit. */
+/** One subject's unsaved words. The base is frozen when the draft began and never read again at submit. */
 const Conn = Schema.Struct({ touched: Schema.Boolean, text: Schema.String, base: Stamp })
-const Conns = Schema.Struct({ "shipwrecked-sailor": Conn, "odyssey": Conn, "gilgamesh": Conn })
 const blank = (): typeof Conn.Type => ({ touched: false, text: "", base: null })
+
+/** The canonical key of every subject, once, in the catalogue's own order. */
+const SubjectKey = Schema.Literals([
+  "story:shipwrecked-sailor", "story:odyssey", "story:gilgamesh",
+  "pair:odyssey:shipwrecked-sailor", "pair:gilgamesh:shipwrecked-sailor", "pair:gilgamesh:odyssey"
+])
+type SubjectKey = typeof SubjectKey.Type
+
+/** One per subject, so a draft stays while another story or pair is opened. */
+const Conns = Schema.Struct({
+  "story:shipwrecked-sailor": Conn, "story:odyssey": Conn, "story:gilgamesh": Conn,
+  "pair:odyssey:shipwrecked-sailor": Conn, "pair:gilgamesh:shipwrecked-sailor": Conn, "pair:gilgamesh:odyssey": Conn
+})
+const blanks = (): typeof Conns.Type => ({
+  "story:shipwrecked-sailor": blank(), "story:odyssey": blank(), "story:gilgamesh": blank(),
+  "pair:odyssey:shipwrecked-sailor": blank(), "pair:gilgamesh:shipwrecked-sailor": blank(), "pair:gilgamesh:odyssey": blank()
+})
 
 /** The last thing the person was told about a write. */
 const Word = UiSchema.TaggedEnum({ None: {}, Saved: {}, Removed: {}, Resolved: {}, Failed: {}, Stale: {}, Invalid: {} })
@@ -49,17 +72,18 @@ const Word = UiSchema.TaggedEnum({ None: {}, Saved: {}, Removed: {}, Resolved: {
 const Model = Schema.Struct({
   open: Schema.Boolean,
   filter: Motif,
-  /** The story being read, or whose connection is open. */
-  story: Schema.NullOr(StoryId),
-  /** Reading the story, or writing the connection to it. */
-  page: Schema.Literals(["reading", "connection"]),
-  /** One per story, so a draft stays while another story is opened. */
+  /** What is being read or connected to: one story's key, or a pair's. */
+  subject: Schema.NullOr(SubjectKey),
+  /** For a comparison, the story it began from. It is shown first; the stored key does not depend on it. */
+  first: Schema.NullOr(StoryId),
+  /** A story; choosing what to compare it with; the two readings; or the connection to what is open. */
+  page: Schema.Literals(["reading", "compare", "pair", "connection"]),
   conns: Conns,
   busy: Schema.Boolean,
-  writing: Schema.NullOr(StoryId),
-  /** The story whose save was refused because its connection had moved on. */
-  stale: Schema.NullOr(StoryId),
-  removeOpen: Schema.NullOr(StoryId),
+  writing: Schema.NullOr(SubjectKey),
+  /** The subject whose save was refused because its connection had moved on. */
+  stale: Schema.NullOr(SubjectKey),
+  removeOpen: Schema.NullOr(SubjectKey),
   /** The connection the pending removal is built on: frozen when the question was asked. */
   removing: Stamp,
   word: Word,
@@ -71,16 +95,22 @@ const Message = UiSchema.TaggedEnum({
   Toggled: {},
   PickedMotif: { motif: Motif },
   OpenedStory: { story: StoryId },
-  /** From My notes straight into that story's editor. */
-  OpenedConnection: { story: StoryId },
+  /** From My notes straight into that connection's editor, for a story or a pair. */
+  OpenedConnection: { key: SubjectKey },
   BackToExamples: {},
   ReturnedToDream: {},
-  /** From the reading to the story's question. */
+  /** From a reading to the story's question. */
   ClickedConnect: {},
-  /** From the connection back to the reading. The draft stays. */
+  /** From the connection back to what it was opened from. The draft stays. */
   ClickedBack: {},
-  UpdatedText: { story: StoryId, text: Schema.String },
-  ClickedClear: { story: StoryId },
+  ClickedCompare: {},
+  /** The second story. The pair is the same whichever story the comparison began from. */
+  ChoseOther: { story: StoryId },
+  /** From the two readings back to choosing, or from choosing back to the reading. */
+  ClickedBackFromCompare: {},
+  ChangedComparison: {},
+  UpdatedText: { key: SubjectKey, text: Schema.String },
+  ClickedClear: { key: SubjectKey },
   RequestedSave: {},
   ClickedRemove: {},
   CancelledRemove: {},
@@ -101,9 +131,10 @@ type H = Html.H<Message>
 const init = (): Model => ({
   open: false,
   filter: "boat",
-  story: null,
+  subject: null,
+  first: null,
   page: "reading",
-  conns: { "shipwrecked-sailor": blank(), odyssey: blank(), gilgamesh: blank() },
+  conns: blanks(),
   busy: false,
   writing: null,
   stale: null,
@@ -115,28 +146,44 @@ const init = (): Model => ({
 
 const loaded = (notes: Notes): DreamNotes | null => AsyncResult.isSuccess(notes) ? notes.value : null
 
-/** The story behind a note key, if it is one of these stories' connections. */
-const storyOf = (key: string): StoryId | undefined => key.startsWith("story:")
-  ? ([ "shipwrecked-sailor", "odyssey", "gilgamesh" ] as const).find((id) => key === noteKey(connectionTarget(id)))
-  : undefined
+/** A subject's key, or null were the catalogue and this component's keys ever to disagree. */
+const keyed = (subject: Subject): SubjectKey | null => {
+  const key = subjectKey(subject)
+  return Schema.is(SubjectKey)(key) ? key : null
+}
+const keyOfStory = (story: StoryId): SubjectKey | null => keyed({ kind: "story", story })
+/** The subject a key stands for. Every key the model holds is one of the catalogue's. */
+const subjectAt = (key: SubjectKey | null): Subject | undefined => key === null ? undefined : subjectOf(key)
+const isPair = (key: SubjectKey | null): boolean => subjectAt(key)?.kind === "pair"
 
-/** A story's own notes only. Personal reflections and conflicts are not this entry's to show or settle. */
-const savedIn = (value: DreamNotes | null, story: StoryId): SavedNote | undefined =>
-  value?.notes.find((note) => note.key === noteKey(connectionTarget(story)))
-const conflictIn = (value: DreamNotes | null, story: StoryId): NoteConflict | undefined =>
-  value?.conflicts.find((conflict) => storyOf(conflict.key) === story)
+/** A subject's own notes only. Other connections, reflections and conflicts are not its to show or settle. */
+const savedIn = (value: DreamNotes | null, key: string | null): SavedNote | undefined =>
+  value?.notes.find((note) => note.key === key)
+const conflictIn = (value: DreamNotes | null, key: SubjectKey): NoteConflict | undefined =>
+  value?.conflicts.find((conflict) => conflict.key === key)
 const stampOf = (saved: SavedNote | undefined): Stamp =>
   saved === undefined ? null : { version: saved.version, updatedAt: saved.updatedAt }
 
+/**
+ * The two readings in the order the person is reading them: the one the
+ * comparison began from stays first. Only the stored key and the draft are
+ * canonical; what is shown follows the reader.
+ */
+const readingsOf = (model: Model, key: SubjectKey): ReadonlyArray<Story> => {
+  const stories = storiesOf(subjectAt(key)!)
+  const lead = model.first === null ? undefined : stories.find((story) => story.id === model.first)
+  return lead === undefined ? stories : [lead, ...stories.filter((story) => story !== lead)]
+}
+
 /** What the editor shows: the person's unsaved words, or else the connection as saved. */
-const shown = (model: Model, story: StoryId, value: DreamNotes | null): string =>
-  model.conns[story].touched ? model.conns[story].text : savedIn(value, story)?.text ?? ""
+const shown = (model: Model, key: SubjectKey, value: DreamNotes | null): string =>
+  model.conns[key].touched ? model.conns[key].text : savedIn(value, key)?.text ?? ""
 
 const tooLong = (text: string): boolean => text.trim().length > NOTE_LIMITS.textMaxLength
 
 // ---- Query and commands -----------------------------------------------------------------------
 
-const stampAt = ($: At, story: StoryId): Stamp => stampOf(savedIn(loaded($.queries.notes), story))
+const stampAt = ($: At, key: SubjectKey): Stamp => stampOf(savedIn(loaded($.queries.notes), key))
 
 /** Reads the clock in an effect, then writes. A write that throws answers null. */
 const attempt = <A>(write: (now: number) => Promise<A>) =>
@@ -146,26 +193,28 @@ const attempt = <A>(write: (now: number) => Promise<A>) =>
       onFailure: () => null
     }))
 
+/** The subject of a write, as the catalogue holds it. A key outside the catalogue is refused before anything runs. */
+const SubjectArg = Subject.check(Schema.makeFilter((subject: Subject) => subjectKey(subject) in Conns.fields))
+
 export class WriteConnection extends Command.Service<WriteConnection>()("somna/myths/notes/Write", {
-  args: { ownerId: Schema.String, dreamId: Schema.String, story: StoryId, text: Schema.String, base: Stamp },
+  args: { ownerId: Schema.String, dreamId: Schema.String, subject: SubjectArg, text: Schema.String, base: Stamp },
   success: Message,
   invalidates: () => [JournalTag]
 }) {
-  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, dreamId, story, text, base }) =>
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, dreamId, subject, text, base }) =>
     Effect.map(
-      attempt((now) =>
-        writeNote(ownerId, dreamId, { target: connectionTarget(story), text, feelings: [] }, stampArg(base), now)),
+      attempt((now) => writeNote(ownerId, dreamId, { target: subject, text, feelings: [] }, stampArg(base), now)),
       (outcome) => Message.Wrote({ outcome }))))
 }
 
 export class RemoveConnection extends Command.Service<RemoveConnection>()("somna/myths/notes/Remove", {
-  args: { ownerId: Schema.String, dreamId: Schema.String, story: StoryId, base: Stamp },
+  args: { ownerId: Schema.String, dreamId: Schema.String, subject: SubjectArg, base: Stamp },
   success: Message,
   invalidates: () => [JournalTag]
 }) {
-  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, dreamId, story, base }) =>
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, dreamId, subject, base }) =>
     Effect.map(
-      attempt((now) => removeNote(ownerId, dreamId, noteKey(connectionTarget(story)), stampArg(base), now)),
+      attempt((now) => removeNote(ownerId, dreamId, subjectKey(subject), stampArg(base), now)),
       (outcome) => Message.Wrote({ outcome }))))
 }
 
@@ -185,15 +234,15 @@ export class ResolveConnection extends Command.Service<ResolveConnection>()("som
 }
 
 /**
- * The person's words for a story. The first change, whether typed or cleared,
- * freezes the base: a connection that was absent then stays absent for that
- * draft, and one at revision 3 stays at 3.
+ * The person's words for a subject. The first change, whether typed or
+ * cleared, freezes the base: a connection that was absent then stays absent
+ * for that draft, and one at revision 3 stays at 3.
  */
-const redraft = ($: At, story: StoryId, text: string): Model => {
+const redraft = ($: At, key: SubjectKey, text: string): Model => {
   const { model } = $
-  if (model.busy || model.story !== story || model.page !== "connection" || loaded($.queries.notes) === null) return model
-  const conn = model.conns[story]
-  return { ...model, conns: { ...model.conns, [story]: { touched: true, text, base: conn.touched ? conn.base : stampAt($, story) } } }
+  if (model.busy || model.subject !== key || model.page !== "connection" || loaded($.queries.notes) === null) return model
+  const conn = model.conns[key]
+  return { ...model, conns: { ...model.conns, [key]: { touched: true, text, base: conn.touched ? conn.base : stampAt($, key) } } }
 }
 
 // ---- Views ------------------------------------------------------------------------------------
@@ -218,14 +267,14 @@ const conflictView = (h: H, title: string, conflict: NoteConflict, locked: boole
 
 const dismiss = (h: H) => Button(h, { size: "sm", variant: "quiet", onPress: Message.ClickedDismiss() }).children("Dismiss")
 
-/** The story a refused save was for, when it is still known. */
-const refused = (model: Model): StoryId | null => model.writing ?? model.stale
+/** The subject a refused save was for, when it is still known. */
+const refused = (model: Model): SubjectKey | null => model.writing ?? model.stale
 
 /** What the person was last told about a write. Shown wherever they are in the entry. */
 const notices = (h: H, model: Model) => {
   const locked = model.busy
   const word = model.word._tag
-  const story = refused(model)
+  const key = refused(model)
   return [
     locked && Notice(h, { tone: "info", children: [Spinner(h), "Saving on this device…"] }),
     word === "Saved" && Notice(h, { tone: "success", children: ["Saved on this device.", dismiss(h)] }),
@@ -240,7 +289,7 @@ const notices = (h: H, model: Model) => {
       Button(h, { size: "sm", variant: "quiet", disabled: locked, onPress: Message.ClickedUseSaved() }).children("Use the saved connection")
     ] }),
     word === "Invalid" && Notice(h, { tone: "error", alert: true, children: [
-      story !== null && tooLong(model.conns[story].text)
+      key !== null && tooLong(model.conns[key].text)
         ? `Use up to ${NOTE_LIMITS.textMaxLength} characters.`
         : "Write something to keep a connection.",
       dismiss(h)
@@ -262,52 +311,128 @@ const examples = (h: H, motif: Motif, value: DreamNotes | null, locked: boolean)
         h.span.class("tr-copy").children(
           h.small.children(story.place),
           h.strong.children(story.title),
-          h.small.children(savedIn(value, story.id) === undefined ? story.sub : `${story.sub} · has your connection`)
+          h.small.children(savedIn(value, keyOfStory(story.id)) === undefined ? story.sub : `${story.sub} · has your connection`)
         ),
         h.span.attr("aria-hidden", "true").children("›")
       ))
   )
 }
 
-/** Saved connections, each reopening its story. Personal reflections are listed where they are written. */
+/** Saved connections, each reopening its own editor. Personal reflections are listed where they are written. */
 const myNotes = (h: H, value: DreamNotes, locked: boolean) => {
-  const own = value.notes.filter((note) => storyOf(note.key) !== undefined)
+  const own = value.notes.flatMap((note) => {
+    const subject = subjectOf(note.key)
+    const key = subject === undefined ? null : keyed(subject)
+    return subject === undefined || key === null ? [] : [{ note, key, title: titleOf(subject) }]
+  })
   // Nothing at all for a dream with only personal reflections.
   if (own.length === 0) return null
   return h.section.class("tr-entry").attr("aria-label", "My notes").children(
     h.h3.children("My notes"),
-    h.div.class("tr-actions").children(...own.flatMap((note) => {
-      const story = storyWith(storyOf(note.key)!)
-      return story === undefined ? [] : [Button(h, {
-        variant: "quiet", size: "sm", disabled: locked, onPress: Message.OpenedConnection({ story: story.id })
-      }).children(`${story.title}: ${note.text.length > 80 ? note.text.slice(0, 80) + "…" : note.text}`)]
-    })),
-    own.some((note) => note.pending) && h.small.children("Waiting to sync")
+    h.div.class("tr-actions").children(...own.map(({ note, key, title }) => Button(h, {
+      variant: "quiet", size: "sm", disabled: locked, onPress: Message.OpenedConnection({ key })
+    }).children(`${title}: ${note.text.length > 80 ? note.text.slice(0, 80) + "…" : note.text}`))),
+    own.some(({ note }) => note.pending) && h.small.children("Waiting to sync")
   )
 }
 
+/**
+ * One story's place, retelling and source, on its own. `words` is the
+ * retelling as shown here: the whole one when the story is read alone, the
+ * short one when it stands beside another.
+ */
+const passage = (h: H, story: Story, words: string) =>
+  h.div.class("tr-entry").children(
+    h.p.class("tr-note").children(story.place),
+    h.h4.children(story.title),
+    h.p.children(words),
+    // Its own source, kept apart from the retelling: where it came from is one thing, what it says is another.
+    h.details.children(
+      h.summary.children(`Source & context · ${story.title}`),
+      h.p.class("tr-note").children(story.ref),
+      h.p.class("tr-note").children("This sample retells one passage. Other versions may differ."),
+      // Opens online, in a new tab, only when pressed. The link carries nothing but the address.
+      h.a.attrs({ href: story.url, target: "_blank", rel: "noopener noreferrer" })
+        .children(Icon(h, ExternalLink), `Read the passage online: ${story.title} (opens in a new tab)`)
+    )
+  )
+
+const titleOfKey = (key: string | null): string => {
+  const subject = key === null ? undefined : subjectOf(key)
+  return subject === undefined ? "this story" : titleOf(subject)
+}
+
+/** A subject's name in the order its readings are shown, so the heading never swaps them. */
+const titleIn = (model: Model, key: SubjectKey | null): string =>
+  key === null ? titleOfKey(key) : readingsOf(model, key).map((story) => story.title).join(" × ")
+
 /** One story as a short reading, with its source on request. */
-const reading = (h: H, id: StoryId, value: DreamNotes | null, locked: boolean, writable: boolean) => {
-  const story = storyWith(id)
+const reading = (h: H, key: SubjectKey, value: DreamNotes | null, locked: boolean, writable: boolean) => {
+  const story = storiesOf(subjectAt(key)!)[0]
   if (story === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
-  const saved = savedIn(value, id)
+  const saved = savedIn(value, key)
   return [
-    h.section.class("tr-entry").attr("aria-label", "Short reading").children(
-      h.p.class("tr-note").children(`${story.place} · Short reading`),
-      h.h3.children(story.title),
-      h.p.children(story.copy),
-      h.details.children(
-        h.summary.children("Source & context"),
-        h.p.class("tr-note").children(story.ref),
-        h.p.class("tr-note").children("This sample retells one passage. Other versions may differ."),
-        // Opens online, in a new tab, only when pressed. The link carries nothing but the address.
-        h.a.attrs({ href: story.url, target: "_blank", rel: "noopener noreferrer" })
-          .children(Icon(h, ExternalLink), `Read the passage online: ${story.title} (opens in a new tab)`)
-      )
+    h.p.class("tr-note").children(`${story.place} · Short reading`),
+    passage(h, story, story.copy),
+    h.div.class("tr-actions").children(
+      // The story asks one question about the dream. Nothing is answered for the person.
+      Button(h, { variant: "primary", size: "sm", disabled: locked || !writable, onPress: Message.ClickedConnect() })
+        .children(Icon(h, Pencil), saved === undefined ? "Reflect on this story" : "Your connection"),
+      Button(h, { variant: "tonal", size: "sm", onPress: Message.ClickedCompare() }).children("Compare with another story")
     ),
-    // The story asks one question about the dream. Nothing is answered for the person.
-    Button(h, { variant: "primary", size: "sm", disabled: locked || !writable, onPress: Message.ClickedConnect() })
-      .children(Icon(h, Pencil), saved === undefined ? "Reflect on this story" : "Your connection"),
+    h.div.class("tr-actions").children(
+      Button(h, { variant: "tonal", size: "sm", onPress: Message.BackToExamples() }).children(Icon(h, ArrowLeft), "Back to examples"),
+      Button(h, { variant: "quiet", size: "sm", onPress: Message.ReturnedToDream() }).children("Return to dream")
+    )
+  ]
+}
+
+/** The other stories to compare with. Never the story itself. */
+const compare = (h: H, key: SubjectKey, value: DreamNotes | null, locked: boolean) => {
+  const story = storiesOf(subjectAt(key)!)[0]
+  if (story === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
+  const others = STORIES.filter((other) => other.id !== story.id)
+  return [
+    h.section.class("tr-entry").attr("aria-label", "Compare stories").children(
+      h.h3.children("Compare stories"),
+      h.p.children(`Read ${story.title} alongside another story.`),
+      others.map((other) => h.button.attrs({ type: "button" }).class("tr-lesson")
+        .on("click", Message.ChoseOther({ story: other.id })).children(
+          h.span.attr("aria-hidden", "true").children(""),
+          h.span.class("tr-copy").children(h.small.children(other.place), h.strong.children(other.title)),
+          h.span.attr("aria-hidden", "true").children("›")
+        ))
+    ),
+    h.div.class("tr-actions").children(
+      Button(h, { variant: "tonal", size: "sm", disabled: locked, onPress: Message.ClickedBackFromCompare() })
+        .children(Icon(h, ArrowLeft), "Back to the reading"),
+      Button(h, { variant: "quiet", size: "sm", onPress: Message.ReturnedToDream() }).children("Return to dream")
+    )
+  ]
+}
+
+/** Two readings side by side: each in its own place with its own source. What they share is left to the reader. */
+const pair = (h: H, model: Model, key: SubjectKey, value: DreamNotes | null, locked: boolean, writable: boolean) => {
+  const subject = subjectAt(key)
+  if (subject === undefined || subject.kind !== "pair") return [h.p.class("tr-note").children("That comparison isn't in this catalogue.")]
+  const stories = storiesOf(subject)
+  const shared = sharedMotifsOf(subject).map((id) => MOTIFS.find((motif) => motif.id === id)!.label).join(" · ")
+  const saved = savedIn(value, key)
+  return [
+    h.section.class("tr-entry").attr("aria-label", "Two journeys").children(
+      h.p.class("tr-note").children(`Shared image · ${shared}`),
+      h.h3.children("Two journeys"),
+      h.p.class("tr-note").children(
+        "Each story stays in its own place and time. Where they meet, and what that means for your dream, is yours to say."
+      ),
+      // Beside another story each passage is shown in its short form.
+      readingsOf(model, key).map((story) => passage(h, story, story.short))
+    ),
+    h.div.class("tr-actions").children(
+      Button(h, { variant: "primary", size: "sm", disabled: locked || !writable, onPress: Message.ClickedConnect() })
+        .children(Icon(h, Pencil), saved === undefined ? "Connect to my dream" : "Your connection"),
+      Button(h, { variant: "tonal", size: "sm", disabled: locked, onPress: Message.ChangedComparison() }).children("Change comparison")
+    ),
     h.div.class("tr-actions").children(
       Button(h, { variant: "tonal", size: "sm", onPress: Message.BackToExamples() }).children(Icon(h, ArrowLeft), "Back to examples"),
       Button(h, { variant: "quiet", size: "sm", onPress: Message.ReturnedToDream() }).children("Return to dream")
@@ -322,49 +447,52 @@ const reading = (h: H, id: StoryId, value: DreamNotes | null, locked: boolean, w
  */
 const dreamParts = (text: string): ReadonlyArray<string> => text.trim() === "" ? [] : paragraphs(text)
 
-/** My connection to one story: its question, the dream and the reading to revisit, and the person's own words. */
-const connection = (h: H, model: Model, story: StoryId, value: DreamNotes | null, dreamText: string) => {
-  const entry = storyWith(story)
-  if (entry === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
-  const conn = model.conns[story]
-  const saved = savedIn(value, story)
-  const conflict = conflictIn(value, story)
-  const text = shown(model, story, value)
+/** My connection to what is open: its question, the dream and the reading or readings to revisit, and the person's own words. */
+const connection = (h: H, model: Model, key: SubjectKey, value: DreamNotes | null, dreamText: string) => {
+  const subject = subjectAt(key)
+  if (subject === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
+  const conn = model.conns[key]
+  const saved = savedIn(value, key)
+  const conflict = conflictIn(value, key)
+  const text = shown(model, key, value)
   const locked = model.busy
-  const valid = prepareNote({ target: connectionTarget(story), text, feelings: [] }) !== null
+  const valid = prepareNote({ target: subject, text, feelings: [] }) !== null
   const parts = dreamParts(dreamText)
+  const stories = readingsOf(model, key)
+  const pairReadings = subject.kind === "pair"
+  const question = pairReadings ? PAIR_QUESTION : stories[0]?.prompt ?? ""
   return [
     h.section.class("tr-entry").attr("aria-label", "My connection").children(
-      h.p.class("tr-note").children(entry.title),
+      h.p.class("tr-note").children(titleIn(model, key)),
       h.h3.children("My connection"),
       // Always here, also when a conflict has taken the editor's place.
       h.div.class("tr-actions").children(
         Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedBack() })
-          .children(Icon(h, ArrowLeft), "Back to the reading")
+          .children(Icon(h, ArrowLeft), pairReadings ? "Back to the two readings" : "Back to the reading")
       ),
       h.details.children(
         h.summary.children("Revisit the dream and reading"),
         parts.length === 0
           ? h.p.class("tr-note").children("This dream has no written text on this phone.")
           : h.blockquote.children(parts.map((part) => h.p.children(part))),
-        h.p.class("tr-note").children(`${entry.title} · ${entry.copy}`)
+        stories.map((story) => h.p.class("tr-note").children(`${story.title} · ${story.copy}`))
       ),
-      // The story's question is the only prompt. It assumes nothing about the dream, and nothing interprets it.
+      // The question is the only prompt. It assumes nothing about the dream, and nothing interprets it.
       conflict === undefined && h.form.class("tr-stack").on("submit", Message.RequestedSave()).children(
         TextArea(h, {
-          key: "connection:" + story,
-          label: entry.prompt,
+          key: "connection:" + key,
+          label: question,
           value: text,
           error: tooLong(text) ? `Use up to ${NOTE_LIMITS.textMaxLength} characters.` : null,
           rows: 3,
           maxlength: NOTE_LIMITS.textMaxLength,
           placeholder: "Write in your own words…",
           disabled: locked,
-          onUpdate: (words) => Message.UpdatedText({ story, text: words })
+          onUpdate: (words) => Message.UpdatedText({ key, text: words })
         }),
         h.p.class("tr-note").children("Nothing here interprets your dream. Write only what fits for you."),
         h.div.class("tr-actions").children(
-          text !== "" && Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedClear({ story }) })
+          text !== "" && Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedClear({ key }) })
             .children("Clear text"),
           saved === undefined
             ? Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedBack() }).children("Skip for now")
@@ -380,7 +508,7 @@ const connection = (h: H, model: Model, story: StoryId, value: DreamNotes | null
     ),
     // A connection in conflict asks for a choice first. Unsaved words wait until it is made.
     conflict !== undefined && h.section.class("tr-stack").children(
-      conflictView(h, entry.title, conflict, locked),
+      conflictView(h, titleIn(model, key), conflict, locked),
       conn.touched && h.p.class("tr-note").children("Your draft is still here. Save it once you've chosen.")
     )
   ]
@@ -400,63 +528,97 @@ export const Mythologies = Html.component({
 }).make({
   init,
   update: {
-    Toggled: ($) => ({ ...$.model, open: !$.model.open, story: null, page: "reading", removeOpen: null, removing: null }),
+    Toggled: ($) => ({ ...$.model, open: !$.model.open, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
     PickedMotif: ($, { motif }) => ({ ...$.model, filter: motif }),
-    OpenedStory: ($, { story }) => ({ ...$.model, story, page: "reading" }),
-    OpenedConnection: ($, { story }) => ({ ...$.model, story, page: "connection" }),
-    BackToExamples: ($) => ({ ...$.model, story: null, page: "reading" }),
-    ReturnedToDream: ($) => ({ ...$.model, open: false, story: null, page: "reading", removeOpen: null, removing: null }),
-    ClickedConnect: ($) => $.model.story === null || $.model.busy ? $.model : { ...$.model, page: "connection" },
-    ClickedBack: ($) => $.model.busy ? $.model : { ...$.model, page: "reading", removeOpen: null, removing: null },
+    OpenedStory: ($, { story }) => {
+      const key = keyOfStory(story)
+      return key === null || $.model.busy ? $.model
+        : { ...$.model, subject: key, first: null, page: "reading", removeOpen: null, removing: null }
+    },
+    // A saved connection opens in the catalogue's own order; only the stored key says which pair it is.
+    OpenedConnection: ($, { key }) => ({ ...$.model, subject: key, first: null, page: "connection", removeOpen: null, removing: null }),
+    BackToExamples: ($) => ({ ...$.model, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
+    ReturnedToDream: ($) => ({ ...$.model, open: false, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
+    ClickedConnect: ($) => $.model.subject === null || $.model.busy ? $.model : { ...$.model, page: "connection" },
+    // Back to where the connection was opened from: the two readings for a pair, the reading for a story.
+    ClickedBack: ($) => {
+      const { model } = $
+      return model.busy ? $.model : { ...model, page: isPair(model.subject) ? "pair" : "reading", removeOpen: null, removing: null }
+    },
+    ClickedCompare: ($) => $.model.subject === null || $.model.busy || isPair($.model.subject)
+      ? $.model : { ...$.model, page: "compare", removeOpen: null, removing: null },
+    // From choosing, back to the reading of the story being compared.
+    ClickedBackFromCompare: ($) => ({ ...$.model, page: "reading", removeOpen: null, removing: null }),
+    // The same stored key whichever story began the comparison, so it is the same
+    // connection. The story it began from is kept, to be shown first.
+    ChoseOther: ($, { story }) => {
+      const { model } = $
+      const from = subjectAt(model.subject)
+      const key = from !== undefined && from.kind === "story" ? keyed({ kind: "pair", story: from.story, other: story }) : null
+      return model.busy || model.page !== "compare" || key === null || from?.kind !== "story" || from.story === story
+        ? model : { ...model, subject: key, first: from.story, page: "pair", removeOpen: null, removing: null }
+    },
+    // Choosing again keeps the story the comparison began from, so it can be
+    // read first beside either of the others. A pair opened from My notes began
+    // from neither: its lead is then the reading actually shown first.
+    ChangedComparison: ($) => {
+      const { model } = $
+      const subject = subjectAt(model.subject)
+      const lead = model.first ??
+        (subject !== undefined && subject.kind === "pair" && model.subject !== null ? (readingsOf(model, model.subject)[0]?.id ?? null) : null)
+      const key = lead === null ? null : keyOfStory(lead)
+      return model.busy || key === null ? model
+        : { ...model, subject: key, page: "compare", removeOpen: null, removing: null }
+    },
     // Typing and clearing are the same kind of change: the first one starts from
     // what is shown and freezes the connection as it stood then.
-    UpdatedText: ($, { story, text }) => redraft($, story, text),
-    ClickedClear: ($, { story }) => redraft($, story, ""),
+    UpdatedText: ($, { key, text }) => redraft($, key, text),
+    ClickedClear: ($, { key }) => redraft($, key, ""),
     // Only the person's own words are sent, on the base frozen when the draft began.
     RequestedSave: ($) => {
       const { model } = $
-      const story = model.story
-      if (story === null || model.busy || model.page !== "connection" || !model.conns[story].touched ||
+      const key = model.subject
+      const subject = subjectAt(key)
+      if (key === null || subject === undefined || model.busy || model.page !== "connection" || !model.conns[key].touched ||
         loaded($.queries.notes) === null) return model
-      const conn = model.conns[story]
-      if (prepareNote({ target: connectionTarget(story), text: conn.text, feelings: [] }) === null) {
-        return { ...model, word: Word.Invalid() }
-      }
-      return $.set({ ...model, busy: true, writing: story, removeOpen: null, word: Word.None() }).run(WriteConnection.make({
-        ownerId: $.props.ownerId, dreamId: $.props.dreamId, story, text: conn.text, base: conn.base
+      const conn = model.conns[key]
+      if (prepareNote({ target: subject, text: conn.text, feelings: [] }) === null) return { ...model, word: Word.Invalid() }
+      return $.set({ ...model, busy: true, writing: key, removeOpen: null, word: Word.None() }).run(WriteConnection.make({
+        ownerId: $.props.ownerId, dreamId: $.props.dreamId, subject, text: conn.text, base: conn.base
       }))
     },
     // The removal has a stamp of its own. A draft begun on an older connection is built on that older one.
     ClickedRemove: ($) => {
       const { model } = $
-      const story = model.story
-      return story === null || model.busy || model.page !== "connection" || loaded($.queries.notes) === null ? model
-        : { ...model, removeOpen: story, removing: model.conns[story].touched ? model.conns[story].base : stampAt($, story) }
+      const key = model.subject
+      return key === null || model.busy || model.page !== "connection" || loaded($.queries.notes) === null ? model
+        : { ...model, removeOpen: key, removing: model.conns[key].touched ? model.conns[key].base : stampAt($, key) }
     },
     CancelledRemove: ($) => ({ ...$.model, removeOpen: null, removing: null }),
     ConfirmedRemove: ($) => {
       const { model } = $
-      const story = model.removeOpen
-      if (story === null || model.busy) return model
-      return $.set({ ...model, busy: true, writing: story, removeOpen: null, removing: null, word: Word.None() })
-        .run(RemoveConnection.make({ ownerId: $.props.ownerId, dreamId: $.props.dreamId, story, base: model.removing }))
+      const key = model.removeOpen
+      const subject = subjectAt(key)
+      if (key === null || subject === undefined || model.busy) return model
+      return $.set({ ...model, busy: true, writing: key, removeOpen: null, removing: null, word: Word.None() })
+        .run(RemoveConnection.make({ ownerId: $.props.ownerId, dreamId: $.props.dreamId, subject, base: model.removing }))
     },
     Wrote: ($, { outcome }) => {
       const { model } = $
-      const story = model.writing
+      const key = model.writing
       const rest = { ...model, busy: false, writing: null }
-      if (story === null) return rest
+      if (key === null) return rest
       if (outcome === null) return { ...rest, word: Word.Failed() }
       // Saved as written, or cleared: the draft is gone and the connection is what is saved.
       const done = (word: typeof Word.Type) => ({
-        ...rest, word, stale: null, page: word._tag === "Removed" ? "reading" as const : model.page,
-        conns: { ...model.conns, [story]: { touched: false, text: "", base: null } }
+        ...rest, word, stale: null, page: word._tag === "Removed" ? (isPair(key) ? "pair" as const : "reading" as const) : model.page,
+        conns: { ...model.conns, [key]: blank() }
       })
       switch (outcome.status) {
         case "saved": return done(Word.Saved())
         case "cleared": return done(Word.Removed())
         // Changed elsewhere. The draft and its base stay; nothing was written over.
-        case "stale": return { ...rest, word: Word.Stale(), stale: story }
+        case "stale": return { ...rest, word: Word.Stale(), stale: key }
         case "invalid": return { ...rest, word: Word.Invalid() }
       }
     },
@@ -473,18 +635,18 @@ export const Mythologies = Html.component({
     },
     // False: the conflict had changed since it was shown. It is read again before anything is chosen.
     Resolved: ($, { ok }) => ({ ...$.model, busy: false, word: ok ? Word.Resolved() : Word.Failed() }),
-    // Drops the stale draft, whichever story is open now.
+    // Drops the stale draft, whichever subject is open now.
     ClickedUseSaved: ($) => {
       const { model } = $
-      const story = model.stale
-      return story === null || model.busy ? model
-        : { ...model, stale: null, word: Word.None(), conns: { ...model.conns, [story]: blank() } }
+      const key = model.stale
+      return key === null || model.busy ? model
+        : { ...model, stale: null, word: Word.None(), conns: { ...model.conns, [key]: blank() } }
     },
     ClickedRetryLoad: ($) => ({ ...$.model, attempt: $.model.attempt + 1 }),
     ClickedDismiss: ($) => ({ ...$.model, word: Word.None() })
   },
   view: (h, model) => {
-    const { open, filter, story } = model
+    const { open, filter, subject } = model
     const value = loaded(h.queries.notes)
     // Null while the notes are still opening or could not be read. Writing waits; reading does not.
     const writable = value !== null
@@ -515,10 +677,14 @@ export const Mythologies = Html.component({
         // connection needs the notes, so a failed read is said here and the
         // stories, their sources and the way around them go on.
         ...(notes === undefined ? [] : [notes]),
-        story !== null
+        subject !== null
           ? model.page === "connection" && writable
-            ? connection(h, model, story, value, h.props.dreamText)
-            : reading(h, story, value, locked, writable)
+            ? connection(h, model, subject, value, h.props.dreamText)
+            : model.page === "compare"
+              ? compare(h, subject, value, locked)
+              : isPair(subject)
+                ? pair(h, model, subject, value, locked, writable)
+                : reading(h, subject, value, locked, writable)
           : [
             h.p.class("tr-note").children("Choose an image. Explore how it appears in different stories."),
             h.div.class("tr-actions").attr("role", "group").attr("aria-label", "Filter by image").children(
@@ -528,12 +694,12 @@ export const Mythologies = Html.component({
                 .on("click", Message.PickedMotif({ motif: motif.id })).children(`${motif.label} (${storiesWith(motif.id).length})`))
             ),
             examples(h, filter, value, locked || !writable),
-            // Only a story's own notes and conflicts. Personal reflections are not this entry's.
+            // Only this entry's own notes and conflicts. Personal reflections are not this entry's.
             ...(value === null ? [] : [
               myNotes(h, value, locked),
-              // Conflicts on a connection wait here, beside the story. Nothing is settled by itself.
-              ...value.conflicts.filter((conflict) => storyOf(conflict.key) !== undefined)
-                .map((conflict) => conflictView(h, storyWith(storyOf(conflict.key)!)?.title ?? "a story", conflict, locked))
+              // Conflicts on a connection wait here. Nothing is settled by itself.
+              ...value.conflicts.filter((conflict) => subjectOf(conflict.key) !== undefined)
+                .map((conflict) => conflictView(h, titleOfKey(conflict.key), conflict, locked))
             ]),
             h.div.class("tr-actions").children(
               Button(h, { variant: "quiet", size: "sm", onPress: Message.ReturnedToDream() }).children("Return to dream")
@@ -543,7 +709,7 @@ export const Mythologies = Html.component({
         Sheet(h, {
           open: model.removeOpen !== null,
           title: "Remove this connection?",
-          description: "Remove just your connection to this story? The dream stays as it is.",
+          description: `Remove just your connection to ${titleIn(model, model.removeOpen)}? The dream stays as it is.`,
           onRequestClose: () => Message.CancelledRemove(),
           children: [
             h.div.class("composer-actions").children(
