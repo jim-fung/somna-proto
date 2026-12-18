@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Dream } from "../../domain/Dream.ts"
 import { Technique, TrainingRecord } from "../../../../../packages/domain/src/training.ts"
-import { ClockTime, PlanKind, TimingState } from "./plan.ts"
+import { ClockTime, PlanDays, PlanKind, TimingState } from "./plan.ts"
 
 /** The model and messages of the Timing tools, shared by the components and their view. */
 
@@ -14,6 +14,7 @@ export type Permission = typeof Permission.Type
 export const Draft = Schema.Struct({
   technique: Technique,
   kind: PlanKind,
+  days: PlanDays,
   /** A datetime-local field value: "YYYY-MM-DDTHH:mm". */
   date: Schema.String,
   /** "HH:MM", or empty until one is chosen. */
@@ -32,7 +33,7 @@ export const TimingModel = Schema.Struct({
   /** Read on every tick, so "next" times stay true while the page is open. */
   now: Schema.Number,
   /** Null, or the last thing that happened. */
-  notice: Schema.NullOr(Schema.Literals(["notStored", "practised", "failed", "badTime", "noBedtime"]))
+  notice: Schema.NullOr(Schema.Literals(["notStored", "practised", "failed", "badTime", "noBedtime", "cancelled", "revised"]))
 })
 export type TimingModel = typeof TimingModel.Type
 
@@ -43,6 +44,11 @@ export const TimingMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.Number },
   PickedTechnique: { technique: Technique },
   PickedKind: { kind: PlanKind },
+  PickedDays: { days: PlanDays },
+  ChangedDays: { id: Schema.String, days: PlanDays },
+  PauseAll: { suggestions: Schema.Boolean, paused: Schema.Boolean },
+  UndoSkip: { id: Schema.String },
+  DismissMissed: {},
   EditedDate: { value: Schema.String },
   EditedTime: { value: Schema.String },
   PickedOffset: { minutes: Schema.Number },
@@ -56,7 +62,7 @@ export const TimingMessage = UiSchema.TaggedEnum({
   ClickedAllow: {},
   ClickedNotify: {},
   ClickedPractise: { technique: Technique },
-  Changed: { now: Schema.Number, state: TimingState, stored: Schema.Boolean },
+  Changed: { notice: TimingModel.fields.notice, now: Schema.Number, state: TimingState, stored: Schema.Boolean },
   Practised: {},
   Decided: { notice: TimingModel.fields.notice },
   Permission: { permission: Permission }
@@ -64,7 +70,7 @@ export const TimingMessage = UiSchema.TaggedEnum({
 export type TimingMessage = typeof TimingMessage.Type
 
 /** A reminder on screen. */
-export const Cue = Schema.Struct({ id: Schema.String, technique: Technique, at: Schema.Number })
+export const Cue = Schema.Struct({ id: Schema.String, technique: Technique, at: Schema.Number, timer: Schema.Boolean, recurring: Schema.Boolean })
 export type Cue = typeof Cue.Type
 
 export const CueModel = Schema.Struct({
@@ -78,6 +84,7 @@ export const CueMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.Number },
   /** Checked says which reminder is due now; null when none is or the one shown stays. */
   Checked: { cue: Schema.NullOr(Cue) },
+  Expired: {},
   ClickedDismiss: {},
   ClickedPractise: {},
   Practised: {},

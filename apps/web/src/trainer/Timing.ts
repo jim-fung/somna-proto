@@ -17,6 +17,10 @@ import {
 } from "./timing/model.ts"
 import {
   type ClockFace,
+  DUE_WINDOW_MS,
+  localOccurrence,
+  isSuggestion,
+  withMissed,
   TimingChange,
   type TimingPlan,
   afterCue,
@@ -79,14 +83,29 @@ const permissionOf = (permission: "default" | "denied" | "granted"): Permission 
 const permissionNow = (): Permission =>
   typeof Notification === "undefined" ? "unsupported" : permissionOf(Notification.permission)
 
-/** A browser notification while Somna is open. The in-app cue shows whatever happens here. */
-const notifyBrowser = (technique: Technique, at: number): void => {
+// Browser permission, a request to show, and evidence of display are
+// separate. Never send journal details or schedule background delivery.
+let activeNotice: Notification | undefined
+const closeNotice = () => {
+  const prior = activeNotice
+  activeNotice = undefined
+  try { prior?.close() } catch { /* The browser may have already retired it. */ }
+}
+
+const notifyBrowser = (ownerId: string): void => {
+  if (permissionNow() !== "granted" || document.hidden) return
+  const report = (delivery: "shown" | "unavailable") => {
+    const state = readTiming(ownerId)
+    if (state.notify && !state.remindersPaused) writeTiming(ownerId, { ...state, delivery })
+  }
+  closeNotice()
   try {
-    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-      new Notification("Somna", { body: "A reminder you planned is ready.", tag: "somna-timing" })
-    }
+    const notice = new Notification("Somna", { body: "Time for a pause.", tag: "somna-timing" })
+    activeNotice = notice
+    notice.onshow = () => { if (notice === activeNotice) report("shown") }
+    notice.onerror = () => { if (notice === activeNotice) report("unavailable") }
   } catch {
-    // The in-app cue is still on its way.
+    report("unavailable")
   }
 }
 
@@ -97,7 +116,13 @@ class LoadTiming extends Command.Service<LoadTiming>()("somna/trainer/timing/Loa
   success: TimingMessage
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId }) =>
-    Effect.sync(() => TimingMessage.Loaded({ now: Date.now(), state: readTiming(ownerId), permission: permissionNow() }))
+    Effect.sync(() => {
+      const now = Date.now()
+      const current = readTiming(ownerId)
+      const delayed = withMissed(current, now)
+      const state = delayed.added && writeTiming(ownerId, delayed.state) ? delayed.state : current
+      return TimingMessage.Loaded({ now, state, permission: permissionNow() })
+    })
   ))
 }
 
@@ -109,9 +134,19 @@ type Notice = NonNullable<TimingModel["notice"]>
  * so a plan that did not disappear is still seen, and `stored` says why.
  */
 const commit = (ownerId: string, change: TimingChange): TimingMessage => {
-  const state = applyChange(readTiming(ownerId), change, Date.now())
+  const before = readTiming(ownerId)
+  const now = Date.now()
+  const state = applyChange(before, change, now)
   const stored = writeTiming(ownerId, state)
-  return TimingMessage.Changed({ now: Date.now(), state: stored ? state : readTiming(ownerId), stored })
+  let notice: Notice | null = null
+  if (stored) {
+    if (change.kind === "notify" && change.value) notifyBrowser(ownerId)
+    if (!state.notify || state.remindersPaused || change.kind === "remove" || change.kind === "pause") closeNotice()
+    if (change.kind === "remove" && before.plans.some(p => p.id === change.id && isSuggestion(p))) notice = "cancelled"
+    if ((change.kind === "bedtime" && before.plans.some(p => p.kind === "bedtime")) ||
+      (change.kind === "days" && before.plans.some(p => p.id === change.id && isSuggestion(p)))) notice = "revised"
+  }
+  return TimingMessage.Changed({ now, state: readTiming(ownerId), stored, notice })
 }
 
 class ChangeTiming extends Command.Service<ChangeTiming>()("somna/trainer/timing/Change", {
@@ -137,16 +172,16 @@ class AddPlan extends Command.Service<AddPlan>()("somna/trainer/timing/AddPlan",
       let plan: TimingPlan | null = null
       let notice: Notice | null = null
       if (draft.kind === "clock") {
-        if (isClock(draft.time)) plan = { ...base, kind: "clock", time: draft.time }
+        if (isClock(draft.time)) plan = { ...base, kind: "clock", time: draft.time, days: draft.days }
         else notice = "badTime"
       } else if (draft.kind === "bedtime") {
         if (readTiming(ownerId).bedtime === null) notice = "noBedtime"
-        else plan = { ...base, kind: "bedtime", offset: draft.offset }
+        else plan = { ...base, kind: "bedtime", offset: draft.offset, days: draft.days }
       } else {
         // A datetime-local value is read in the device's own zone.
-        const at = new Date(draft.date).getTime()
-        if (!Number.isFinite(at) || at <= now) notice = "badTime"
-        else plan = { ...base, kind: "once", at }
+        const once = localOccurrence(draft.date)
+        if (!once || once.at <= now) notice = "badTime"
+        else plan = { ...base, kind: "once", at: once.at, face: once.face }
       }
       return plan === null ? TimingMessage.Decided({ notice }) : commit(ownerId, { kind: "add", plan })
     })
@@ -201,7 +236,7 @@ class LogPractice extends Command.Service<LogPractice>()("somna/trainer/timing/L
   }))
 }
 
-const emptyDraft = (): TimingModel["draft"] => ({ technique: "reality", kind: "clock", date: "", time: "", offset: -15 })
+const emptyDraft = (): TimingModel["draft"] => ({ technique: "reality", kind: "clock", days: "every", date: "", time: "", offset: 330 })
 
 /**
  * The Timing tools. Records are the account's training records; only practice
@@ -227,10 +262,14 @@ export const Timing = Html.component({
   update: {
     RequestedLoad: ($) => $.run(LoadTiming.make({ ownerId: $.props.ownerId })),
     Loaded: ($, { now, state, permission }) => ({ ...$.model, now, state, permission, loaded: true }),
-    Ticked: ($, { now }) => {
-      const wasDue = $.model.state.plans.some(p => p.timer && !p.paused && (p.at ?? Infinity) < now)
-      return wasDue ? $.evolve({ now }).run(LoadTiming.make({ ownerId: $.props.ownerId })) : $.evolve({ now })
-    },
+    // The global cue component also consumes reminders and reports
+    // notification errors. Refresh this view while it is visible.
+    Ticked: ($) => $.run(LoadTiming.make({ ownerId: $.props.ownerId })),
+    PickedDays: ($, { days }) => $.evolve({ draft: { ...$.model.draft, days } }),
+    ChangedDays: ($, { id, days }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "days", id, days } })),
+    PauseAll: ($, { suggestions, paused }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "pauseAll", suggestions, paused } })),
+    UndoSkip: ($, { id }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "undoSkip", id } })),
+    DismissMissed: ($) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "dismissMissed" } })),
     PickedTechnique: ($, { technique }) => ({ ...$.model, draft: { ...$.model.draft, technique } }),
     PickedKind: ($, { kind }) => ({ ...$.model, draft: { ...$.model.draft, kind }, notice: null }),
     EditedDate: ($, { value }) => ({ ...$.model, draft: { ...$.model.draft, date: value } }),
@@ -260,10 +299,12 @@ export const Timing = Html.component({
     ClickedNotify: ($) =>
       $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "notify", value: !$.model.state.notify } })),
     ClickedPractise: ($, { technique }) => $.run(LogPractice.make({ ownerId: $.props.ownerId, technique })),
-    Changed: ($, { now, state, stored }) => ({ ...$.model, now, state, loaded: true, bedtimeDraft: null, notice: stored ? null : "notStored" }),
+    Changed: ($, { now, state, stored, notice }) => ({ ...$.model, now, state, loaded: true, bedtimeDraft: null, notice: stored ? notice : "notStored" }),
     Decided: ($, { notice }) => ({ ...$.model, notice }),
     Practised: ($) => ({ ...$.model, notice: "practised" }),
-    Permission: ($, { permission }) => ({ ...$.model, permission })
+    Permission: ($, { permission }) => permission === "granted"
+      ? $.evolve({ permission }).run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "notify", value: true } }))
+      : $.evolve({ permission })
   },
   subscriptions: () => [
     Subscription.make("load", Stream.make(TimingMessage.RequestedLoad())),
@@ -277,22 +318,38 @@ export const Timing = Html.component({
 // --------------------------------------------------------------------- Cues
 
 class CheckCues extends Command.Service<CheckCues>()("somna/trainer/timing/CheckCues", {
-  args: { ownerId: Schema.String, showing: Schema.Boolean },
+  args: { ownerId: Schema.String, showing: CueModel.fields.cue },
   success: CueMessage
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, showing }) =>
     Effect.sync(() => {
-      // One cue at a time: what is on screen stays until the person answers it.
-      if (showing || document.hidden) return CueMessage.Checked({ cue: null })
-      const state = readTiming(ownerId)
-      const first = duePlans(state, Date.now())[0]
-      if (first === undefined) return CueMessage.Checked({ cue: null })
-      if (!writeTiming(ownerId, afterCue(state, first.plan.id, first.at))) return CueMessage.Checked({ cue: null })
-      if (state.notify) notifyBrowser(first.plan.technique, first.at)
-      const cue: Cue = { id: first.plan.id, technique: first.plan.technique, at: first.at }
+      if (document.hidden) return CueMessage.Checked({ cue: null })
+      const now = Date.now()
+      const { state, added } = withMissed(readTiming(ownerId), now)
+      if (added && !writeTiming(ownerId, state)) return CueMessage.Checked({ cue: null })
+      if (showing) {
+        const expired = !showing.timer && (state.remindersPaused || now - showing.at >= DUE_WINDOW_MS ||
+          (showing.recurring && !state.plans.some(plan => plan.id === showing.id && !plan.paused)))
+        if (expired) closeNotice()
+        return expired ? CueMessage.Expired() : CueMessage.Checked({ cue: null })
+      }
+      const first = duePlans(state, now)[0]
+      if (!first || !writeTiming(ownerId, afterCue(state, first.plan.id, first.at))) return CueMessage.Checked({ cue: null })
+      if (state.notify && !first.plan.timer) notifyBrowser(ownerId)
+      const cue: Cue = { id: first.plan.id, technique: first.plan.technique, at: first.at,
+        timer: first.plan.timer === true, recurring: first.plan.kind !== "once" }
       return CueMessage.Checked({ cue })
     })
   ))
+}
+
+class DismissNotice extends Command.Service<DismissNotice>()("somna/trainer/timing/Dismiss", {
+  success: CueMessage
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(() => Effect.sync(() => {
+    closeNotice()
+    return CueMessage.Expired()
+  })))
 }
 
 class CuePractice extends Command.Service<CuePractice>()("somna/trainer/timing/CuePractice", {
@@ -322,22 +379,26 @@ export const Cues = Html.component({
 }).make({
   init: () => ({ cue: null, outcome: null }),
   update: {
-    Ticked: ($) => $.run(CheckCues.make({ ownerId: $.props.ownerId, showing: $.model.cue !== null })),
+    Ticked: ($) => $.model.outcome === "saving" ? $.model : $.run(CheckCues.make({ ownerId: $.props.ownerId, showing: $.model.cue })),
+    Expired: () => ({ cue: null, outcome: null }),
     Checked: ($, { cue }) => cue === null ? $.model : { ...$.model, cue, outcome: null },
-    ClickedDismiss: ($) => ({ ...$.model, cue: null, outcome: null }),
+    ClickedDismiss: ($) => $.evolve({ cue: null, outcome: null }).run(DismissNotice.make()),
     ClickedPractise: ($) =>
       !$.model.cue || $.model.outcome === "saved" || $.model.outcome === "saving" ? $.model : $.evolve({ outcome: "saving" }).run(CuePractice.make({ ownerId: $.props.ownerId, technique: $.model.cue.technique })),
     Practised: ($) => ({ ...$.model, outcome: "saved" }),
     Failed: ($) => ({ ...$.model, outcome: "failed" })
   },
-  subscriptions: () => [Subscription.make("ticks", Stream.map(ticks(4_000), (now) => CueMessage.Ticked({ now })))],
+  subscriptions: () => [Subscription.make("ticks", ticks(4_000).pipe(
+    Stream.map(now => CueMessage.Ticked({ now })), Stream.ensuring(Effect.sync(closeNotice))
+  ))],
   view: (h, model) =>
     h.div.class("timing-cue-region").attr("role", "region").attr("aria-label", "Reminders").children(
       model.cue === null
         ? []
         : h.div.class("timing-cue").attr("role", "status").children(
             h.p.class("timing-cue-text").children(`${techniqueLabel(model.cue.technique)} · ${formatTime(model.cue.at)}`),
-            h.p.class("timing-cue-note").children("A reminder you planned. Practise now if it suits, or dismiss it."),
+            h.p.class("timing-cue-note").children(model.outcome === "saved" ? "Practice recorded." :
+              model.cue.timer ? "Timer finished. No practice logged." : "Time for a pause. Practise when it suits you."),
             model.outcome === "failed" && h.p.class("timing-cue-note").children("The practice could not be saved. Try again from Trainer."),
             h.div.class("timing-cue-actions").children(
               Button(h, {
@@ -350,7 +411,7 @@ export const Cues = Html.component({
             )
           )
     )
-}).pipe(Component.provide(Layer.mergeAll(CheckCues.layer, CuePractice.layer)))
+}).pipe(Component.provide(Layer.mergeAll(CheckCues.layer, CuePractice.layer, DismissNotice.layer)))
 
 export { clearTiming }
 export type { ClockFace, TrainingRecord }

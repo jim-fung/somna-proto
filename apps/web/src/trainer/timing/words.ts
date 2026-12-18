@@ -6,6 +6,7 @@ import {
   type TimingPlan,
   type TimingState,
   upcoming,
+  isSuggestion,
   scheduleLabel,
   techniqueLabel
 } from "./plan.ts"
@@ -36,7 +37,7 @@ export const zoneLabel = (zone: string | null): string => (zone === null ? "your
 export const faceNote = (face: ClockFace): string | null => {
   switch (face) {
     case "gap":
-      return "This time falls in a daylight-saving gap. The next valid hour is shown."
+      return "This time falls in a daylight-saving gap. The local time shown includes the clock change."
     case "twice":
       return "The clock shows this time twice. The first occurrence is used."
     default:
@@ -53,18 +54,19 @@ export interface NextText {
 export const nextText = (plan: TimingPlan, state: TimingState, now: number, zone: string | null): NextText | null => {
   const next = upcoming(plan, state, now)
   if (next === null) return null
-  return { when: `${formatWhen(next.at, now)} · ${new Date(next.at).toLocaleDateString("en-GB")} · ${zoneLabel(zone)} (${new Intl.DateTimeFormat("en-GB",{timeZoneName:"shortOffset"}).formatToParts(next.at).find(p => p.type === "timeZoneName")?.value})`, note: faceNote(next.face) }
+  const offset = new Intl.DateTimeFormat("en-GB", { timeZoneName: "shortOffset" })
+    .formatToParts(next.at).find(p => p.type === "timeZoneName")?.value
+  const when = [formatWhen(next.at, now), new Date(next.at).toLocaleDateString("en-GB"), zoneLabel(zone), offset].filter(Boolean).join(" · ")
+  const note = faceNote(next.face) ?? (next.clockChange ? "The clock changes during this interval. The offset uses elapsed time." : null)
+  return { when, note }
 }
 
 /** What to set by hand in the phone's Clock app for this plan. Somna never sets it. */
 export const clockAdvice = (plan: TimingPlan, state: TimingState, now: number): string | null => {
-  if (plan.timer || (plan.technique !== "wbtb" && plan.kind !== "bedtime")) return null
+  if (!isSuggestion(plan)) return null
   const next = upcoming(plan, state, now)
   if (next === null) return null
-  const time = formatTime(next.at)
-  return plan.kind === "once"
-    ? `Set an alarm for ${formatWhen(next.at, now)} yourself, then remove it afterwards.`
-    : `Set a repeating alarm for ${time} yourself, and change or cancel it there when your plans change.`
+  return `Set ${formatWhen(next.at, now)} yourself in your phone’s Clock. Recheck the date and repeat days there after any change.`
 }
 
 export interface PracticeSummary {
@@ -101,7 +103,7 @@ export const kindLabel = (kind: PlanKind): string => {
     case "once":
       return "Once"
     case "clock":
-      return "Every day at a time"
+      return "Fixed time"
     case "bedtime":
       return "Before or after bedtime"
   }

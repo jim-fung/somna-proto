@@ -115,7 +115,9 @@ const AccountGate = Html.component({
     const path = AppRoute.printPath(h.props.route)
     const journalProps = { ownerId, account, session, theme }
     return h.div.class("account").children(
-      Cues(h, { key: "cues", props: { ownerId } }),
+      // Keep wake capture and recording quiet, including missed-cue notifications.
+      h.props.route._tag !== "Capture" && h.props.route._tag !== "Record" &&
+        !(h.props.route._tag === "Home" && h.props.sleep) && Cues(h, { key: "cues", props: { ownerId } }),
       AppRoute.match(h.props.route, {
         // Home is Capture during sleep hours and the Logbook the rest of the time.
         Home: () =>
