@@ -7,6 +7,7 @@ import {
 import { bindingKey, lockKey } from "../account/Binding.ts"
 import { SyncFailure, transport } from "./Transport.ts"
 import { receiveTraining, trainingState } from "../trainer/Storage.ts"
+import { releaseReadable } from "../install/Release.ts"
 import { dispatchNext } from "../review/Deferred.ts"
 
 const policyKey = (owner: string) => "somna.sync.download.v1:" + owner
@@ -142,6 +143,7 @@ class Coordinator {
       this.refresh(state.expiredIds)
     }
     const training = await trainingState(this.owner)
+    if (!this.scope.signal.aborted) releaseReadable()
     const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
     this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media, conflicts: state.conflicts, wipes: state.wipes })
     return state

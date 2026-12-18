@@ -10,12 +10,22 @@
  * the service worker precache and index.html can reference them by name.
  */
 import { copyFile, mkdir, rm, stat } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { basename, dirname, join, resolve, sep } from "node:path"
 
 const root = resolve(import.meta.dir, "..")
 const dist = join(root, "dist")
 const publicDir = join(root, "apps", "web", "public")
 const offlineScript = join(root, "scripts", "offline.ts")
+
+/**
+ * One token per build. It is written into the shell bundle, so a page can say
+ * which release it runs and the service worker can tell its own release's
+ * pages from those of the release before. The database worker does not refer
+ * to it; the release record binds that worker by the hashes of its files.
+ * scripts/offline.ts receives the token too.
+ */
+const releaseToken = randomUUID()
 
 interface Bundle {
   readonly entry: string
@@ -60,7 +70,9 @@ async function buildBundle(bundle: Bundle): Promise<void> {
       chunk: `[name]-[hash].[ext]`,
       asset: `[name]-[hash].[ext]`
     },
+    // No linked source maps are shipped: every file in dist/ is one the installed app needs.
     sourcemap: "none",
+    define: { SOMNA_RELEASE_TOKEN: JSON.stringify(releaseToken) },
   })
   if (!result.success) {
     for (const message of result.logs) console.error(message)
@@ -95,7 +107,12 @@ async function runOfflinePackaging(): Promise<void> {
     warnings.push("scripts/offline.ts does not exist yet; offline assets and dist/sw.js were not generated")
     return
   }
-  const child = Bun.spawn(["bun", "scripts/offline.ts"], { cwd: root, stdout: "inherit", stderr: "inherit" })
+  const child = Bun.spawn(["bun", "scripts/offline.ts"], {
+    cwd: root,
+    stdout: "inherit",
+    stderr: "inherit",
+    env: { ...process.env, SOMNA_RELEASE_TOKEN: releaseToken },
+  })
   const code = await child.exited
   if (code !== 0) throw new Error(`scripts/offline.ts exited with code ${code}`)
 }

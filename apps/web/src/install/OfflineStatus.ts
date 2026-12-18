@@ -38,6 +38,7 @@ const StatusReply = Schema.Struct({
   type: Schema.Literal("SOMNA_STATUS"),
   revision: Schema.String,
   waiting: Schema.optionalKey(Schema.Boolean),
+  recovery: Schema.optionalKey(Schema.Boolean),
   missing: Schema.Array(Schema.String)
 })
 
@@ -64,6 +65,7 @@ const askServiceWorker = Effect.fn("OfflineStatus.askServiceWorker")(function* (
       if (event.source !== controller || container.controller !== controller) return
       const reply = Schema.decodeUnknownOption(StatusReply)(event.data)
       if (Option.isNone(reply)) return
+      if (reply.value.recovery) return settle({ state: "unconfirmed", missing: 0 })
       const missing = reply.value.missing.length
       settle({ state: missing === 0 ? "confirmed" : "missing", missing, waiting: reply.value.waiting === true })
     }

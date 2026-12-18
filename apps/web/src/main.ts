@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect"
 import { Router } from "effect/ui"
 import { BrowserHost, BrowserRouter } from "effect/ui/html"
 import { App } from "./App.ts"
+import { manageRelease } from "./install/Release.ts"
 import { AppRoute } from "./routes.ts"
 
 // The entry module defines no components. It provides only platform Layers:
@@ -23,9 +24,6 @@ const Main = Layer.suspend(() =>
 
 Effect.runFork(Layer.launch(Main))
 
-// The service worker serves the installed shell offline. It is generated at build time.
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => undefined)
-  })
-}
+// The service worker serves the installed shell offline. It is generated at build time,
+// and it trusts a new release only once its database worker has opened the journal here.
+manageRelease()
