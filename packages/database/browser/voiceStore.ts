@@ -3,6 +3,7 @@ import { normalizeTags, prepareEntry, type Dream } from "../../domain/src/dream.
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
+import { clockUncertain, retentionNow } from "./retentionClock.ts"
 import { TRASH_MS } from "../../domain/src/retention.ts"
 import { noteVoiceLife, setLifecycle, settings } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
@@ -52,10 +53,10 @@ const toItem = (row: RecordingRow): VoiceItem => ({
   interrupted: row.interrupted === 1,
   tags: JSON.parse(row.tags) as string[],
   notes: row.notes,
-  transcript: row.transcript,
-  tone: row.tone,
-  toneApproved: row.tone_approved === 1,
-  ...(row.review ? { review: JSON.parse(row.review) } : {}),
+  ...(clockUncertain() || row.analysis_until !== null && row.analysis_until <= retentionNow()
+    ? { transcript: "", tone: "", toneApproved: false }
+    : { transcript: row.transcript, tone: row.tone, toneApproved: row.tone_approved === 1,
+        ...(row.review ? { review: JSON.parse(row.review) } : {}) }),
   ...(row.analysis_until === null ? {} : { analysisUntil: row.analysis_until }),
 })
 
@@ -88,7 +89,7 @@ export async function expireGenerated(db: Executor, ownerId: string): Promise<vo
   await db.run(
     "UPDATE recordings SET transcript = '', tone = '', tone_approved = 0, review = '', revision = revision + 1 WHERE owner_id = ? AND analysis_until <= ? AND (transcript <> '' OR tone <> '' OR tone_approved <> 0)",
     ownerId,
-    Date.now(),
+    retentionNow(),
   )
 }
 
@@ -126,7 +127,7 @@ export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerI
           "",
           "",
           0,
-          start.live ? now + 30 * 86_400_000 : null,
+          start.live ? retentionNow() + 30 * 86_400_000 : null,
         )
         return toItem((await readOwned(tx, ownerId, start.id)) as RecordingRow)
       })
@@ -207,7 +208,8 @@ export async function update(
     values.push(await seal(ownerId, "recordings", id, "review", patch.review ? JSON.stringify(patch.review) : ""))
   }
   for (const field of Object.keys(PATCH_COLUMNS) as Array<keyof typeof PATCH_COLUMNS>) {
-    const value = patch[field]
+    const value = field === "analysisUntil" && patch.analysisUntil !== undefined
+      ? Math.min(patch.analysisUntil, retentionNow() + 30 * DAY_MS) : patch[field]
     if (value === undefined) continue
     sets.push(`${PATCH_COLUMNS[field]} = ?`)
     const stored = field === "tags" ? JSON.stringify(normalizeTags(value as readonly string[])) : typeof value === "boolean" ? (value ? 1 : 0) : value
@@ -219,9 +221,10 @@ export async function update(
       await expireGenerated(tx, ownerId)
       const row = await readOwned(tx, ownerId, id)
       if (!row) throw new JournalError("conflict")
+      if (clockUncertain() && (patch.analysisUntil || patch.transcript || patch.tone || patch.toneApproved)) throw new JournalError("conflict")
       if (row.analysis_until !== null && (
         (patch.analysisUntil !== undefined && patch.analysisUntil > row.analysis_until) ||
-        (row.analysis_until <= Date.now() && (patch.transcript || patch.tone || patch.toneApproved))
+        (row.analysis_until <= retentionNow() && (patch.transcript || patch.tone || patch.toneApproved))
       )) throw new JournalError("conflict")
       if (sets.length > 0) {
         const result = await tx.run(
@@ -452,7 +455,7 @@ export async function confirm(
       if (prior) {
         if (await unseal(ownerId, "voice_receipts", operationId, "input", prior.input) !== canonical || !receipt) throw new JournalError("operation_mismatch")
         const original = toReceipt(receipt)
-        const voice = await readDreamVoice(tx, ownerId, original.id, Date.now())
+        const voice = await readDreamVoice(tx, ownerId, original.id, retentionNow())
         return voice === undefined ? original : { ...original, voice }
       }
       // A plain journal save already used this operation id.
@@ -463,7 +466,7 @@ export async function confirm(
       if (approval?.policyRevision !== undefined && approval.policyRevision !== (await settings(tx, ownerId)).revision) {
         throw new JournalError("conflict")
       }
-      if (approval && (!row.analysis_until || row.analysis_until <= Date.now())) throw new JournalError("conflict")
+      if (approval && (clockUncertain() || !row.analysis_until || row.analysis_until <= retentionNow())) throw new JournalError("conflict")
 
       const saved = await applySave(tx, epoch, ownerId, {
         operationId,
@@ -473,7 +476,7 @@ export async function confirm(
         createdAt: row.created_at,
         baseRevision: 0,
       })
-      const committedAt = Date.now()
+      const committedAt = retentionNow()
       let voice: Dream["voice"] | undefined
       if (approval !== undefined) {
         // Where the expiry reaches comes from the approval, else from the

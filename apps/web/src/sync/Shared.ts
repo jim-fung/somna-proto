@@ -86,6 +86,7 @@ export type Tone = "ok" | "wait" | "off" | "bad"
  * phone has nothing waiting; it never speaks for another device.
  */
 export const describePhase = (state: SyncStatus): { readonly tone: Tone; readonly text: string } => {
+  if (state.clockUncertain && state.phase !== "auth") return { tone: "wait", text: "Device time changed. Reconnect to check expiry and show suggestions." }
   switch (state.phase) {
     case "checking":
       return { tone: "wait", text: state.transferring || state.pending ? "Synchronizing…" : "Checking for changes…" }

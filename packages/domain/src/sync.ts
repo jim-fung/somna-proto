@@ -40,6 +40,7 @@ export type OperationReceipt = typeof OperationReceipt.Type
 export const SyncWindow = Schema.Struct({ upper: Count, expiresAt: Count, token: Schema.String })
 export type SyncWindow = typeof SyncWindow.Type
 export const ChangePage = Schema.Struct({
+  serverNow: Schema.optionalKey(Count),
   cursor: Count, more: Schema.Boolean, records: Schema.Array(SyncRecord),
   settings: Schema.optionalKey(PolicyState), epoch: Schema.optionalKey(Schema.String),
   window: Schema.optionalKey(SyncWindow),
@@ -56,6 +57,7 @@ export const MediaState = Schema.Struct({
 export type MediaState = typeof MediaState.Type
 
 export const ReplicaState = Schema.Struct({
+  clockUncertain: Schema.Boolean,
   nextExpiry: Count, expiredIds: Schema.Array(Id),
   cursor: Count, pending: Schema.Array(SyncOperation), media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord)
 })
@@ -64,6 +66,7 @@ export type ReplicaState = typeof ReplicaState.Type
 export const DownloadPolicy = Schema.Literals(["manual", "recent", "all"])
 export type DownloadPolicy = typeof DownloadPolicy.Type
 export const SyncStatus = Schema.Struct({
+  clockUncertain: Schema.optionalKey(Schema.Boolean),
   phase: Schema.Literals(["checking", "offline", "auth", "failed", "current"]),
   pending: Count, lastChecked: Count, policy: DownloadPolicy,
   media: Schema.Array(MediaState), conflicts: Schema.Array(SyncRecord), message: Schema.String, transferring: Schema.String

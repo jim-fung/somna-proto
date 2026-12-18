@@ -187,7 +187,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       // Reserve before reading the audio. Once dispatch is possible, never
       // repeat it automatically, even if the worker vanishes without a reply.
       const dispatch = Effect.fn("VoiceApi.dispatch")(function* (request: Request, input: Omit<VoiceInput, "audio">,
-        sequence = -1, current: () => boolean = () => !request.signal.aborted) {
+        sequence = -1, current: () => boolean = () => !request.signal.aborted, liveUntil = 0) {
         const who = yield* principal(request)
         const recording = request.headers.get("X-Somna-Recording") ?? ""
         const attempt = request.headers.get("X-Somna-Attempt") ?? ""
@@ -195,7 +195,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         const claim = sequence === -1 ? savedClaim(request, input.mode) : {
           recording, attempt, sequence, purpose: input.mode, generation: null,
           recipient: voiceRecipient(origin, input.mode), consent: VOICE_CONSENT,
-          expires_at: Number(request.headers.get("X-Somna-Until") ?? Date.now() + 30 * 86_400_000)
+          expires_at: liveUntil
         }
         if (!claim) return yield* rejection(403, "stale_consent")
         const initial = sequence === -1 ? yield* ledger(() => source(who.owner, recording)) : null
@@ -208,10 +208,14 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         })
         const id = who.owner + ":" + attempt
         const controller = new AbortController()
+        let timeout: ReturnType<typeof setTimeout> | undefined
         return yield* Effect.acquireUseRelease(
           ledger(() => jobs.reserve(who, claim)),
           reserved => Effect.gen(function* () {
             if (!reserved) return yield* rejection(403, "invalid_live_attempt")
+            const remaining = claim.expires_at - Date.now()
+            if (remaining <= 0) return yield* rejection(403, "stale_consent")
+            if (remaining < 255_000) timeout = setTimeout(() => controller.abort(), remaining)
             if (sequence === -1) active.set(id, controller)
             const audio = yield* readBody(request, sequence === -1 ? MAX_UPLOAD_BYTES : 1024 * 1024)
             if (initial && createHash("sha256").update(audio).digest("hex") !== initial.sha256) return yield* rejection(403, "stale_consent")
@@ -238,6 +242,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
             return result
           }),
           reserved => reserved ? Effect.promise(async () => {
+            clearTimeout(timeout)
             if (active.get(id) === controller) active.delete(id)
             await jobs.release(who, claim).catch(() => undefined)
           }) : Effect.void
@@ -272,7 +277,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       // These short-lived grants hold no sound or transcript.
       // A missed frame, timeout or lost connection requires another explicit start.
       const grants = new Map<string, {
-        ownerId: string, recording: string, deadline: number, next: number, busy: boolean,
+        ownerId: string, recording: string, until: number, deadline: number, next: number, busy: boolean,
         cancel: AbortController, timer: ReturnType<typeof setTimeout>
       }>()
       const end = (token: string) => {
@@ -292,12 +297,15 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         if (path === "/api/voice/live/start") {
           if (!(yield* analysis.available).transcribe) return yield* rejection(503, "transcribe_unavailable")
           if (grants.size >= 32) return yield* rejection(503, "busy")
+          const until = Math.min(yield* ledger(() => jobs.cutoff(ownerId, recording)),
+            Number(request.headers.get("X-Somna-Until") ?? Infinity))
+          if (!Number.isSafeInteger(until) || until <= Date.now()) return yield* rejection(403, "stale_consent")
           const token = crypto.randomUUID()
           grants.set(token, {
-            ownerId, recording, deadline: Date.now() + 600_000, next: 0, busy: false,
+            ownerId, recording, until, deadline: Math.min(until, Date.now() + 600_000), next: 0, busy: false,
             cancel: new AbortController(), timer: expire(token)
           })
-          return jsonResponse({ token }, 200)
+          return jsonResponse({ token, until }, 200)
         }
         const token = request.headers.get("X-Somna-Attempt") ?? ""
         const grant = grants.get(token)
@@ -326,7 +334,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           grant.cancel.signal.addEventListener("abort", stop, { once: true })
           return Effect.sync(() => grant.cancel.signal.removeEventListener("abort", stop))
         })
-        const result = yield* dispatch(request, { mode: "transcribe", language: "auto", mime }, sequence, current)
+        const result = yield* dispatch(request, { mode: "transcribe", language: "auto", mime }, sequence, current, grant.until)
           .pipe(Effect.raceFirst(ended))
         yield* authorize(request)
         if (!current()) return yield* rejection(403, "invalid_live_attempt")

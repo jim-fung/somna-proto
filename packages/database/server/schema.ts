@@ -66,6 +66,7 @@ export interface CodeTable {
 }
 
 export interface DatabaseSchema {
+  somna_voice_limit: { owner: string; recording: string; expires_at: number }
   somna_voice_job: {
     owner: string
     recording: string

@@ -453,7 +453,7 @@ export const openJournal = async (path: string, key: Uint8Array): Promise<Journa
     // The policy rides with every page, so a device always knows the deadlines its copies are held to.
     const more = heads.length > PAGE_SIZE
     if (!more) cursor = upper
-    return { cursor, more, records, settings: state,
+    return { serverNow: Date.now(), cursor, more, records, settings: state,
       ...(epoch === undefined ? {} : { epoch, window: { upper, expiresAt, token: token(cursor) } }) }
   }
 

@@ -5,6 +5,7 @@ import { JournalError } from "./errors.ts"
 import { forgetContent, protectLegacyRows, readFields, seal, unseal } from "./content.ts"
 import { backfill as backfillLifecycle, isSetAside, lifecycleOf, noteVoiceLife } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
+import { checkpoint, clockUncertain, retentionNow } from "./retentionClock.ts"
 import type { VoiceKeys } from "./voiceKeys.ts"
 
 /**
@@ -365,7 +366,7 @@ export async function readDreamVoice(db: Executor, ownerId: string, dreamId: str
      FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id WHERE v.dream_id = ? AND v.owner_id = ?`,
     dreamId, ownerId,
   )
-  if (row === undefined) return undefined
+  if (row === undefined || clockUncertain() && row.scope !== "cloud") return undefined
   if (row.expires_at <= now) {
     if (row.scope === "all") {
       await db.run("DELETE FROM dream_voice WHERE dream_id = ?", dreamId)
@@ -378,7 +379,7 @@ export async function readDreamVoice(db: Executor, ownerId: string, dreamId: str
     transcript: await unseal(ownerId, "dream_voice", dreamId, "transcript", row.transcript),
     tone: await unseal(ownerId, "dream_voice", dreamId, "tone", row.tone),
     expiresAt: row.expires_at,
-    ...(row.expired === 1 || row.expires_at <= now ? { localOnly: true } : {}),
+    ...(row.expired === 1 || clockUncertain() || row.expires_at <= now ? { localOnly: true } : {}),
     ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
     ...(row.scope === null ? {} : { scope: row.scope === "all" ? "all" : "cloud" }),
   }
@@ -403,7 +404,7 @@ export async function readStoredDream(db: Executor, ownerId: string, id: string)
   const row: DreamRow | undefined = await db.get(`SELECT ${DREAM_COLUMNS} FROM dreams WHERE id = ?`, id)
   if (!row) return null
   if (row.owner_id !== ownerId) throw new JournalError("conflict")
-  return toDream(row.id, await readFields(ownerId, "dreams", id, row), await readDreamVoice(db, ownerId, id, Date.now()))
+  return toDream(row.id, await readFields(ownerId, "dreams", id, row), await readDreamVoice(db, ownerId, id, retentionNow()))
 }
 
 /** An entry of the journal. One in Recently Deleted, or deleted for good, counts as absent. */
@@ -448,6 +449,7 @@ export async function claimWriter(db: Database): Promise<number> {
   return db
     .transactionAsync(async (tx: Tx) => {
       const row: { value: string } | undefined = await tx.get("SELECT value FROM meta WHERE key = 'writer_epoch'")
+      await checkpoint(tx)
       const epoch = Number(row?.value ?? 0) + 1
       await tx.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('writer_epoch', ?)", String(epoch))
       return epoch
@@ -469,7 +471,7 @@ export async function probe(db: Database, epoch: number): Promise<void> {
 
 /** Every entry of the journal, newest first. Recently Deleted and purged entries are not part of it. */
 export async function list(db: Database, ownerId: string): Promise<Dream[]> {
-  const now = Date.now()
+  const now = retentionNow()
   await expireDreamVoice(db, ownerId, now)
   const rows: DreamRow[] = await db.all(
     `SELECT d.id, d.owner_id, d.text, d.tags, d.created_at, d.updated_at, d.revision FROM dreams d
@@ -487,7 +489,7 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
       ownerId,
       now,
     )
-  const approved = await Promise.all(voice.map(row => readFields(ownerId, "dream_voice", row.dream_id, row)))
+  const approved = await Promise.all(voice.filter(row => !clockUncertain() || row.scope === "cloud").map(row => readFields(ownerId, "dream_voice", row.dream_id, row)))
   const byDream = new Map(
     approved.map((row) => [
       row.dream_id,
@@ -495,7 +497,7 @@ export async function list(db: Database, ownerId: string): Promise<Dream[]> {
         transcript: row.transcript,
         tone: row.tone,
         expiresAt: row.expires_at,
-        ...(row.expired === 1 ? { localOnly: true } : {}),
+        ...(row.expired === 1 || clockUncertain() ? { localOnly: true } : {}),
         ...(row.approved_at === null ? {} : { approvedAt: row.approved_at }),
         ...(row.scope === null ? {} : { scope: row.scope === "all" ? ("all" as const) : ("cloud" as const) }),
       },
@@ -632,7 +634,7 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
   await tx.run("DELETE FROM dream_voice WHERE dream_id = ?", dream.id)
   await tx.run("DELETE FROM dream_voice_life WHERE dream_id = ?", dream.id)
   const voice = dream.voice
-  if (voice !== undefined && voice.expiresAt > Date.now()) {
+  if (voice !== undefined && voice.expiresAt > retentionNow()) {
     await tx.run(
       "INSERT INTO dream_voice (dream_id, owner_id, transcript, tone, expires_at) VALUES (?, ?, ?, ?, ?)",
       dream.id,
@@ -651,7 +653,7 @@ export async function lookup(db: Database, ownerId: string, operationId: string)
   if (!receipt) return null
   const dream = toReceipt(receipt)
   if (isSetAside(await lifecycleOf(db, ownerId, dream.id))) return null
-  const voice = await readDreamVoice(db, ownerId, dream.id, Date.now())
+  const voice = await readDreamVoice(db, ownerId, dream.id, retentionNow())
   return voice === undefined ? dream : { ...dream, voice }
 }
 

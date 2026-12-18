@@ -11,6 +11,7 @@ import { rebaselineTraining } from "./trainingStore.ts"
 import type { Database } from "@tursodatabase/database-wasm"
 import { DREAM_LIMITS, mergeTags, type Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
+import { checkpoint, clockUncertain, refreshAfterClockRepair, retentionNow } from "./retentionClock.ts"
 import { type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
@@ -85,7 +86,7 @@ async function valueOf(db: Executor, ownerId: string, id: string): Promise<SyncV
   const stored = await readStoredDream(db, ownerId, id)
   if (stored) {
     // An approved field that expired in the cloud alone, or by this phone's own clock, stays here as private and is never sent again.
-    const expired = life?.ai_expired === 1 || stored.voice?.localOnly || (stored.voice !== undefined && stored.voice.expiresAt <= Date.now())
+    const expired = life?.ai_expired === 1 || stored.voice?.localOnly || (stored.voice !== undefined && stored.voice.expiresAt <= retentionNow())
     return { dream: expired ? withoutVoice(stored) : stored, recording: null, wiped }
   }
   const recording = await current(db, ownerId, id)
@@ -107,7 +108,9 @@ async function sweep(db: Database, epoch: number, ownerId: string) {
   return db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
-      const now = Date.now()
+      const now = await checkpoint(tx)
+      const uncertain = clockUncertain()
+      const refresh = refreshAfterClockRepair()
       const deadlines = { expiredIds: [] as string[], nextExpiry: Infinity }
       const approvals = await tx.all(
         `SELECT v.dream_id AS id, v.expires_at AS deadline FROM dream_voice v
@@ -128,7 +131,13 @@ async function sweep(db: Database, epoch: number, ownerId: string) {
           await tx.run("DELETE FROM replica_conflicts WHERE owner_id = ? AND id = ?", ownerId, id)
         }
       }
-      return { expiredIds: deadlines.expiredIds, nextExpiry: Number.isFinite(deadlines.nextExpiry) ? deadlines.nextExpiry : 0 }
+      if (uncertain || refresh) {
+        for (const { id } of [...approvals, ...temporary]) if (!deadlines.expiredIds.includes(id)) deadlines.expiredIds.push(id)
+      }
+      // The coordinator arms a timer on the phone's clock, so send the
+      // remaining duration relative to that clock, even after a correction.
+      const nextExpiry = Number.isFinite(deadlines.nextExpiry) ? Date.now() + (deadlines.nextExpiry - now) : 0
+      return { expiredIds: deadlines.expiredIds, nextExpiry, clockUncertain: uncertain }
     })
     .immediate()
 }
@@ -228,7 +237,7 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     cursor: cursor === undefined ? 0 : cursor.cursor,
     pending,
     media,
-    conflicts: [...held, ...await Promise.all(open.map(async row => JSON.parse(
+    conflicts: deadlines.clockUncertain ? [] : [...held, ...await Promise.all(open.map(async row => JSON.parse(
       await unseal(ownerId, "replica_conflicts", row.id, "record", row.record)) as SyncRecord))],
   }
 }
@@ -425,6 +434,7 @@ export async function receive(db: Database, epoch: number, keys: VoiceKeys, owne
   await db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
+      if (page.serverNow !== undefined) await checkpoint(tx, page.serverNow)
       // A later record in the page supersedes an earlier one for the same id.
       const latest = new Map<string, SyncRecord>()
       for (const record of page.records) latest.set(record.id, record)

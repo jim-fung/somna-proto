@@ -139,7 +139,7 @@ class Coordinator {
       this.refresh(state.expiredIds)
     }
     const training = await trainingState(this.owner)
-    this.show({ pending: state.pending.length + training.pending.length, media: state.media, conflicts: state.conflicts })
+    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media: state.media, conflicts: state.conflicts })
     return state
   }
 
@@ -166,7 +166,7 @@ class Coordinator {
       const page = await wire.changes(after)
       const replacement = page.baseline !== undefined
       const policyChanged = page.settings && page.settings.revision !== (await replica.settings(this.owner)).revision
-      if (page.records.length || page.cursor !== after || replacement || policyChanged) {
+      if (page.serverNow !== undefined || page.records.length || page.cursor !== after || replacement || policyChanged) {
         wire.guard()
         await replica.receive(this.owner, page)
         this.refresh([...page.records.map(record => record.id), ...(replacement ? ["training", "policy"] : policyChanged ? ["policy"] : [])])
@@ -184,6 +184,7 @@ class Coordinator {
       wire.guard()
       this.connect()
       const latest = await this.snapshot()
+      if (latest.clockUncertain) throw new SyncFailure(409)
       // Wipes go first. If one item fails, unrelated changes still make progress.
       const writes = [...latest.pending].sort((a, b) => Number(!!b.action || b.value.wiped) - Number(!!a.action || a.value.wiped))
       for (const op of writes) {

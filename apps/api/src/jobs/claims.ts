@@ -18,6 +18,12 @@ export function voiceJobs(db: Db) {
     db.updateTable("somna_voice_job").where("owner", "=", owner)
       .where("attempt", "=", attempt).where("sequence", "=", sequence).where("run", "=", run)
 
+  async function cutoff(owner: string, recording: string) {
+    const row = await db.selectFrom("somna_voice_limit").where("owner", "=", owner)
+      .where("recording", "=", recording).select("expires_at").executeTakeFirst()
+    return row?.expires_at ?? Date.now() + MAX_LIFETIME
+  }
+
   async function sweep() {
     const now = Date.now()
     for (const phase of ["reserved", "dispatched"] as const) {
@@ -27,6 +33,8 @@ export function voiceJobs(db: Db) {
         .where("phase", "=", phase)
         .where(eb => eb.or([eb("run", "!=", run), eb("lease_until", "<=", now)])).execute()
     }
+    await db.updateTable("somna_voice_limit").set({ expires_at: 0 })
+      .where("expires_at", ">", 0).where("expires_at", "<=", now).execute()
     await db.deleteFrom("somna_voice_job").where("expires_at", "<=", now).execute()
   }
 
@@ -34,8 +42,17 @@ export function voiceJobs(db: Db) {
     return db.transaction().execute(async tx => {
       await assertSession(tx, who)
       const now = Date.now()
-      const expires_at = Math.min(now + MAX_LIFETIME, claim.expires_at)
-      if (!Number.isSafeInteger(expires_at) || expires_at <= now) return false
+      const { expires_at } = claim
+      if (!Number.isSafeInteger(expires_at) || expires_at <= now || expires_at > now + MAX_LIFETIME) return false
+      // The first possible send bounds every later recipient, attempt and
+      // purpose, even after a crash or a lost reply. Never issue a result
+      // under a later deadline than the client agreed to enforce.
+      const key = { owner: who.owner, recording: claim.recording }
+      await tx.insertInto("somna_voice_limit").values({ ...key, expires_at })
+        .onConflict(oc => oc.doNothing()).execute()
+      const limit = await tx.selectFrom("somna_voice_limit").where("owner", "=", key.owner)
+        .where("recording", "=", key.recording).select("expires_at").executeTakeFirstOrThrow()
+      if (expires_at > limit.expires_at) return false
       const result = await tx.insertInto("somna_voice_job").values({
         ...claim, withdrawn_at: null, owner: who.owner, session_id: who.session, run, expires_at,
         lease_until: Math.min(now + 255_000, expires_at), phase: "reserved",
@@ -92,5 +109,5 @@ export function voiceJobs(db: Db) {
     return row ?? null
   }
 
-  return { reserve, dispatch, complete, release, receipt, sweep, withdraw }
+  return { cutoff, reserve, dispatch, complete, release, receipt, sweep, withdraw }
 }
