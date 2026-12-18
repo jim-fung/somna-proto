@@ -24,11 +24,13 @@
     "better-auth": "1.7.30",
     "effect": "4.2.1",
     "kysely": "0.29.9",
-    "lucide": "1.94.0"
+    "lucide": "1.94.0",
+    "web-push": "4.0.0"
   },
   "devDependencies": {
     "@effect/tsgo": "0.78.0",
     "@types/bun": "1.4.5",
+    "@types/web-push": "3.6.4",
     "playwright": "1.66.0",
     "typescript": "7.0.2"
   }

@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { DUE_WINDOW_MS } from "../../../../../packages/domain/src/reminders.ts"
 import { Technique } from "../../../../../packages/domain/src/training.ts"
 
 /**
@@ -129,7 +130,7 @@ export const writeTiming = (ownerId: string, state: TimingState): boolean => {
 
 
 /** A reminder that was missed by more than this is not shown: it would be stale. */
-export const DUE_WINDOW_MS = 90_000
+export { DUE_WINDOW_MS }
 
 export interface Occurrence {
   /** Epoch milliseconds of the first time the clock shows this moment. */
