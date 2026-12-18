@@ -3,6 +3,7 @@ import { Effect, Exit, Schema } from "effect"
 import type { Kysely } from "kysely"
 import type { DatabaseSchema } from "../../../../packages/database/server/index.ts"
 import { join } from "node:path"
+import { createHash } from "node:crypto"
 import { type AccountsService } from "../accounts.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
@@ -315,7 +316,9 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
       const data = route === "part" && method === "PUT" ? await body(request, PART_BYTES) : null
       return await authorized(async () => {
         const row = await journal.get(owner, id)
-        if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged) return denied(410)
+        if (stale) return denied(409)
+        if (!row?.recording || row.wiped || row.life?.audioExpired || row.life?.purged ||
+            (row.life?.audioExpiresAt ?? Infinity) <= Date.now()) return denied(410)
         const db = await audio()
         if (route === "audio" && (method === "GET" || method === "POST")) {
           const digest = method === "POST" ? request.headers.get("X-Somna-Digest") : undefined
@@ -343,7 +346,8 @@ export function syncApi(config: ApiConfigService, accounts: AccountsService, db:
         if (method !== "GET" || !row.ready) return denied(409)
         const bytes = await db.download(owner, id, transfer, seq)
         return new Response(new Uint8Array(bytes), { headers: {
-          ...isolationHeaders, "Cache-Control": cacheControl.private, "Content-Type": "application/octet-stream"
+          ...isolationHeaders, "Cache-Control": cacheControl.private, "Content-Type": "application/octet-stream",
+          "X-Somna-Part-Digest": createHash("sha256").update(bytes).digest("hex")
         } })
       })
     } catch (error) {

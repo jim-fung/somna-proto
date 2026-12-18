@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { JournalError } from "../../../../packages/database/browser/errors.ts"
 import { replica } from "../../../../packages/database/browser/replica.ts"
 import {
   DownloadPolicy, type MediaState, type ReplicaState, type SyncStatus, type SyncValue
@@ -44,6 +45,7 @@ class Coordinator {
   status: SyncStatus
   private readonly scope = new AbortController()
   private readonly requested = new Set<string>()
+  private readonly lowSpace = new Set<string>()
   private timer?: ReturnType<typeof setTimeout>
   private expiry?: ReturnType<typeof setTimeout>
   private socket: WebSocket | null = null
@@ -139,14 +141,15 @@ class Coordinator {
       this.refresh(state.expiredIds)
     }
     const training = await trainingState(this.owner)
-    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media: state.media, conflicts: state.conflicts })
+    const media = state.media.map(item => this.lowSpace.has(item.id) ? { ...item, lowSpace: true } : item)
+    this.show({ clockUncertain: state.clockUncertain, pending: state.pending.length + training.pending.length, media, conflicts: state.conflicts })
     return state
   }
 
   private wanted(item: MediaState) {
     if (item.expired || !item.ready || item.local || item.original) return false
     if (this.requested.has(item.id)) return true
-    if (item.excluded) return false
+    if (item.excluded || this.lowSpace.has(item.id)) return false
     return this.status.policy === "all" ||
       (this.status.policy === "recent" && item.createdAt >= Date.now() - 7 * 86_400_000)
   }
@@ -222,12 +225,18 @@ class Coordinator {
             await wire.upload(item.id)
             transferred = true
           } else {
-            const data = await wire.download(item.id, item.bytes)
-            await replica.download(this.owner, item.id, data)
+            await wire.download(item.id, item.bytes, step => replica.download(this.owner, item.id, step))
+            this.lowSpace.delete(item.id)
             this.requested.delete(item.id)
             this.refresh([item.id])
           }
-        } catch (error) { tolerate(error) }
+        } catch (error) {
+          if (!upload && (error instanceof SyncFailure && error.status === 507 ||
+              error instanceof JournalError && error.code === "quota")) {
+            this.requested.delete(item.id)
+            this.lowSpace.add(item.id)
+          } else tolerate(error)
+        }
       }
       if (transferred || writes.length) await pull(state.cursor)
       wire.guard()
@@ -275,6 +284,7 @@ class Coordinator {
     try {
       if (this.status.transferring === id) this.work?.abort()
       this.requested.delete(id)
+      this.lowSpace.delete(id)
       await task()
       await this.snapshot()
       this.refresh([id])

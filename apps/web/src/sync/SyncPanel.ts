@@ -215,7 +215,7 @@ export const SyncPanel = Html.component({
               h.span.class("sy-media-state").children(view.text)
             ),
             (view.canDownload || view.canRemove) && h.div.class("sy-media-actions").children(
-              view.canDownload && Button(h, { variant: "tonal", size: "sm", onPress: SyncPanelMessage.ClickedDownload({ id: item.id }) }).children("Download"),
+              view.canDownload && Button(h, { variant: "tonal", size: "sm", onPress: SyncPanelMessage.ClickedDownload({ id: item.id }) }).children(item.received === undefined ? "Download" : "Resume download"),
               view.canRemove && Button(h, { variant: "quiet", size: "sm", onPress: SyncPanelMessage.ClickedRemoveCopy({ id: item.id }) }).children("Remove this copy")
             )
           )

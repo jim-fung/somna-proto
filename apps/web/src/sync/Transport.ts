@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { TrainingBatch, TrainingRecord, type TrainingEdit } from "../../../../packages/domain/src/training.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import {
-  ChangePage, Manifest, MAX_VOICE_BYTES, PART_BYTES, OperationReceipt, SyncRecord, type SyncOperation
+  ChangePage, type DownloadStep, Manifest, MAX_VOICE_BYTES, PART_BYTES, OperationReceipt, SyncRecord, type SyncOperation
 } from "../../../../packages/domain/src/sync.ts"
 import { bindingKey, lockKey, parseBinding } from "../account/Binding.ts"
 import { BackupStatus, PolicyPreview, PolicyState, type Policy } from "../../../../packages/domain/src/retention.ts"
@@ -111,25 +111,48 @@ export function transport(ownerId: string, signal: AbortSignal) {
     const result = await read(SyncRecord, "complete?" + parts, { method: "POST" })
     if (!result.ready || result.id !== id || result.wiped) throw new SyncFailure(409)
   }
-  async function download(id: string, bytes: number) {
-    const manifest = await read(Manifest, "audio?" + key(id))
+  // The server verifies the whole upload before making an immutable transfer
+  // readable. Check each authenticated part before checkpointing it. Only a
+  // listen request collects the parts in memory, and never invokes the store.
+  async function receiveAudio(id: string, bytes: number, save?: (step: DownloadStep) => Promise<number>) {
+    const path = "audio?" + key(id)
+    const manifest = await read(Manifest, path)
     if (manifest.missing.length || manifest.bytes !== bytes || bytes <= 0 || bytes > MAX_VOICE_BYTES) throw new SyncFailure(409)
-    const data = new Uint8Array(bytes)
-    const url = "part?" + key(id) + "&transfer=" + manifest.transfer
-    for (let seq = 0; seq * PART_BYTES < bytes; seq++) {
-      const part = await (await send(url + "&seq=" + seq)).arrayBuffer()
-      if (part.byteLength !== Math.min(PART_BYTES, bytes - seq * PART_BYTES)) throw new SyncFailure(409)
-      data.set(new Uint8Array(part), seq * PART_BYTES)
+    const { transfer } = manifest
+    const start = save ? await save({ kind: "start", transfer, bytes }) : 0
+    if (save && start * PART_BYTES < bytes) {
+      const storage = await navigator.storage?.estimate?.().catch(() => undefined)
+      if (storage?.quota !== undefined && storage.usage !== undefined &&
+          storage.quota - storage.usage < bytes - start * PART_BYTES) throw new SyncFailure(507)
     }
-    if (await digest(data) !== manifest.sha256) throw new SyncFailure(409)
+    const parts: Array<ArrayBuffer> = []
+    const url = "part?" + key(id) + "&transfer=" + transfer
+    for (let seq = start; seq * PART_BYTES < bytes; seq++) {
+      const response = await send(url + "&seq=" + seq)
+      const part = await response.arrayBuffer()
+      const data = new Uint8Array(part)
+      if (part.byteLength !== Math.min(PART_BYTES, bytes - seq * PART_BYTES) ||
+          await digest(data) !== response.headers.get("X-Somna-Part-Digest")) throw new SyncFailure(409)
+      guard()
+      if (save) await save({ kind: "part", transfer, seq, data })
+      else parts.push(part)
+    }
+    // A resumed transfer may already have every part. Always reauthorize and
+    // verify the same completed take just before exposing it on this device.
+    const current = await read(Manifest, path)
+    if (current.transfer !== transfer || current.sha256 !== manifest.sha256 ||
+        current.bytes !== bytes || current.missing.length) throw new SyncFailure(409)
     guard()
-    return data
+    if (save) await save({ kind: "publish", transfer })
+    return parts
   }
   const post = (value: unknown) => ({
     method: "POST", body: JSON.stringify(value), headers: { "Content-Type": "application/json" }
   })
   return {
-    upload, download, guard,
+    upload, guard,
+    download: (id: string, bytes: number, save: (step: DownloadStep) => Promise<number>) => receiveAudio(id, bytes, save),
+    listen: async (id: string, bytes: number, mime: string) => new Blob(await receiveAudio(id, bytes), { type: mime }),
     epoch: () => epoch,
     acknowledgeBaseline: (next: string) => {
       guard()

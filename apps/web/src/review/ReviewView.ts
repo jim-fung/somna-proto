@@ -250,7 +250,7 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
         h.p.class("vr-note").children(missing ? "No audio was saved. You can still keep your own words or tags."
           : !kept && !item.playableMs ? "Couldn’t verify playable audio here. Keep just your notes or tags, or leave this as a draft."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
-          : kept ? !item.chunks ? "You can review your notes and tags here. Listening and voice tools need a local copy."
+          : kept ? !item.chunks ? "You can review your notes and tags here. Voice tools need a local copy."
             : "Kept until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
         model.liveSummary ? h.p.class("vr-note").children(model.liveSummary) :
         !kept && item.analysisUntil !== undefined && h.p.class("vr-note").children(

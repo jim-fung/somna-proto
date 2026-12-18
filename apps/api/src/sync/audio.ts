@@ -39,9 +39,9 @@ export async function openAudio(path: string, master: Uint8Array) {
   `)
   const find = (owner: string, id: string): Promise<Row | undefined> =>
     db.get("SELECT * FROM transfers WHERE owner=? AND id=?", [owner, id])
-  const drop = async (owner: string, id: string) => {
+  const drop = async (owner: string, id: string, expected?: string) => {
     const row = await find(owner, id)
-    if (!row) return
+    if (!row || (expected && expected !== row.transfer)) return
     await db.transactionAsync(async (tx: Transaction) => {
       await tx.run("DELETE FROM pieces WHERE transfer=?", [row.transfer])
       await tx.run("DELETE FROM transfers WHERE transfer=?", [row.transfer])
@@ -55,7 +55,7 @@ export async function openAudio(path: string, master: Uint8Array) {
     const row = await find(owner, id)
     if (!row || (transfer && row.transfer !== transfer)) throw new TransferError(409)
     if (!row.complete && row.started + ttl <= Date.now()) {
-      await drop(owner, id)
+      await drop(owner, id, row.transfer)
       throw new TransferError(410)
     }
     return row
@@ -64,7 +64,7 @@ export async function openAudio(path: string, master: Uint8Array) {
   async function manifest(owner: string, id: string, bytes: number, digest?: string): Promise<Manifest> {
     let row = await find(owner, id)
     if (row && !row.complete && row.started + ttl <= Date.now()) {
-      await drop(owner, id)
+      await drop(owner, id, row.transfer)
       row = undefined
     }
     if (!row) {
@@ -110,7 +110,7 @@ export async function openAudio(path: string, master: Uint8Array) {
       hash.update(part)
     }
     if (hash.digest("hex") !== unpack(row).sha256) {
-      await drop(owner, id)
+      await drop(owner, id, row.transfer)
       throw new TransferError(422)
     }
     await db.run("UPDATE transfers SET complete=1 WHERE transfer=?", [row.transfer])
@@ -123,9 +123,9 @@ export async function openAudio(path: string, master: Uint8Array) {
     return data
   }
   async function sweep(visit: (owner: string, id: string, complete: boolean) => Promise<boolean>) {
-    const rows = await db.all("SELECT owner,id,complete,started FROM transfers")
-    for (const { owner, id, complete, started } of rows) {
-      if ((!complete && started + ttl <= Date.now()) || !(await visit(owner, id, !!complete))) await drop(owner, id)
+    const rows = await db.all("SELECT owner,id,transfer,complete,started FROM transfers")
+    for (const { owner, id, transfer, complete, started } of rows) {
+      if ((!complete && started + ttl <= Date.now()) || !(await visit(owner, id, !!complete))) await drop(owner, id, transfer)
     }
   }
   async function forgetOwner(owner: string) {

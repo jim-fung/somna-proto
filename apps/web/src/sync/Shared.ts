@@ -171,6 +171,14 @@ export const describeMedia = (media: MediaState, transferring: string): MediaVie
     dateStyle: "medium", timeStyle: "long"
   }) : ""
   if (media.local) return { tone: "ok", text: (media.original ? "Original on this device · Synced" : "Downloaded · Available offline") + until, canDownload: false, canRemove: !media.original }
+  if (media.lowSpace) return {
+    tone: "off", text: "Low storage · Free space and retry, or listen online from Review & Wipe.",
+    canDownload: true, canRemove: media.received !== undefined
+  }
+  if (media.received !== undefined) return {
+    tone: "wait", text: `Download paused · ${formatBytes(media.received)} of ${formatBytes(media.bytes)}` + until,
+    canDownload: true, canRemove: true
+  }
   if (media.excluded) {
     return {
       tone: "off",

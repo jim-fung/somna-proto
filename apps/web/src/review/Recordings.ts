@@ -7,6 +7,7 @@ import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceItem } from "../../../../packages/domain/src/voice.ts"
 import { Icon, Notice, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatStamp } from "../domain/Dream.ts"
+import { transport } from "../sync/Transport.ts"
 import { onReplicaChange } from "../sync/Session.ts"
 import { syncStates } from "../sync/Shared.ts"
 import { MediaState } from "../../../../packages/domain/src/sync.ts"
@@ -152,7 +153,7 @@ function playbackSource(blob: Blob) {
 /** The URL lives for exactly one mounted player. No audio bytes go into UI state or history. */
 export const Player = Html.component({
   name: "ReviewPlayer",
-  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String }),
+  props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, transient: Schema.optionalKey(Schema.Boolean) }),
   model: Schema.Struct({ url: Schema.NullOr(Schema.String), failed: Schema.Boolean }),
   message: Playback,
   restore: false
@@ -163,9 +164,14 @@ export const Player = Html.component({
     Failed: ($) => $.evolve({ failed: true, url: null })
   },
   subscriptions: ({ props, model }) => [
-    !model.failed && Subscription.make("playback", [props.ownerId, props.id] as const, ([ownerId, id]) =>
+    !model.failed && Subscription.make("playback", [props.ownerId, props.id, !!props.transient] as const, ([ownerId, id, transient]) =>
       Stream.callback<typeof Playback.Type>(Effect.fnUntraced(function*(queue) {
-        const blob = yield* Effect.tryPromise(() => voice.audio(ownerId, id)).pipe(Effect.orElseSucceed(() => null))
+        const blob = yield* Effect.tryPromise(async (signal) => {
+          if (!transient) return voice.audio(ownerId, id)
+          const item = await voice.get(ownerId, id)
+          if (item?.state !== "kept" || item.chunks) return null
+          return transport(ownerId, signal).listen(id, item.bytes, item.mime)
+        }).pipe(Effect.orElseSucceed(() => null))
         if (blob === null || !blob.size) {
           Queue.offerUnsafe(queue, Playback.Failed())
           return

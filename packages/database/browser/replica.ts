@@ -5,7 +5,7 @@
  * network; a rejected promise means the call was not committed.
  */
 import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
-import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import type { ChangePage, DownloadStep, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { AUDIO_TIMEOUT_MS, CALL_TIMEOUT_MS, request } from "./connection.ts"
 
 export type { MediaState, ReplicaState, PolicyState, TrashAction, TrashItem }
@@ -25,9 +25,8 @@ export const replica = Object.freeze({
     await request({ type: "replica-ack", ownerId, operation, record })
   },
   /** Seals audio fetched from the server into this phone's storage. Only a still kept recording takes it. */
-  download: async (ownerId: string, id: string, data: Uint8Array): Promise<void> => {
-    await request({ type: "replica-download", ownerId, recordingId: id, data: new Uint8Array(data) }, AUDIO_TIMEOUT_MS)
-  },
+  download: (ownerId: string, id: string, step: DownloadStep): Promise<number> =>
+    request({ type: "replica-download", ownerId, recordingId: id, step }, AUDIO_TIMEOUT_MS) as Promise<number>,
   /** Drops this phone's cached copy of a recording made elsewhere and excludes it from automatic downloads. */
   evict: async (ownerId: string, id: string): Promise<void> => {
     await request({ type: "replica-evict", ownerId, recordingId: id }, CALL_TIMEOUT_MS)

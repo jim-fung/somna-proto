@@ -383,7 +383,8 @@ export async function get(db: Database, ownerId: string, id: string): Promise<Vo
 /** The contiguous prefix that is stored and readable, in order. */
 export async function audio(db: Database, keys: VoiceKeys, ownerId: string, id: string): Promise<{ mime: string; data: Uint8Array<ArrayBuffer>; chunks: number }> {
   const row = await readOwned(db, ownerId, id)
-  if (!row) throw new JournalError("conflict")
+  // Incoming parts stay private until the complete transfer is authorized.
+  if (!row || row.chunks === 0) throw new JournalError("conflict")
   const key = await keys.get(voiceKeyName(ownerId, id))
   if (key === null) throw new JournalError("storage")
   const chunks: Array<{ sequence: number; data: unknown }> = await db.all(

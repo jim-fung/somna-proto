@@ -277,6 +277,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "playable-recording-duration",
     sql: "ALTER TABLE recordings ADD COLUMN playable_ms INTEGER",
   },
+  {
+    id: 10,
+    name: "resumable-recording-downloads",
+    sql: "ALTER TABLE replica_media ADD COLUMN transfer TEXT",
+  },
 ]
 
 interface EntryColumns {

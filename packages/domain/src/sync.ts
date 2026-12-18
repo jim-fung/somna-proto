@@ -52,6 +52,7 @@ export type ChangePage = typeof ChangePage.Type
 export const MediaState = Schema.Struct({
   id: Id, createdAt: Count, bytes: Count, local: Schema.Boolean, original: Schema.Boolean,
   ready: Schema.Boolean, excluded: Schema.Boolean,
+  received: Schema.optionalKey(Count), lowSpace: Schema.optionalKey(Schema.Boolean),
   expired: Schema.optionalKey(Schema.Boolean), expiresAt: Schema.optionalKey(Count)
 })
 export type MediaState = typeof MediaState.Type
@@ -77,8 +78,15 @@ export const PART_BYTES = 256 * 1024
 // Transfer the entire locally supported recording, even when it exceeds the AI input limit.
 export const MAX_VOICE_BYTES = 96 * 1024 * 1024
 export const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const Transfer = Schema.String.check(Schema.isUUID(4))
+export const DownloadStep = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("start"), transfer: Transfer, bytes: Count }),
+  Schema.Struct({ kind: Schema.Literal("part"), transfer: Transfer, seq: Count, data: Schema.instanceOf(Uint8Array) }),
+  Schema.Struct({ kind: Schema.Literal("publish"), transfer: Transfer })
+])
+export type DownloadStep = typeof DownloadStep.Type
 export const Manifest = Schema.Struct({
-  bytes: Count, sha256: Digest, transfer: Schema.String.check(Schema.isUUID(4)),
+  bytes: Count, sha256: Digest, transfer: Transfer,
   missing: Schema.Array(Count)
 })
 export type Manifest = typeof Manifest.Type

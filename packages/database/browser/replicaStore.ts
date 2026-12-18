@@ -12,7 +12,7 @@ import type { Database } from "@tursodatabase/database-wasm"
 import { DREAM_LIMITS, mergeTags, type Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import { checkpoint, clockUncertain, refreshAfterClockRepair, retentionNow } from "./retentionClock.ts"
-import { type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { MAX_VOICE_BYTES, PART_BYTES, type DownloadStep, type ChangePage, type MediaState, type ReplicaState, type SyncOperation, type SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
 import { readFields, seal, unseal } from "./content.ts"
 import {
@@ -28,9 +28,6 @@ import * as replicaQueue from "./replicaQueue.ts"
 import { applyRemoteDream, assertOwner, expireDreamVoice, readStoredDream, type Executor, type Tx } from "./store.ts"
 import { finishRemoval, current, expireGenerated, installRemote } from "./voiceStore.ts"
 import { generateVoiceKey, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
-
-/** Downloaded audio is sealed in pieces of this size, like a recording's checkpoints. */
-const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 
 interface EntityRow {
   version: number
@@ -196,6 +193,7 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     created_at: number
     bytes: number
     chunks: number
+    staged: number | null
     original: number | null
     excluded: number | null
     ready: number | null
@@ -203,7 +201,8 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     audio_expired: number | null
     audio_expires_at: number | null
   }> = await db.all(
-    `SELECT r.id, r.created_at, r.bytes, r.chunks, m.original, m.excluded, e.ready, e.wiped, l.audio_expired, l.audio_expires_at
+    `SELECT r.id, r.created_at, r.bytes, r.chunks, m.original, m.excluded, e.ready, e.wiped, l.audio_expired, l.audio_expires_at,
+       CASE WHEN m.transfer IS NOT NULL THEN (SELECT count(*) FROM voice_chunks c WHERE c.recording_id = r.id) END AS staged
      FROM recordings r
      LEFT JOIN replica_media m ON m.owner_id = r.owner_id AND m.id = r.id
      LEFT JOIN replica_entities e ON e.owner_id = r.owner_id AND e.id = r.id
@@ -217,6 +216,7 @@ export async function state(db: Database, epoch: number, ownerId: string): Promi
     createdAt: row.created_at,
     bytes: row.bytes,
     local: row.chunks > 0,
+    ...(row.staged == null ? {} : { received: Math.min(row.staged * PART_BYTES, row.bytes) }),
     original: row.original === null || row.original === 1,
     ready: row.ready === 1 && row.wiped !== 1 && row.audio_expired !== 1,
     excluded: row.excluded === 1,
@@ -341,14 +341,14 @@ async function applyRecord(tx: Tx, ownerId: string, record: SyncRecord, wiped: A
     await setLifecycle(tx, ownerId, record.id, { audioExpired: true, audioExpiresAt: life?.audioExpiresAt ?? null })
     const media: { original: number } | undefined = await tx.get("SELECT original FROM replica_media WHERE owner_id = ? AND id = ?", ownerId, record.id)
     const copy: { kept: number } | undefined = await tx.get(
-      "SELECT 1 AS kept FROM recordings WHERE owner_id = ? AND id = ? AND state = 'kept' AND chunks > 0",
+      "SELECT 1 AS kept FROM recordings WHERE owner_id = ? AND id = ? AND state = 'kept'",
       ownerId,
       record.id,
     )
     if (copy !== undefined && media !== undefined && media.original !== 1) {
       await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", record.id)
       await tx.run("UPDATE recordings SET chunks = 0 WHERE id = ? AND owner_id = ?", record.id, ownerId)
-      await tx.run("UPDATE replica_media SET excluded = 1 WHERE owner_id = ? AND id = ?", ownerId, record.id)
+      await tx.run("UPDATE replica_media SET excluded = 1, transfer = NULL WHERE owner_id = ? AND id = ?", ownerId, record.id)
       wiped.push(record.id)
     }
   }
@@ -621,55 +621,51 @@ export async function settings(db: Database, ownerId: string): Promise<PolicySta
   return readSettings(db, ownerId)
 }
 
-/** Audio fetched from the server, sealed here under a fresh key. Only a still kept recording takes it. */
-export async function download(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, id: string, data: Uint8Array): Promise<void> {
-  const row = await current(db, ownerId, id)
-  if (!row || row.state !== "kept") throw new JournalError("conflict")
-  // Never replace an existing key. This also protects an original if two
-  // windows request the same clip while a download is still in flight.
-  if (row.chunks > 0) return
-  const entity = await entityOf(db, ownerId, id)
-  if (entity !== undefined && entity.wiped === 1) throw new JournalError("conflict")
-  // Audio that expired in the cloud is not fetched again.
-  const life = await lifecycleOf(db, ownerId, id)
-  if (life !== undefined && life.audio_expired === 1) throw new JournalError("conflict")
-  const bytes = toBytes(data)
-  if (!entity?.ready || bytes.byteLength === 0 || bytes.byteLength !== row.bytes) throw new JournalError("invalid")
-  const key = await generateVoiceKey()
-  const parts: Array<Uint8Array<ArrayBuffer>> = []
-  for (let offset = 0; offset < bytes.byteLength; offset += DOWNLOAD_CHUNK_BYTES) {
-    const sequence = parts.length
-    parts.push(await sealChunk(key, ownerId, id, sequence, bytes.subarray(offset, offset + DOWNLOAD_CHUNK_BYTES)))
-  }
-  // The key goes first: without it the rows about to be written could never be read.
+/** Parts are sealed immediately but invisible to voice.audio until publication.
+ * A restart resumes the same immutable transfer. An old reply cannot publish,
+ * append to or remove a replacement. Only the serialized worker writes here. */
+export async function download(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, id: string, step: DownloadStep): Promise<number> {
   const name = voiceKeyName(ownerId, id)
-  await keys.put(name, key)
-  await db
-    .transactionAsync(async (tx: Tx) => {
-      await assertOwner(tx, epoch)
-      const now = await current(tx, ownerId, id)
-      if (!now || now.state !== "kept") throw new JournalError("conflict")
-      const committedAt = Date.now()
-      await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
-      for (const [sequence, sealed] of parts.entries()) {
-        await tx.run("INSERT INTO voice_chunks (recording_id, sequence, data, bytes, created_at) VALUES (?, ?, ?, ?, ?)", id, sequence, sealed, sealed.length, committedAt)
+  const key = await keys.get(name)
+  const next = await db.transactionAsync(async (tx: Tx) => {
+    await assertOwner(tx, epoch)
+    const row = await current(tx, ownerId, id)
+    const entity = await entityOf(tx, ownerId, id)
+    const life = await lifecycleOf(tx, ownerId, id)
+    const media: { original: number; transfer: string | null } | undefined = await tx.get(
+      "SELECT original, transfer FROM replica_media WHERE owner_id = ? AND id = ?", ownerId, id)
+    if (!row || row.state !== "kept" || row.chunks || !row.bytes || !entity?.ready || entity.wiped ||
+        life?.audio_expired || life?.purged || life?.trash || clockUncertain() || (life?.audio_expires_at ?? Infinity) <= retentionNow() ||
+        !media || media.original) throw new JournalError("conflict")
+
+    if (step.kind === "start") {
+      if (step.bytes !== row.bytes || step.bytes > MAX_VOICE_BYTES) throw new JournalError("invalid")
+      if (!key || media.transfer !== step.transfer) {
+        await tx.run("DELETE FROM voice_chunks WHERE recording_id = ?", id)
+        await tx.run("UPDATE replica_media SET transfer = ? WHERE owner_id = ? AND id = ?", step.transfer, ownerId, id)
+        return 0
       }
-      await tx.run(
-        "UPDATE recordings SET chunks = ?, bytes = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
-        parts.length,
-        bytes.byteLength,
-        committedAt,
-        id,
-        ownerId,
-      )
-      // A manual download ends an earlier removal from this phone.
-      await tx.run("UPDATE replica_media SET excluded = 0 WHERE owner_id = ? AND id = ?", ownerId, id)
-    })
-    .immediate()
-    .catch(async (error: unknown) => {
-      await keys.remove(name).catch(() => undefined)
-      throw error
-    })
+    }
+    if (!key || media.transfer !== step.transfer) throw new JournalError("conflict")
+    const { n }: { n: number } = await tx.get("SELECT count(*) AS n FROM voice_chunks WHERE recording_id = ?", id)
+    if (step.kind === "start") return n
+    if (step.kind === "part") {
+      const expected = Math.min(PART_BYTES, row.bytes - n * PART_BYTES)
+      if (step.seq !== n || expected <= 0 || step.data.length !== expected) throw new JournalError("invalid")
+      const sealed = await sealChunk(key, ownerId, id, n, toBytes(step.data))
+      await tx.run("INSERT INTO voice_chunks (recording_id, sequence, data, bytes, created_at) VALUES (?, ?, ?, ?, ?)",
+        id, n, sealed, sealed.length, Date.now())
+      return n + 1
+    }
+    if (n !== Math.ceil(row.bytes / PART_BYTES)) throw new JournalError("conflict")
+    await tx.run("UPDATE recordings SET chunks = ?, updated_at = ? WHERE id = ? AND owner_id = ?", n, Date.now(), id, ownerId)
+    await tx.run("UPDATE replica_media SET transfer = NULL, excluded = 0 WHERE owner_id = ? AND id = ?", ownerId, id)
+    return n
+  }).immediate()
+  // Only install a missing key after clearing any chunks it could never open.
+  // A crash before this put leaves an empty, restartable intent.
+  if (!key) await keys.put(name, await generateVoiceKey())
+  return next
 }
 
 /** Drops this phone's cached copy of a recording made elsewhere. The original made here is never dropped. */
@@ -692,7 +688,7 @@ export async function evict(db: Database, epoch: number, keys: VoiceKeys, ownerI
         id,
         ownerId,
       )
-      await tx.run("UPDATE replica_media SET excluded = 1 WHERE owner_id = ? AND id = ?", ownerId, id)
+      await tx.run("UPDATE replica_media SET excluded = 1, transfer = NULL WHERE owner_id = ? AND id = ?", ownerId, id)
     })
     .immediate()
   await finishRemoval(keys, ownerId, id)

@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
 import { TrashAction } from "../../domain/src/retention.ts"
-import { ChangePage, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { ChangePage, DownloadStep, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { ReviewChoices, VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
@@ -88,7 +88,7 @@ export const JournalRequestSchema = Schema.Union([
     type: Schema.Literal("replica-download"),
     ownerId: OwnerIdSchema,
     recordingId: RecordingId,
-    data: Schema.instanceOf(Uint8Array),
+    step: DownloadStep,
   }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-evict"), ownerId: OwnerIdSchema, recordingId: RecordingId }),
   Schema.Struct({
