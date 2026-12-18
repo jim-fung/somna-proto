@@ -300,6 +300,7 @@ export const Timing = Html.component({
         : $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "pause", id, paused: !plan.paused } }))
     },
     ClickedSkip: ($, { id }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "skip", id } })),
+    ClickedInAppOnly: ($, { id, value }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "inAppOnly", id, value } })),
     ClickedRemove: ($, { id }) => $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "remove", id } })),
     EditedBedtime: ($, { value }) => ({ ...$.model, bedtimeDraft: value }),
     ClickedBedtime: ($) => {

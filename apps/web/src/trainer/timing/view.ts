@@ -81,6 +81,21 @@ const statusGroup = (h: H, model: TimingModel): Part =>
     ) : null
   )
 
+/** Whether a daytime reminder is also delivered in the background. It is always shown while Somna is open. */
+const background = (h: H, plan: TimingPlan): Part =>
+  h.div.class("settings-help").children(
+    h.label.class("ac-check").children(
+      h.input.attrs({ type: "checkbox", "aria-label": "Include in background reminders · " + planLabel(plan) }).checked(!plan.inAppOnly)
+        .on("change", ({ checked }) => TimingMessage.ClickedInAppOnly({ id: plan.id, value: !checked })),
+      h.span.children("Include in background reminders")
+    ),
+    h.p.children(
+      plan.inAppOnly === true
+        ? "This plan stays on this device."
+        : "Requires background reminders to be enabled on this device."
+    )
+  )
+
 const planRow = (h: H, plan: TimingPlan, model: TimingModel): Part => {
   const global = pausedOnDevice(plan, model.state)
   const paused = global || plan.paused
@@ -102,6 +117,7 @@ const planRow = (h: H, plan: TimingPlan, model: TimingModel): Part => {
     plan.kind !== "once" && recurrence(h, plan.days ?? "every", plan.id),
     next !== null && next.note !== null && h.p.class("settings-help").children(next.note),
     advice !== null && h.p.class("settings-help").children(advice),
+    !suggestion && background(h, plan),
     h.div.class("timing-actions").children(
       !global && Button(h, { variant: "tonal", size: "sm", onPress: TimingMessage.ClickedPause({ id: plan.id }) }).children(
         plan.paused ? "Resume" : "Pause"

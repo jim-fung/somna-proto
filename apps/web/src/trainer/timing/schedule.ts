@@ -12,7 +12,7 @@ export const daytimeSchedule = (state: TimingState, now: number): Array<number> 
   const horizon = now + SCHEDULE_HORIZON_MS
   const times = new Set<number>()
   for (const plan of state.plans) {
-    if (plan.timer || plan.paused || pausedOnDevice(plan, state) || isSuggestion(plan)) continue
+    if (plan.timer || plan.paused || pausedOnDevice(plan, state) || isSuggestion(plan) || plan.inAppOnly === true) continue
     let next = upcoming(plan, state, now)
     while (next !== null && next.at <= horizon) {
       times.add(next.at)

@@ -40,6 +40,8 @@ export const TimingPlan = Schema.Struct({
   time: Schema.optionalKey(ClockTime),
   /** bedtime: minutes after the bedtime; negative for before. */
   offset: Schema.optionalKey(Schema.Number),
+  /** Left out of background delivery; the reminder still appears while Somna is open. */
+  inAppOnly: Schema.optionalKey(Schema.Boolean),
   paused: Schema.Boolean,
   createdAt: Schema.Number
 })
@@ -288,6 +290,7 @@ export const TimingChange = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("bedtime"), time: Schema.NullOr(ClockTime) }),
   Schema.Struct({ kind: Schema.Literal("notify"), value: Schema.Boolean }),
   Schema.Struct({ kind: Schema.Literal("pauseAll"), suggestions: Schema.Boolean, paused: Schema.Boolean }),
+  Schema.Struct({ kind: Schema.Literal("inAppOnly"), id: Schema.String, value: Schema.Boolean }),
   Schema.Struct({ kind: Schema.Literal("undoSkip"), id: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("days"), id: Schema.String, days: PlanDays }),
   Schema.Struct({ kind: Schema.Literal("dismissMissed") })
@@ -346,6 +349,10 @@ export const applyChange = (state: TimingState, change: TimingChange, now: numbe
       if (state.plans.some(plan => plan.id === change.id && (plan.days ?? "every") === change.days)) return state
       return { ...state, skipped: (state.skipped ?? []).filter(entry => entry.id !== change.id),
         plans: state.plans.map(plan => plan.id === change.id ? { ...plan, days: change.days, createdAt: now } : plan) }
+    case "inAppOnly":
+      // Timers and Clock suggestions are never delivered in the background, so they keep no such choice.
+      return { ...state, plans: state.plans.map(plan =>
+        plan.id === change.id && !plan.timer && !isSuggestion(plan) ? { ...plan, inAppOnly: change.value } : plan) }
     case "dismissMissed": {
       const { missed: _missed, ...rest } = state
       return rest

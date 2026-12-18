@@ -56,6 +56,7 @@ export const TimingMessage = UiSchema.TaggedEnum({
   ClickedPause: { id: Schema.String },
   ClickedSkip: { id: Schema.String },
   ClickedRemove: { id: Schema.String },
+  ClickedInAppOnly: { id: Schema.String, value: Schema.Boolean },
   EditedBedtime: { value: Schema.String },
   ClickedBedtime: {},
   ClickedBedtimeClear: {},
