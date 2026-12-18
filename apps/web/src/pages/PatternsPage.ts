@@ -2,13 +2,15 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Head, Subscription } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Reflection, Theme } from "../../../../packages/ui/src/index.ts"
-import { formatMonth, type Dream } from "../domain/Dream.ts"
+import { Reflection, Sheet, Theme } from "../../../../packages/ui/src/index.ts"
+import { formatMonth, headingOf, parseDream, type Dream } from "../domain/Dream.ts"
 import { failureText, ListDreams } from "../journal/Status.ts"
 import { ListDreamTags, type DreamTags } from "../journal/Queries.ts"
 import { AppRoute } from "../routes.ts"
 import {
   analyse,
+  dayOf,
+  isoDay,
   hasContent,
   identityOf,
   localOnlyDream,
@@ -23,7 +25,7 @@ import { Comparisons } from "../trainer/Comparisons.ts"
 import { Button } from "../../../../packages/ui/src/index.ts"
 import { PatternsMemory } from "../patterns/memory.ts"
 import { defaultSelection, PatternsMessage, Selection } from "../patterns/messages.ts"
-import { sampleDreams } from "../patterns/samples.ts"
+import { sampleDreams, sampleLabel } from "../patterns/samples.ts"
 import {
   collectionSwitch,
   comparisonCard,
@@ -32,11 +34,12 @@ import {
   mapCard,
   noticesCard,
   sourcesCard,
+  windowsCard,
   tagsCard,
   timelineCard
 } from "../patterns/view.ts"
 
-const PatternsModel = Schema.Struct({ attempt: Schema.Number, selection: Selection })
+const PatternsModel = Schema.Struct({ attempt: Schema.Number, sampleId: Schema.NullOr(Schema.String), selection: Selection })
 type PatternsModel = typeof PatternsModel.Type
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
@@ -144,7 +147,7 @@ const PatternsDef = Html.component({
 })
 
 export const PatternsPage = PatternsDef.make({
-  init: () => ({ attempt: 0, selection: defaultSelection("personal") }),
+  init: () => ({ attempt: 0, sampleId: null, selection: defaultSelection("personal") }),
   update: {
     RequestedRestore: ($) => $.run(RestoreSelection.make({ ownerId: $.props.ownerId })),
     Restored: ($, { selection }) => selection === null || same(selection, $.model.selection) ? $.model : $.evolve({ selection }),
@@ -154,6 +157,8 @@ export const PatternsPage = PatternsDef.make({
       keep($, {
         ...defaultSelection(dataset),
         range: $.model.selection.range,
+        custom: $.model.selection.custom,
+        second: $.model.selection.second,
         compare: $.model.selection.compare
       }),
     ClickedTag: ($, { tag }) => {
@@ -169,8 +174,26 @@ export const PatternsPage = PatternsDef.make({
       return keep($, { focus: tag, split: split === tag ? null : split, group: null })
     },
     ChoseSplit: ($, { tag }) => keep($, { split: tag, group: null }),
-    ChoseRange: ($, { days }) => keep($, { range: days, group: null }),
-    ToggledCompare: ($) => keep($, { compare: !$.model.selection.compare }),
+    ChoseRange: ($, { days }) => keep($, { range: days, custom: null, group: null }),
+    OpenedSample: ($, { id }) => $.evolve({ sampleId: id }),
+    ClosedSample: $ => $.evolve({ sampleId: null }),
+    EditedWindow: ($, { which, edge, value }) => {
+      if (value === "") return keep($, { [which === "first" ? "custom" : "second"]: null, group: null })
+      if (dayOf(value) === null) return $.model
+      const selection = carried($)
+      const key = which === "first" ? "custom" : "second"
+      const dreams = selection.dataset === "sample" ? sampleDreams :
+        AsyncResult.isSuccess($.queries.dreams) ? $.queries.dreams.value.filter(sharedContent) : []
+      const period = periodOf(dreams, selection.range, selection.custom)
+      const current = selection[key] ?? (which === "first" && period
+        ? { from: isoDay(period.from), to: isoDay(period.to) }
+        : { from: value, to: value })
+      const dates = { ...current, [edge]: value }
+      if (dates.from > dates.to) dates.from = dates.to = value
+      return keep($, { [key]: dates, compare: false, group: null })
+    },
+    ClearedWindow: ($, { which }) => keep($, { [which === "first" ? "custom" : "second"]: null, group: null }),
+    ToggledCompare: ($) => keep($, { compare: !$.model.selection.compare, second: null }),
     ChoseGroup: ($, { group }) => keep($, { group }),
     ClickedClear: ($) => keep($, { include: [], exclude: [], focus: null, group: null })
   },
@@ -178,6 +201,7 @@ export const PatternsPage = PatternsDef.make({
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Patterns")],
   view: (h, model) => {
     const sample = model.selection.dataset === "sample"
+    const opened = sample ? sampleDreams.find(d => d.id === model.sampleId) : undefined
     const reading = h.div.class("skeleton").attr("role", "status").attr("aria-label", "Reading the journal").children(
       h.div.class("skeleton-line"),
       h.div.class("skeleton-line"),
@@ -200,13 +224,14 @@ export const PatternsPage = PatternsDef.make({
         localOnlyCard(h, here),
         h.details.class("pattern-controls").children(
           h.summary.children("Filters · " + analysis.matching.length + " of " + analysis.eligible.length + " · " +
-            (analysis.selection.range ? analysis.selection.range + " days" : "All time")),
+            (analysis.selection.custom ? periodText(analysis.period) : analysis.selection.range ? analysis.selection.range + " days" : "All time")),
           filtersCard(h, analysis)
         ),
         h.div.class("tr-actions").attr("role","group").attr("aria-label","View tags").children(
           [false, true].map(list => Button(h, { size: "sm", variant: list === analysis.selection.list ? "primary" : "tonal",
             onPress: PatternsMessage.ChoseView({ list }) }).children(list ? "List" : "Map"))
         ),
+        windowsCard(h, analysis),
         analysis.selection.list ? tagsCard(h, analysis) : mapCard(h, analysis),
         comparisonCard(h, analysis),
         analysis.selection.group !== null && sourcesCard(h, analysis),
@@ -220,6 +245,17 @@ export const PatternsPage = PatternsDef.make({
       )
     }
     return h.div.class("page page-patterns").children(
+      Sheet(h, {
+        open: !!opened,
+        title: opened ? headingOf(opened) : "Sample",
+        description: opened ? sampleLabel(opened) + " · Fictional · Read only" : undefined,
+        onRequestClose: () => PatternsMessage.ClosedSample(),
+        children: opened ? [
+          h.p.class("entry-meta").children(isoDay(opened.createdAt), " · ", opened.tags.join(" · ")),
+          h.p.class("entry-text").children(parseDream(opened.text).body),
+          Button(h, { onPress: PatternsMessage.ClosedSample() }).children("Back to sources")
+        ] : []
+      }),
       h.section.class("hero hero-patterns").children(
         h.div.class("hero-body").children(
           h.h1.class("hero-title").children("Patterns"),

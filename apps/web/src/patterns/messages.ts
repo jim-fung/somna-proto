@@ -26,6 +26,18 @@ export type Group = typeof Group.Type
 
 const Tags = Schema.Array(Schema.String)
 
+/**
+ * A range of calendar days chosen by hand, as dates ("YYYY-MM-DD") in the
+ * zone days are counted in. `to` is included; a range whose dates are the
+ * same is a single day.
+ */
+export const Window = Schema.Struct({ from: Schema.String, to: Schema.String })
+export type Window = typeof Window.Type
+
+/** The range looked at, and the separate range it is compared with. */
+export const Which = Schema.Literals(["first", "second"])
+export type Which = typeof Which.Type
+
 export const Selection = Schema.Struct({
   dataset: Dataset,
   list: Schema.Boolean,
@@ -39,6 +51,10 @@ export const Selection = Schema.Struct({
   /** The key of the tag that divides the dreams into a group with it and a group without. */
   split: Schema.NullOr(Schema.String),
   range: RangeDays,
+  /** A range chosen by hand. When set it replaces the preset and can be a single day. */
+  custom: Schema.NullOr(Window),
+  /** A second range chosen apart from the first. Days in neither are outside that comparison. */
+  second: Schema.NullOr(Window),
   /** Also show the period of the same length just before. */
   compare: Schema.Boolean,
   /** Which comparison group's dreams are listed; null lists every matching dream. */
@@ -55,6 +71,8 @@ export const defaultSelection = (dataset: Dataset = "personal"): Selection => ({
   focus: dataset === "sample" ? "Awe" : null,
   split: dataset === "sample" ? "Ocean" : null,
   range: 0,
+  custom: null,
+  second: null,
   compare: false,
   group: null
 })
@@ -72,8 +90,14 @@ export const PatternsMessage = UiSchema.TaggedEnum({
   ClickedFocus: { tag: Schema.String },
   ChoseSplit: { tag: Schema.NullOr(Schema.String) },
   ChoseRange: { days: RangeDays },
+  /** One end of a hand-chosen range moved to this date. The other end follows when the order would reverse. */
+  EditedWindow: { which: Which, edge: Schema.Literals(["from", "to"]), value: Schema.String },
+  ClearedWindow: { which: Which },
   ToggledCompare: {},
   ChoseGroup: { group: Schema.NullOr(Group) },
-  ClickedClear: {}
+  ClickedClear: {},
+  /** A sample was opened to be read on its own. */
+  OpenedSample: { id: Schema.String },
+  ClosedSample: {}
 })
 export type PatternsMessage = typeof PatternsMessage.Type

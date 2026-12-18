@@ -11,6 +11,7 @@ import {
   buildGraph,
   countIn,
   countText,
+  isoDay,
   explain,
   matches,
   periodText,
@@ -150,11 +151,26 @@ export const filtersCard = (h: H, analysis: Analysis) => {
               )
           })
         ),
+    note(h, "Calendar days in " + analysis.zone + ". Choose the same date twice for one day."),
+    ...(["first", "second"] as const).map(which => {
+      const first = which === "first"
+      const dates = first ? { from: isoDay(period.from), to: isoDay(period.to) } : selection.second
+      return h.div.class("pattern-dates").children(
+        (["from", "to"] as const).map(edge => h.label.class("mn-field").children(
+          h.span.class("mn-label").children((first ? "Period " : "Compare ") + edge),
+          h.input.class("mn-input").attr("type", "date").attr("min", "1000-01-01").attr("max", "9999-12-31")
+            .value(dates?.[edge] ?? "")
+            .on("change", ({ value }) => PatternsMessage.EditedWindow({ which, edge, value }))
+        )),
+        (first ? selection.custom : selection.second) && h.button.class("quiet-link")
+          .on("click", PatternsMessage.ClearedWindow({ which })).children(first ? "Use preset" : "Remove comparison")
+      )
+    }),
     h.div.class("pattern-range").attr("role", "group").attr("aria-label", "Period").children(
-      choice(h, "All time", PatternsMessage.ChoseRange({ days: 0 }), selection.range === 0),
-      choice(h, "7 days", PatternsMessage.ChoseRange({ days: 7 }), selection.range === 7),
-      choice(h, "30 days", PatternsMessage.ChoseRange({ days: 30 }), selection.range === 30),
-      choice(h, "90 days", PatternsMessage.ChoseRange({ days: 90 }), selection.range === 90)
+      choice(h, "All time", PatternsMessage.ChoseRange({ days: 0 }), selection.custom === null && selection.range === 0),
+      choice(h, "7 days", PatternsMessage.ChoseRange({ days: 7 }), selection.custom === null && selection.range === 7),
+      choice(h, "30 days", PatternsMessage.ChoseRange({ days: 30 }), selection.custom === null && selection.range === 30),
+      choice(h, "90 days", PatternsMessage.ChoseRange({ days: 90 }), selection.custom === null && selection.range === 90)
     ),
     h.div.class("pattern-row").children(
       choice(h, "Compare with the period before", PatternsMessage.ToggledCompare(), selection.compare, "pattern-wide"),
@@ -285,7 +301,7 @@ const groupTitle = (selection: Selection, group: GroupStat, label: (key: string)
   selection.split === null ? "All dreams" : group.group === "with" ? `With ${label(selection.split)}` : `Without ${label(selection.split)}`
 
 const statLine = (share: Share): string =>
-  share.total === 0 ? "No dreams · unavailable" : `${share.count} of ${share.total} · ${percentText(share)}`
+  share.total === 0 ? "Share unavailable because there are no dreams to count" : `${share.count} of ${share.total} · ${percentText(share)}`
 
 /** The comparison: the focus tag's share in each group, with its sources one tap away. */
 export const comparisonCard = (h: H, analysis: Analysis) => {
@@ -408,7 +424,8 @@ const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, l
   const excerpt = body.length > 140 ? `${body.slice(0, 139)}…` : body
   const sample = selection.dataset === "sample"
   const link = sample
-    ? h.div.class("entry-link").children(
+    ? h.button.class("entry-link", "sample-link").attr("type", "button")
+      .on("click", PatternsMessage.OpenedSample({ id: dream.id })).children(
         h.p.class("entry-meta").children(`${formatStamp(dream.createdAt)} · ${sampleLabel(dream)}`),
         h.h3.class("entry-title").children(title !== "" ? title : headingOf(dream)),
         excerpt !== "" && h.p.class("entry-text").children(excerpt)
@@ -426,6 +443,31 @@ const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, l
 }
 
 /** The matching dreams, or one group's, so every count can be followed to what it was made of. */
+/** Count each range against its own collection, including rows without the chosen tags. */
+export const windowsCard = (h: H, analysis: Analysis) => {
+  const { selection, windows, eligible, zone } = analysis
+  if (!windows) return eligible.length === 0
+    ? note(h, "Share unavailable because there are no dreams in this period.") : null
+  const { first, second, between } = windows
+  const overlap = second.period.from <= first.period.to && first.period.from <= second.period.to
+  return card(h, "pattern-windows", "Matching dreams by period",
+    note(h, [zone, selection.mode === "any" ? "Match any" : "Match all", ...selection.include.map(analysis.label), ...selection.exclude.map(key => "Exclude " + analysis.label(key))].join(" · ")),
+    note(h, overlap ? "Overlapping dates count independently in each period." :
+      between === 1 ? "One intervening day excluded." : between + " intervening days excluded."),
+    ...[first, second].map(({ period, eligible, matching, share }) =>
+      h.details.class("pattern-window").children(
+        h.summary.children(periodText(period) + " · " + statLine(share)),
+        h.div.class("pattern-dreams").children(eligible.map(dream =>
+          h.div.key(dream.id).children(
+            h.small.children(matching.includes(dream) ? "Matches" : "Outside selection"),
+            sourceRow(h, dream, selection, false, analysis.label)
+          )
+        ))
+      )
+    )
+  )
+}
+
 export const sourcesCard = (h: H, analysis: Analysis) => {
   const { selection, matching, groups } = analysis
   const name = analysis.label

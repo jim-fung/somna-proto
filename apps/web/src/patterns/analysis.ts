@@ -1,6 +1,6 @@
 import { formatDay, formatMonth, type Dream } from "../domain/Dream.ts"
 import type { DreamTags } from "../journal/Queries.ts"
-import type { Group, Mode, RangeDays, Selection } from "./messages.ts"
+import type { Group, Mode, RangeDays, Selection, Window } from "./messages.ts"
 
 /**
  * Everything Patterns counts. Pure functions over one set of dreams: the
@@ -97,12 +97,55 @@ export interface Period {
   readonly days: number
 }
 
+/** A calendar date as it is written in a date field, "YYYY-MM-DD", at local midnight. Null for anything else. */
+export const dayOf = (date: string): number | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!match || Number(match[1]) < 1000) return null
+  const time = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime()
+  return isoDay(time) === date ? time : null
+}
+
+const pad = (value: number): string => String(value).padStart(2, "0")
+
+/** The calendar date of a time, as a date field writes it. */
+export const isoDay = (time: number): string => {
+  const date = new Date(time)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/** The zone a period's days are counted in. It is this device's own, and it is said beside every range. */
+export const zoneOf = (): string => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "this device’s time zone"
+  } catch {
+    return "this device’s time zone"
+  }
+}
+
 /**
- * The period looked at: the last `days` days ending on the newest dream's
- * day, or the whole span from the oldest to the newest dream. The newest
- * dream, not today, is the anchor, so the samples keep their own dates.
+ * The period of a hand-chosen range. The two dates may be given in either
+ * order, and the same date twice is one day. Null for a date that is not one.
  */
-export const periodOf = (dreams: ReadonlyArray<Dream>, days: RangeDays): Period | null => {
+export const windowOf = (window: Window): Period | null => {
+  const from = dayOf(window.from)
+  const to = dayOf(window.to)
+  if (from === null || to === null) return null
+  const first = Math.min(from, to)
+  const last = Math.max(from, to)
+  return { from: first, to: last, days: Math.round((last - first) / DAY_MS) + 1 }
+}
+
+/**
+ * The period looked at: a hand-chosen range when there is one, else the last
+ * `days` days ending on the newest dream's day, or the whole span from the
+ * oldest to the newest dream. The newest dream, not today, is the anchor, so
+ * the samples keep their own dates.
+ */
+export const periodOf = (dreams: ReadonlyArray<Dream>, days: RangeDays, custom?: Window | null): Period | null => {
+  if (custom) {
+    const chosen = windowOf(custom)
+    if (chosen !== null) return chosen
+  }
   if (dreams.length === 0) return null
   let newest = 0
   let oldest = Number.MAX_SAFE_INTEGER
@@ -404,7 +447,7 @@ export interface Bucket {
  * stays legible on a phone.
  */
 export const bucketsOf = (period: Period): ReadonlyArray<Bucket> => {
-  const size = period.days <= 7 ? 1 : period.days <= 182 ? 7 : 30
+  const size = period.days <= 7 ? 1 : period.days <= 182 ? 7 : Math.max(30, Math.ceil(period.days / 48))
   const buckets: Array<Bucket> = []
   let end = shiftDay(period.to, 1)
   while (end > period.from) {
@@ -412,7 +455,7 @@ export const bucketsOf = (period: Period): ReadonlyArray<Bucket> => {
     buckets.unshift({
       from,
       to: end,
-      label: size === 1 ? formatDay(from) : size === 30 ? formatMonth(from) : `Week of ${formatDay(from)}`
+      label: size === 1 ? formatDay(from) : size >= 30 ? formatMonth(from) : `Week of ${formatDay(from)}`
     })
     end = from
   }
@@ -422,9 +465,32 @@ export const bucketsOf = (period: Period): ReadonlyArray<Bucket> => {
 export const countIn = (dreams: ReadonlyArray<Dream>, bucket: Bucket): number =>
   dreams.filter((dream) => dream.createdAt >= bucket.from && dream.createdAt < bucket.to).length
 
+/** One hand-chosen range with its own denominator and sources. */
+export interface WindowStat {
+  readonly period: Period
+  /** Every dream in the range: what a share of it is taken of. */
+  readonly eligible: ReadonlyArray<Dream>
+  /** The eligible dreams that also satisfy the tag choice. */
+  readonly matching: ReadonlyArray<Dream>
+  /** The share of the range that satisfies the tag choice. Null percent when the range is empty. */
+  readonly share: Share
+}
+
+/** Two ranges compared with each other, each counted on its own. */
+export interface Windows {
+  readonly first: WindowStat
+  readonly second: WindowStat
+  /** Whole days that lie in neither range. Zero when they meet or overlap. */
+  readonly between: number
+}
+
 export interface Analysis {
   /** The tags are keys: stable through a rename or a merge. Show them through `label`. */
   readonly selection: Selection
+  /** The zone every range's days are counted in. */
+  readonly zone: string
+  /** Set when a second range is chosen. */
+  readonly windows: Windows | null
   /** The current label of a tag key. */
   readonly label: (key: string) => string
   /** What a rename, a merge or a removal did to the chosen tags. */
@@ -449,7 +515,7 @@ export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: 
   const keyed = all.filter(sharedContent).map((dream) => ({ ...dream, tags: identity.keysOf(dream) }))
   const resolved = resolveSelection(chosen, identity, keyed)
   const selection = resolved.selection
-  const period = periodOf(keyed, selection.range)
+  const period = periodOf(keyed, selection.range, selection.custom)
   if (period === null) return null
   const previous = periodBefore(period)
   const eligible = keyed.filter((dream) => inPeriod(dream, period))
@@ -457,8 +523,24 @@ export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: 
   const matching = eligible.filter((dream) => matches(dream, selection))
   const previousMatching = inPrevious.filter((dream) => matches(dream, selection))
   const focus = selection.focus ?? ""
+  // Each range is counted on its own: its denominator is its own dreams, never the other range's.
+  const stat = (range: Period): WindowStat => {
+    const inRange = keyed.filter((dream) => inPeriod(dream, range))
+    const found = inRange.filter((dream) => matches(dream, selection))
+    return { period: range, eligible: inRange, matching: found, share: shareOf(found.length, inRange.length) }
+  }
+  const secondPeriod = selection.second === null ? null : windowOf(selection.second)
   return {
     selection,
+    zone: zoneOf(),
+    windows: secondPeriod === null
+      ? null
+      : {
+          first: stat(period),
+          second: stat(secondPeriod),
+          between: Math.max(0, Math.round((Math.max(period.from, secondPeriod.from) -
+            shiftDay(Math.min(period.to, secondPeriod.to), 1)) / DAY_MS))
+        },
     label: identity.label,
     notices: noticesOf(resolved, identity.label),
     all: keyed,
@@ -508,4 +590,6 @@ export const explain = (analysis: Analysis): ReadonlyArray<string> => {
   return notes
 }
 
-export const periodText = (period: Period): string => `${formatDay(period.from)} – ${formatDay(period.to)}`
+/** One day is named once; a range is named from its first day to its last. */
+export const periodText = (period: Period): string =>
+  period.from === period.to ? formatDay(period.from) : `${formatDay(period.from)} – ${formatDay(period.to)}`

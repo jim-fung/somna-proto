@@ -229,3 +229,10 @@
 .pattern-controls[open] summary { margin-bottom: .6rem; }
 .pattern-stack .tr-entry { gap: .3rem; padding-block: .4rem; }
 .pattern-stack .tr-entry summary { color: var(--ink); font-weight: 600; }
+
+.pattern-dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: .75rem; }
+.pattern-dates > * { min-width: 0; }
+.pattern-dates .quiet-link { grid-column: 1 / -1; justify-self: start; }
+.pattern-window summary { cursor: pointer; min-height: 44px; padding-block: .7rem; }
+.pattern-sample .sample-link { text-align: start; width: 100%; color: inherit; background: transparent; }
+.pattern-sample .sample-link .entry-title { text-decoration: underline; text-underline-offset: .2em; }
