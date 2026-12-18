@@ -96,7 +96,7 @@ const localDate = (time: number) => {
 
 /** Only an explicit text search scans content. Keep matching IDs, never a plaintext index. */
 export class JournalPage extends Query.Service<JournalPage>()("somna/journal/Page", {
-  args: { ownerId: Schema.String, attempt: Schema.Number, words: Schema.String, day: Schema.String, page: Schema.Number },
+  args: { ownerId: Schema.String, attempt: Schema.Number, pendingIds: Schema.Array(Schema.String), words: Schema.String, day: Schema.String, page: Schema.Number },
   success: Schema.Struct({
     rows: Schema.Array(Dream), total: Schema.Number, count: Schema.Number, page: Schema.Number, pages: Schema.Number
   }),
@@ -107,10 +107,15 @@ export class JournalPage extends Query.Service<JournalPage>()("somna/journal/Pag
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const journal = yield* Journal
-    return ({ ownerId, words, day, page }) => Effect.gen(function*() {
+    return ({ ownerId, pendingIds, words, day, page }) => Effect.gen(function*() {
       const terms = fold(words).split(/\s+/).filter(Boolean)
-      const filtering = day !== "" || terms.length > 0
-      const { rows: times, total } = yield* journal.times(ownerId, filtering ? undefined : page)
+      // A commit can reach disk before its reply reaches the writer. Keep
+      // those IDs out of page boundaries and totals until acknowledged.
+      const provisional = new Set(pendingIds)
+      const filtering = day !== "" || terms.length > 0 || provisional.size > 0
+      const index = yield* journal.times(ownerId, filtering ? undefined : page)
+      const times = provisional.size ? index.rows.filter(d => !provisional.has(d.id)) : index.rows
+      const total = index.total - (index.rows.length - times.length)
       const candidates = times.filter(d => !day || localDate(d.createdAt) === day).map(d => d.id)
       const view = yield* Effect.tryPromise(() => readTagView(ownerId, [])).pipe(Effect.catch(() => Effect.succeed(null)))
       const read = (ids: string[]) => journal.list(ownerId, ids).pipe(

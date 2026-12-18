@@ -1,66 +1,43 @@
 import { Labels } from "../tags/Labels.ts"
 import { DateTime, Effect, Layer, Schema } from "effect"
-import { CircleAlert, Check, ChevronRight, Moon, Pencil, Plus, Tag as TagIcon, Mic } from "lucide"
+import { Check, ChevronRight, Moon, Pencil, Plus, Tag as TagIcon, Mic } from "lucide"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Head, Query, Router, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Landscape, Reflection, Notice, Sheet, Spinner, TextArea, Theme } from "../../../../packages/ui/src/index.ts"
 import {
   DREAM_LIMITS,
-  DreamSchema,
-  SaveInputSchema,
-  firstLine,
   formatStamp,
-  formatTime,
   normalizeTags,
   textOfKeep,
   JournalTag,
-  type Dream,
-  type SaveInput
+  type Dream
 } from "../domain/Dream.ts"
-import { Journal, JournalCode, certainlyNotCommitted, describeCode } from "../journal/Journal.ts"
+import { Keeps, KeepMessage, PendingKeep, Receipt } from "../journal/Keeps.ts"
 import { ProbeJournal } from "../journal/Queries.ts"
 import { TagPicker } from "../journal/TagPicker.ts"
 import { Questions } from "../trainer/Questions.ts"
 import { journal as device } from "../../../../packages/database/browser/index.ts"
-import { localChange } from "../sync/Runtime.ts"
 import { syncStates } from "../sync/Shared.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 
+const Identity = { startedAt: Schema.Number, id: Schema.String, operationId: Schema.String }
 const Phase = UiSchema.TaggedEnum({
   Home: {},
   Resting: {},
   /** `startedAt` is the dream's own time, kept whatever happens to the save. */
-  Composing: { startedAt: Schema.Number }
-})
-
-/** Where a Keep stands. Only a committed entry is ever called saved. */
-const Save = UiSchema.TaggedEnum({
-  Saving: {},
-  /** No confirmation yet: the entry may have committed after a lost reply. */
-  Uncertain: {},
-  Checking: {},
-  /** Definitely not kept. The words are still here to retry or change. */
-  Missing: {},
-  Rejected: { code: JournalCode },
-  Saved: { dream: DreamSchema }
+  Composing: Identity
 })
 
 export const CapturePageMessage = UiSchema.TaggedEnum({
   RequestedComposer: { focus: Schema.Boolean },
-  StartedComposer: { startedAt: Schema.Number, focus: Schema.Boolean },
+  StartedComposer: { ...Identity, focus: Schema.Boolean, reopen: Schema.NullOr(Schema.String) },
   UpdatedText: { text: Schema.String },
   ToggledTags: { value: Schema.Array(Schema.String) },
   RequestedKeep: {},
-  RequestedRetry: {},
-  RequestedCheck: {},
-  SucceededKeep: { dream: DreamSchema },
-  RejectedKeep: { code: JournalCode, input: SaveInputSchema },
-  UncertainKeep: { code: JournalCode, input: SaveInputSchema },
-  CheckedKeep: { dream: Schema.NullOr(DreamSchema) },
-  FailedCheck: {},
-  ClickedBackToWords: {},
+  Confirmed: { receipt: Receipt },
+  Reopen: { operationId: Schema.String },
   ClickedDiscard: {},
   AttemptedLeave: { attempt: Router.Attempt },
   ConfirmedDiscard: {},
@@ -72,66 +49,16 @@ export const CapturePageMessage = UiSchema.TaggedEnum({
 const Text = Html.ref("CaptureText", "textarea")
 const silent = () => Component.noop
 
-const Draft = Schema.Struct({ text: Schema.String, tags: Schema.Array(Schema.String), createdAt: Schema.Number })
-
 class BeginCapture extends Command.Service<BeginCapture>()("somna/capture/Begin", {
-  args: { focus: Schema.Boolean },
+  args: { focus: Schema.Boolean, reopen: Schema.NullOr(Schema.String) },
   success: CapturePageMessage
 }) {
   // The dream's time is read from the clock when the attempt begins.
-  static readonly layer = this.toLayer(Effect.gen(function*() {
-    return ({ focus }) =>
-      Effect.map(DateTime.now, (now) => CapturePageMessage.StartedComposer({ startedAt: DateTime.toEpochMillis(now), focus }))
-  }))
-}
-
-class KeepDream extends Command.Service<KeepDream>()("somna/capture/Keep", {
-  args: { ownerId: Schema.String, draft: Draft, again: Schema.NullOr(SaveInputSchema) },
-  success: CapturePageMessage,
-  invalidates: () => [JournalTag]
-}) {
-  static readonly layer = this.toLayer(Effect.gen(function*() {
-    const journal = yield* Journal
-    return ({ ownerId, draft, again }) => {
-      const input: SaveInput = again === null
-        ? {
-            operationId: crypto.randomUUID(),
-            id: crypto.randomUUID(),
-            text: textOfKeep(draft.text, draft.tags),
-            tags: [...draft.tags],
-            createdAt: draft.createdAt,
-            baseRevision: 0
-          }
-        : { ...again, tags: [...again.tags] }
-      return journal.save(ownerId, input).pipe(
-        Effect.match({
-          onSuccess: (dream) => CapturePageMessage.SucceededKeep({ dream }),
-          onFailure: (error) =>
-            certainlyNotCommitted(error.code)
-              ? CapturePageMessage.RejectedKeep({ code: error.code, input })
-              : CapturePageMessage.UncertainKeep({ code: error.code, input })
-        })
-      )
-    }
-  }))
-}
-
-/** Resolves a lost reply by the original operation, so a retry can never make a second entry. */
-class CheckKeep extends Command.Service<CheckKeep>()("somna/capture/Check", {
-  args: { ownerId: Schema.String, operationId: Schema.String },
-  success: CapturePageMessage
-}) {
-  static readonly layer = this.toLayer(Effect.gen(function*() {
-    const journal = yield* Journal
-    return ({ ownerId, operationId }) =>
-      journal.lookup(ownerId, operationId).pipe(
-        Effect.tap(dream => Effect.sync(() => { if (dream) localChange(ownerId, dream.id) })),
-        Effect.match({
-          onSuccess: (dream) => CapturePageMessage.CheckedKeep({ dream }),
-          onFailure: () => CapturePageMessage.FailedCheck()
-        })
-      )
-  }))
+  static readonly layer = this.toLayer(Effect.succeed(({ focus, reopen }) =>
+    Effect.map(DateTime.now, now => CapturePageMessage.StartedComposer({
+      startedAt: DateTime.toEpochMillis(now), id: crypto.randomUUID(), operationId: crypto.randomUUID(), focus, reopen
+    }))
+  ))
 }
 
 // Reuse the read-only local inventory so wake capture never opens audio, notes or transcripts.
@@ -169,14 +96,14 @@ const hasContent = (text: string, tags: ReadonlyArray<string>): boolean => text.
 const canKeep = (text: string, tags: ReadonlyArray<string>): boolean =>
   hasContent(text, tags) && text.length <= DREAM_LIMITS.textMaxLength && tags.length <= DREAM_LIMITS.maxTags
 
-const home = { phase: Phase.Home(), text: "", tags: [], save: null, input: null, discardOpen: false, leaving: null }
+const home = { phase: Phase.Home(), text: "", tags: [], submitted: false, confirmed: null, discardOpen: false, leaving: null }
 
 const CapturePageModel = Schema.Struct({
   phase: Phase,
   text: Schema.String,
   tags: Schema.Array(Schema.String),
-  save: Schema.NullOr(Save),
-  input: Schema.NullOr(SaveInputSchema),
+  submitted: Schema.Boolean,
+  confirmed: Schema.NullOr(Receipt),
   discardOpen: Schema.Boolean,
   leaving: Schema.NullOr(Router.Attempt)
 })
@@ -187,23 +114,35 @@ const CapturePageModel = Schema.Struct({
  */
 export const CapturePage = Html.component({
   name: "CapturePage",
-  props: Schema.Struct({ ownerId: Schema.String, theme: Theme }),
+  props: Schema.Struct({ ownerId: Schema.String, theme: Theme, saved: Schema.NullOr(Receipt) }),
   model: CapturePageModel,
   message: CapturePageMessage,
-  reads: { preferences: PreferencesProvider },
+  reads: { preferences: PreferencesProvider, keeps: Keeps },
   // A reload starts at home; a half-written dream is never restored as if kept.
   restore: false,
   queries: {
     ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) },
     drafts: { query: DraftCount, args: ({ props, model }) =>
-      model.phase._tag === "Home" && model.save === null ? { ownerId: props.ownerId } : undefined }
+      model.phase._tag === "Home" ? { ownerId: props.ownerId } : undefined }
   }
 }).make({
   init: () => home,
+  onPropsChange: (props, previous) => props.saved && props.saved.operationId !== previous.saved?.operationId
+    ? CapturePageMessage.Confirmed({ receipt: props.saved }) : undefined,
   update: {
-    RequestedComposer: ($, { focus }) => ($.model.phase._tag === "Home" ? $.run(BeginCapture.make({ focus })) : $.model),
-    StartedComposer: ($, { startedAt, focus }) => {
-      const next = $.set({ ...home, phase: Phase.Composing({ startedAt }) })
+    RequestedComposer: ($, { focus }) => ($.model.phase._tag === "Home" ? $.run(BeginCapture.make({ focus, reopen: null })) : $.model),
+    StartedComposer: ($, { startedAt, id, operationId, focus, reopen }) => {
+      // Retry reuses the original intent. Choosing to edit creates a new
+      // intent while preserving the original time and the rejected words.
+      if (reopen !== null) {
+        const row = $.reads.keeps.pending.find(p => p.input.operationId === reopen)
+        if (!row || (row.state._tag !== "Rejected" && row.state._tag !== "Missing")) return $.model
+        const phase = Phase.Composing({ startedAt: row.input.createdAt, id, operationId })
+        return $.set({ ...home, phase, text: row.input.text, tags: row.input.tags })
+          .send(Keeps, KeepMessage.Edit({ operationId: reopen }))
+          .run(HtmlCommand.focus(Text, silent))
+      }
+      const next = $.set({ ...home, phase: Phase.Composing({ startedAt, id, operationId }) })
       // "Type" opens with the keyboard: focus the words once the composer is drawn.
       return focus ? next.run(HtmlCommand.focus(Text, silent)) : next
     },
@@ -211,41 +150,15 @@ export const CapturePage = Html.component({
     ToggledTags: ($, { value }) => $.evolve({ tags: value }),
     RequestedKeep: ($) => {
       const phase = $.model.phase
-      if (phase._tag !== "Composing" || $.model.save !== null) return $.model
-      if (!canKeep($.model.text, $.model.tags)) return $.model
-      return $.evolve({ save: Save.Saving() }).run(
-        KeepDream.make({
-          ownerId: $.props.ownerId,
-          draft: { text: $.model.text, tags: normalizeTags($.model.tags), createdAt: phase.startedAt },
-          again: null
-        })
-      )
+      if (phase._tag !== "Composing" || $.model.submitted || !canKeep($.model.text, $.model.tags)) return $.model
+      const tags = normalizeTags($.model.tags)
+      const text = textOfKeep($.model.text, tags)
+      const input = { id: phase.id, operationId: phase.operationId, createdAt: phase.startedAt, baseRevision: 0, text, tags }
+      return $.evolve({ submitted: true, text, tags }).send(Keeps, KeepMessage.Submit({ ownerId: $.props.ownerId, input }))
     },
-    RequestedRetry: ($) => {
-      if ($.model.save?._tag !== "Missing" && $.model.save?._tag !== "Rejected") return $.model
-      const input = $.model.input
-      return input === null ? $.model : $.evolve({ save: Save.Saving() }).run(
-        KeepDream.make({ ownerId: $.props.ownerId, draft: { text: "", tags: [], createdAt: 0 }, again: input })
-      )
-    },
-    RequestedCheck: ($) => {
-      if ($.model.save?._tag !== "Uncertain") return $.model
-      const input = $.model.input
-      return input === null
-        ? $.model
-        : $.evolve({ save: Save.Checking() }).run(CheckKeep.make({ ownerId: $.props.ownerId, operationId: input.operationId }))
-    },
-    SucceededKeep: ($, { dream }) => $.set({ ...home, save: Save.Saved({ dream }) }),
-    RejectedKeep: ($, { code, input }) => $.evolve({ save: Save.Rejected({ code }), input }),
-    UncertainKeep: ($, { code, input }) => $.evolve({ save: Save.Uncertain(), input }),
-    // A lookup answers the same question the save left open, and never commits anything.
-    CheckedKeep: ($, { dream }) =>
-      dream === null ? $.evolve({ save: Save.Missing() }) : $.set({ ...home, save: Save.Saved({ dream }) }),
-    FailedCheck: ($) => $.evolve({ save: Save.Uncertain() }),
-    ClickedBackToWords: ($) =>
-      $.model.save?._tag === "Missing" || $.model.save?._tag === "Rejected"
-        ? $.evolve({ save: null, input: null })
-        : $.model,
+    Confirmed: ($, { receipt }) => $.model.submitted && $.model.phase._tag === "Composing" &&
+      $.model.phase.operationId === receipt.operationId ? $.evolve({ confirmed: receipt }) : $.model,
+    Reopen: ($, { operationId }) => $.run(BeginCapture.make({ focus: true, reopen: operationId })),
     ClickedDiscard: ($) =>
       hasContent($.model.text, $.model.tags) ? $.evolve({ discardOpen: true }) : $.set(home),
     AttemptedLeave: ($, { attempt }) => $.evolve({ discardOpen: true, leaving: attempt }),
@@ -257,29 +170,30 @@ export const CapturePage = Html.component({
   },
   subscriptions: ({ model }) => [
     model.phase._tag === "Composing" && hasContent(model.text, model.tags) &&
-      (model.save === null || model.save._tag === "Rejected" || model.save._tag === "Missing") &&
+      !model.submitted &&
       Router.blocked("capture", (attempt) => CapturePageMessage.AttemptedLeave({ attempt }))
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Capture")],
   view: (h, model) => {
-    const save = model.save
-    const composing = model.phase._tag === "Composing"
-    const inProgress = save !== null && save._tag !== "Saved"
-    const title = save !== null && save._tag === "Saved"
-      ? "Saved on this device"
-      : inProgress
-      ? "Keeping your dream"
-      : composing
-      ? "Keep a word or a tag"
-      : "What do you remember?"
-    const sub = save !== null && save._tag === "Saved"
-      ? formatStamp(save.dream.createdAt)
-      : inProgress || composing
-      ? "Kept dreams sync when connected."
-      : "A few words or a tag are enough."
+    const { phase, confirmed } = model
+    const composing = phase._tag === "Composing"
+    const saved: Dream | null = confirmed && composing ? {
+      id: confirmed.id, createdAt: phase.startedAt, updatedAt: confirmed.updatedAt, revision: 1,
+      text: model.text, tags: model.tags
+    } : null
+    const pending = h.reads.keeps.pending.filter(row => !composing || row.input.operationId === phase.operationId)
+      .map(row => PendingKeep(h, {
+        key: row.input.operationId, props: { row, inLogbook: false },
+        onEmit: { Edit: ({ input }) => CapturePageMessage.Reopen({ operationId: input.operationId }) }
+      }))
+    const title = saved ? "Saved on this device" : model.submitted ? "Keeping your dream" :
+      composing ? "Keep a word or a tag" : "What do you remember?"
+    const sub = saved ? formatStamp(saved.createdAt) :
+      composing ? "Kept dreams sync when connected." : "A few words or a tag are enough."
 
     const homeView = () =>
       h.div.class("capture-home").children(
+        pending,
         h.div.class("record").children(
           h.a.class("record-link").attr("href", AppRoute.Record.href()).children(
             h.span.class("record-btn").children(Icon(h, Mic)),
@@ -311,35 +225,6 @@ export const CapturePage = Html.component({
         h.div.class("saved-actions").children(
           Button(h, { variant: "tonal", onPress: CapturePageMessage.ClickedNewDream() }).children(Icon(h, Plus), "New dream"),
           Button(h, { variant: "quiet", onPress: CapturePageMessage.ClickedReturnToSleep() }).children(Icon(h, Moon), "Return to sleep")
-        )
-      )
-    }
-
-    const progressView = () => {
-      if (save === null || save._tag === "Saved") return null
-      const pending = save._tag === "Saving" || save._tag === "Checking"
-      const note = save._tag === "Saving"
-        ? "Keeping your dream…"
-        : save._tag === "Checking"
-        ? "Still checking this save…"
-        : save._tag === "Uncertain"
-        ? "No confirmation yet. Check whether this dream was saved before trying again."
-        : save._tag === "Missing"
-        ? "This save didn't reach the journal. Your words are still here."
-        : describeCode(save.code)
-      const heading = firstLine(model.text, 60) || model.tags.join(" · ") || "This dream"
-      const time = model.phase._tag === "Composing" ? formatTime(model.phase.startedAt) : ""
-      return h.div.class("entry entry-pending").attr("role", "status").children(
-        h.p.class("entry-meta").children(time),
-        h.h3.class("entry-title").children(heading),
-        h.p.class("pending-note").children(pending ? Spinner(h) : Icon(h, CircleAlert), note),
-        h.div.class("composer-actions").children(
-          (save._tag === "Rejected" || save._tag === "Missing") &&
-            Button(h, { variant: "ghost", onPress: CapturePageMessage.ClickedBackToWords() }).children("Back to your words"),
-          (save._tag === "Rejected" || save._tag === "Missing") &&
-            Button(h, { variant: "primary", onPress: CapturePageMessage.RequestedRetry() }).children("Retry this save"),
-          save._tag === "Uncertain" &&
-            Button(h, { variant: "primary", onPress: CapturePageMessage.RequestedCheck() }).children("Check this save")
         )
       )
     }
@@ -406,8 +291,8 @@ export const CapturePage = Html.component({
         )
       ),
       h.div.class("page-body").children(
-        save !== null && save._tag === "Saved" ? savedView(save.dream)
-        : inProgress ? progressView()
+        saved ? savedView(saved)
+        : model.submitted ? pending
         : composing ? composerView()
         : homeView(),
         Sheet(h, {
@@ -427,6 +312,6 @@ export const CapturePage = Html.component({
   }
 }).pipe(
   Component.provide(
-    Layer.mergeAll(BeginCapture.layer, KeepDream.layer, CheckKeep.layer, DraftCount.layer).pipe(Layer.provide(Journal.layer))
+    Layer.mergeAll(BeginCapture.layer, DraftCount.layer)
   )
 )

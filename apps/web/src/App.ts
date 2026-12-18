@@ -10,6 +10,7 @@ import { Reflection, Theme, formatClockTime, inSleepHours, resolveTheme } from "
 import { Icon } from "../../../packages/ui/src/index.ts"
 import { Access, SessionState, accessLayers } from "./account/Access.ts"
 import { Account } from "./account/Auth.ts"
+import { Keeps, keepLayer } from "./journal/Keeps.ts"
 import { journalLayers } from "./journal/Queries.ts"
 import { onReplicaChange, RefreshJournal, SyncMessage, syncSession } from "./sync/Session.ts"
 import { AuthPage } from "./pages/AuthPage.ts"
@@ -105,7 +106,8 @@ const AccountGate = Html.component({
     sleep: Schema.Boolean
   }),
   model: Schema.Null,
-  message: SyncMessage
+  message: SyncMessage,
+  reads: { keeps: Keeps }
 }).make({
   init: () => null,
   update: ($) => $.run(RefreshJournal.make()),
@@ -113,18 +115,25 @@ const AccountGate = Html.component({
   view: (h) => {
     const { ownerId, account, session, theme } = h.props
     const path = AppRoute.printPath(h.props.route)
-    const journalProps = { ownerId, account, session, theme }
+    const { pending, saved } = h.reads.keeps
+    const captureProps = { ownerId, theme, saved }
+    const journalProps = { ownerId, account, session, theme, pendingIds: pending.map(p => p.input.id) }
+    const route = h.props.route
+    const privatePage = route._tag !== "Help" && route._tag !== "NotFound" && route._tag !== "SignIn"
     return h.div.class("account").children(
+      h.div.class("sr-only").attr("role", "status").attr("aria-atomic", "true").children(
+        saved && h.span.key(saved.operationId).children("Saved on this device")
+      ),
       // Keep wake capture and recording quiet, including missed-cue notifications.
-      h.props.route._tag !== "Capture" && h.props.route._tag !== "Record" &&
+      privatePage && h.props.route._tag !== "Capture" && h.props.route._tag !== "Record" &&
         !(h.props.route._tag === "Home" && h.props.sleep) && Cues(h, { key: "cues", props: { ownerId } }),
       AppRoute.match(h.props.route, {
         // Home is Capture during sleep hours and the Logbook the rest of the time.
         Home: () =>
           h.props.sleep
-            ? CapturePage(h, { key: "home", props: { ownerId, theme } })
+            ? CapturePage(h, { key: "home", props: captureProps })
             : LogbookPage(h, { key: "home", props: journalProps }),
-        Capture: () => CapturePage(h, { key: path, props: { ownerId, theme } }),
+        Capture: () => CapturePage(h, { key: path, props: captureProps }),
         Record: () => RecordPage(h, { key: path, props: { ownerId, theme } }),
         ReviewQueue: () => Recordings(h, { key: path, props: { ownerId, theme, compact: false } }),
         Review: (route) => ReviewPage(h, { key: path, props: { ownerId, theme, id: route.params.id } }),
@@ -133,13 +142,13 @@ const AccountGate = Html.component({
         Patterns: () => PatternsPage(h, { key: path, props: { ownerId, theme } }),
         Trainer: () => TrainerPage(h, { key: path, props: { ownerId, theme } }),
         Settings: () => SettingsPage(h, { key: path, props: journalProps }),
-        SignIn: () => null,
-        Help: () => null,
-        NotFound: () => null
+        SignIn: () => AuthPage(h, { key: "auth", props: { theme, resume: true, redirect: true } }),
+        Help: () => HelpPage(h, { key: path, props: { theme } }),
+        NotFound: () => NotFoundPage(h)
       })
     )
   }
-}).pipe(Component.provide([Query.layer(), journalLayers, patternsLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
+}).pipe(Component.provide([Query.layer(), journalLayers, Keeps, keepLayer, patternsLayers, RefreshJournal.layer, ListTraining.layer, SaveTraining.layer]))
 
 /** A neutral surface with no journal content, shown while access is checked. */
 const Shield = <M>(h: Html.H<M>) =>
@@ -249,7 +258,7 @@ export const App = Html.component({
     // At launch only the neutral surface shows, until the access check settles.
     if (!prefs.loaded || model.minutes === null || (status._tag === "Checking" && !isPublic)) return Shield(h)
 
-    const publicPage = AppRoute.match(route, {
+    const publicPage = open ? null : AppRoute.match(route, {
       Help: (help) => HelpPage(h, { key: AppRoute.printPath(help), props: { theme } }),
       NotFound: () => NotFoundPage(h),
       Home: () => null,
@@ -273,19 +282,21 @@ export const App = Html.component({
         props: { ownerId: open.ownerId, session: `${open.session._tag}:${model.resumes}` }
       }),
       h.div.class("app-card").children(
-        isPublic
+        isPublic && !open
           ? h.main.class("main").id("main").children(publicPage)
           : h.div.class("app-live").class(shielded && "is-shielded").children(
-              open !== null && h.header.class("topbar").children(
+              !isPublic && open !== null && h.header.class("topbar").children(
                 h.a.class("brand").attr("href", AppRoute.Logbook.href()).children(
                   Reflection(h, { class: "brand-mark" }),
                   h.span.class("wordmark").children("Somna")
                 ),
                 h.span.class("clock").attr("aria-label", "Time now").children(clock)
               ),
-              h.main.class("main").id("main").children(
-                open === null || route._tag === "SignIn"
-                  ? AuthPage(h, { key: "auth", props: { theme, resume: open !== null, redirect: route._tag === "SignIn" } })
+              // The header and tabs disappear on Help. Keep the account host
+              // in place while those siblings change.
+              h.main.key("account-main").class("main").id("main").children(
+                open === null
+                  ? AuthPage(h, { key: "auth", props: { theme, resume: false, redirect: route._tag === "SignIn" } })
                   : AccountGate(h, {
                       key: `account:${access.generation}:${open.ownerId}`,
                       props: {
@@ -298,7 +309,7 @@ export const App = Html.component({
                       }
                     })
               ),
-              open !== null && TabBar(h, route, sleep)
+              !isPublic && open !== null && TabBar(h, route, sleep)
             ),
         // Over the private tree, not in place of it: a half-written dream survives the check.
         shielded && Shield(h)

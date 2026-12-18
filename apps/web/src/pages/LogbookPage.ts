@@ -7,6 +7,7 @@ import { Button, Icon, Landscape, Reflection, TextField, Theme } from "../../../
 import { Account } from "../account/Auth.ts"
 import { SessionState } from "../account/Access.ts"
 import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
+import { Keeps, PendingKeep } from "../journal/Keeps.ts"
 import { JournalPage } from "../journal/Queries.ts"
 import { failureText, localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
@@ -75,16 +76,18 @@ export const LogbookPage = Html.component({
     ownerId: Schema.String,
     account: Schema.NullOr(Account),
     session: SessionState,
+    pendingIds: Schema.Array(Schema.String),
     theme: Theme
   }),
   model: Schema.Struct({ attempt: Schema.Number, page: Schema.Number, search: Schema.Boolean, words: Schema.String, day: Schema.String }),
   restore: false,
   message: LogbookMessage,
+  reads: { keeps: Keeps },
   queries: {
     dreams: {
       query: JournalPage, debounce: "160 millis", dropPrevious: true, restore: false,
       args: ({ props, model }) => ({
-        ownerId: props.ownerId, attempt: model.attempt, words: model.words, day: model.day, page: model.page
+        ownerId: props.ownerId, pendingIds: props.pendingIds, attempt: model.attempt, words: model.words, day: model.day, page: model.page
       })
     },
     ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) }
@@ -101,13 +104,14 @@ export const LogbookPage = Html.component({
   },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Logbook")],
   view: (h, model) => {
+    const { pending, saved } = h.reads.keeps
     const status = localStatus(h.props.session._tag, h.queries.ready)
     const result = AsyncResult.isSuccess(h.queries.dreams) ? h.queries.dreams.value : null
     const entry = (dream: Dream) => {
       const excerpt = excerptOf(dream)
       return h.article.class("entry").children(
         h.a.class("entry-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(
-          h.p.class("entry-meta").children(formatTime(dream.createdAt)),
+          h.p.class("entry-meta").children(formatTime(dream.createdAt), saved?.id === dream.id && " · Saved on this device"),
           h.h3.class("entry-title").children(headingOf(dream)),
           excerpt !== null && h.p.class("entry-text").children(excerpt)
         ),
@@ -127,6 +131,9 @@ export const LogbookPage = Html.component({
         status.offline && AsyncResult.isFailure(h.queries.ready) &&
           h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
         SyncBadge(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
+        pending.map(row => PendingKeep(h, {
+          key: row.input.operationId, props: { row, inLogbook: true }, onEmit: { Edit: () => undefined }
+        })),
         AudioRemovals(h, { key: "removals", props: { ownerId: h.props.ownerId } }),
         Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
         (model.search || result && result.total > 0) && h.div.class("log-search").children(
@@ -164,7 +171,7 @@ export const LogbookPage = Html.component({
                 h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", LogbookMessage.ClickedRetry()).children("Try again")
               ),
             onSuccess: ({ value }) => {
-              if (value.total === 0) return h.div.class("empty").children(
+              if (value.total === 0) return pending.length > 0 ? null : h.div.class("empty").children(
                     Reflection(h, { class: "empty-mark" }),
                     h.h2.class("empty-title").children("No dreams yet"),
                     h.p.class("empty-text").children("Keep a few words, a tag or a reviewed recording to start your journal."),
