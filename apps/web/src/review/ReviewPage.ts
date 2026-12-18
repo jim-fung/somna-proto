@@ -170,7 +170,11 @@ export const ReviewPage = Html.component({
     },
     Saved: ($, { action, item, dreamId }) => action === "keep"
       ? $.evolve({ item, saving: null, dirty: false, info: "Recording saved on this device." })
-      : { ...initial, loading: false, outcome: action, dreamId },
+      : {
+          ...initial, loading: false, outcome: action, dreamId,
+          rescued: action === "confirm" && $.model.item?.state === "draft"
+            ? { createdAt: $.model.item.createdAt, tags: $.model.item.tags } : null
+        },
     TryLeave: ($, { attempt }) => $.evolve({ dialog: "leave", leaving: attempt }),
     Leave: ($) => $.model.leaving === null ? $.model : $.set({ ...initial, loading: false }).run(
       Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop))

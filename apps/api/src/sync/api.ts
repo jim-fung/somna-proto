@@ -41,7 +41,8 @@ function operation(data: Uint8Array): SyncOperation {
   const { dream, recording, wiped } = op.value
   if (!isId(op.id) || !isId(op.operationId) || (dream && recording) || (!dream && !recording && !wiped) ||
     (dream && (dream.id !== op.id || dream.voice?.localOnly || (dream.voice && dream.voice.tone.length > 240)))) throw new TransferError(422)
-  if (recording && (wiped || recording.id !== op.id || recording.state !== "kept" || recording.interrupted ||
+  if (recording && (wiped || recording.id !== op.id || recording.state !== "kept" || (recording.interrupted && !recording.playableMs) ||
+    (recording.playableMs !== undefined && (!Number.isSafeInteger(recording.playableMs) || recording.playableMs <= 0)) ||
     !Number.isSafeInteger(recording.bytes) || recording.bytes <= 0 || recording.bytes > MAX_VOICE_BYTES ||
     !Number.isSafeInteger(recording.durationMs) || recording.durationMs < 0 || !demuxerFor(recording.mime) ||
     recording.tags.length > 24 || recording.tags.some((tag) => tag.length > 40 || !tag.trim()) ||

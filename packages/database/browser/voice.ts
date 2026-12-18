@@ -43,8 +43,9 @@ export const voice: VoiceService = Object.freeze({
     (await request({ type: "voice-append", ownerId, recordingId: id, sequence, data: new Uint8Array(data), durationMs })) as VoiceItem,
   update: async (ownerId: string, id: string, patch: VoicePatch, expectedRevision: number): Promise<VoiceItem> =>
     (await request({ type: "voice-update", ownerId, recordingId: id, patch: { ...patch }, expectedRevision })) as VoiceItem,
-  keep: async (ownerId: string, id: string, expectedRevision: number): Promise<VoiceItem> =>
-    (await request({ type: "voice-keep", ownerId, recordingId: id, expectedRevision })) as VoiceItem,
+  keep: async (ownerId: string, id: string, expectedRevision: number, playableMs?: number): Promise<VoiceItem> =>
+    (await request({ type: "voice-keep", ownerId, recordingId: id, expectedRevision,
+      ...(playableMs === undefined ? {} : { playableMs }) })) as VoiceItem,
   list: async (ownerId: string): Promise<ReadonlyArray<VoiceItem>> =>
     (await request({ type: "voice-list", ownerId })) as VoiceItem[],
   get: async (ownerId: string, id: string): Promise<VoiceItem | null> =>

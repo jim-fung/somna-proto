@@ -50,6 +50,7 @@ export type CaptureEvent =
 
 /** The part of the device's voice service a capture writes through. */
 export interface VoiceWriter {
+  audio(ownerId: string, id: string): Promise<Blob>
   begin(ownerId: string, start: VoiceStart): Promise<VoiceItem>
   append(ownerId: string, id: string, sequence: number, data: Uint8Array, durationMs: number): Promise<VoiceItem>
   update(ownerId: string, id: string, patch: VoicePatch, expectedRevision: number): Promise<VoiceItem>
@@ -71,6 +72,28 @@ export const CHECKPOINT_MS = 1000
 export const MAX_DURATION_MS = 10 * 60 * 1000
 /** How long a Stop waits for a recorder that never reports that it stopped. */
 const STOP_GRACE_MS = 3000
+
+/** Decode the bytes the journal can actually read. Metadata and timer
+ * values alone cannot prove that a clip plays. Never open an audio output. */
+export async function playableDuration(blob: Blob): Promise<number> {
+  if (!blob.size || typeof OfflineAudioContext === "undefined") return 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const decode = async () => {
+      const context = new OfflineAudioContext(1, 1, 8000)
+      const audio = await context.decodeAudioData(await blob.arrayBuffer())
+      return Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration * 1000) : 0
+    }
+    return await Promise.race([
+      decode(),
+      new Promise<number>(resolve => { timer = setTimeout(() => resolve(0), 8000) })
+    ])
+  } catch {
+    return 0
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 const candidates: ReadonlyArray<string> = [
   "audio/webm;codecs=opus",
@@ -169,6 +192,7 @@ export class VoiceCapture {
   private pending: Array<Pending> = []
   private draining = false
   private recorderStopped = false
+  private finalizing = false
   /** Set once storage refused a chunk: later chunks are not written out of order. */
   private storageFailed = false
   private interrupt: Interruption | null = null
@@ -259,6 +283,7 @@ export class VoiceCapture {
     this.pending = []
     this.draining = false
     this.recorderStopped = false
+    this.finalizing = false
     this.storageFailed = false
     this.interrupt = null
     this.stoppedAfterMs = 0
@@ -315,6 +340,7 @@ export class VoiceCapture {
     if (this.phase !== "recording" && this.phase !== "stopping") return Promise.resolve(null)
     if (this.phase === "stopping") return this.stopPromise ?? Promise.resolve(null)
     if (reason !== "user" && this.interrupt === null) this.interrupt = reason
+    this.stoppedAfterMs = this.elapsedNow()
     this.phase = "stopping"
     // Held locally: a recorder that reports its stop at once may finalize
     // before this method returns, and that clears the field.
@@ -323,17 +349,18 @@ export class VoiceCapture {
     })
     this.stopPromise = stopped
     const recorder = this.recorder
+    const incomplete = () => {
+      this.interrupt ??= "recorder-error"
+      this.onRecorderStop()
+    }
+    this.stopTimer = setTimeout(incomplete, STOP_GRACE_MS)
     if (recorder !== null && recorder.state !== "inactive") {
       try {
         recorder.stop()
       } catch {
-        this.onRecorderStop()
+        incomplete()
       }
-    } else {
-      this.onRecorderStop()
-    }
-    // A recorder that never reports its stop must not hold the page: what was written stands.
-    this.stopTimer = setTimeout(() => this.onRecorderStop(), STOP_GRACE_MS)
+    } else incomplete()
     return stopped
   }
 
@@ -359,6 +386,7 @@ export class VoiceCapture {
 
   /** Live tags: written after the chunks ahead of them, so revisions never race. */
   setTags(tags: ReadonlyArray<string>): void {
+    if (this.finalizing) return
     this.tags = [...tags]
     if (this.phase === "recording" || this.phase === "stopping") {
       this.tagsDirty = true
@@ -373,7 +401,7 @@ export class VoiceCapture {
   }
 
   private readonly onData = (event: BlobEvent): void => {
-    if (this.phase !== "recording" && this.phase !== "stopping") return
+    if (this.recorderStopped || (this.phase !== "recording" && this.phase !== "stopping")) return
     if (event.data.size === 0) return
     this.pending.push({ sequence: this.sequence++, blob: event.data, durationMs: this.elapsedNow() })
     void this.drain()
@@ -381,8 +409,12 @@ export class VoiceCapture {
 
   private readonly onRecorderStop = (): void => {
     if (this.recorderStopped) return
+    if (this.phase === "recording") {
+      this.autoStop("recorder-error")
+      return
+    }
     this.recorderStopped = true
-    this.stoppedAfterMs = Math.round(this.elapsedNow())
+    if (this.stopTimer !== null) clearTimeout(this.stopTimer)
     void this.drain()
   }
 
@@ -451,21 +483,27 @@ export class VoiceCapture {
   }
 
   private async finalize(): Promise<void> {
-    if (this.phase !== "stopping") return
+    if (this.phase !== "stopping" || this.finalizing) return
+    this.finalizing = true
     const durationMs = this.stoppedAfterMs
-    // Only completed live frames are available. Never submit the tail automatically.
-    if (!this.storageFailed && (this.interrupt === null || this.preview)) {
-      try {
-        const item = await this.writer.update(
-          this.ownerId,
-          this.id,
-          { interrupted: this.interrupt !== null, durationMs, ...(this.preview ? { transcript: this.preview } : {}) },
-          this.revision
-        )
-        this.revision = item.revision
-      } catch {
-        this.interrupt = "storage"
-      }
+    const preview = this.preview
+    this.teardown()
+    const playableMs = !this.bytes ? 0 : await this.writer.audio(this.ownerId, this.id)
+      .then(playableDuration, () => 0)
+    if (this.storageFailed) this.interrupt = "storage"
+    // A short codec tail is normal. Larger gaps require a deliberate review.
+    if (!playableMs || playableMs + 250 < durationMs) this.interrupt ??= "recorder-error"
+    try {
+      // A refused audio chunk need not prevent saving the final tags or timer.
+      const item = await this.writer.update(
+        this.ownerId, this.id,
+        { interrupted: this.interrupt !== null, durationMs, playableMs, tags: this.tags,
+          ...(preview ? { transcript: preview } : {}) },
+        this.revision
+      )
+      this.revision = item.revision
+    } catch {
+      this.interrupt = "storage"
     }
     const interrupted = this.interrupt !== null
     const draft: DraftSummary = {
@@ -478,7 +516,6 @@ export class VoiceCapture {
       revision: this.revision,
       complete: !interrupted && this.failed === 0
     }
-    this.teardown()
     this.phase = "stopped"
     const resolve = this.resolveStop
     this.resolveStop = null

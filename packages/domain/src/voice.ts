@@ -20,6 +20,8 @@ export const VoiceItem = Schema.Struct({
   createdAt: Schema.Number,
   mime: Schema.String,
   durationMs: Schema.Number,
+  /** Elapsed time and actual decoded audio can differ after an interruption. */
+  playableMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   chunks: Schema.Number,
   bytes: Schema.Number,
   revision: Schema.Number,
@@ -36,7 +38,7 @@ export const VoiceItem = Schema.Struct({
 export type VoiceItem = typeof VoiceItem.Type
 
 export type VoicePatch = Partial<Pick<VoiceItem,
-  "durationMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil" | "review"
+  "durationMs" | "playableMs" | "interrupted" | "tags" | "notes" | "transcript" | "tone" | "toneApproved" | "analysisUntil" | "review"
 >>
 export type VoiceStart = Pick<VoiceItem, "id" | "createdAt" | "mime" | "tags"> & { readonly live?: boolean }
 
@@ -55,7 +57,7 @@ export interface VoiceService {
   begin(ownerId: string, start: VoiceStart): Promise<VoiceItem>
   append(ownerId: string, id: string, sequence: number, data: Uint8Array, durationMs: number): Promise<VoiceItem>
   update(ownerId: string, id: string, patch: VoicePatch, expectedRevision: number): Promise<VoiceItem>
-  keep(ownerId: string, id: string, expectedRevision: number): Promise<VoiceItem>
+  keep(ownerId: string, id: string, expectedRevision: number, playableMs?: number): Promise<VoiceItem>
   list(ownerId: string): Promise<ReadonlyArray<VoiceItem>>
   get(ownerId: string, id: string): Promise<VoiceItem | null>
   audio(ownerId: string, id: string): Promise<Blob>

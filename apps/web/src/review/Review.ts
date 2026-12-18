@@ -1,5 +1,6 @@
 import { Effect, Schema, Stream } from "effect"
 import { Command, Router, Subscription, UiSchema } from "effect/ui"
+import { playableDuration } from "../../../../packages/audio/browser/capture.ts"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem, VoiceLanguage } from "../../../../packages/domain/src/voice.ts"
 import { DREAM_LIMITS, JournalTag, normalizeTags } from "../domain/Dream.ts"
@@ -29,6 +30,7 @@ export const ReviewModel = Schema.Struct({
   saving: Schema.NullOr(Action),
   outcome: Schema.NullOr(Outcome),
   dreamId: Schema.NullOr(Schema.String),
+  rescued: Schema.NullOr(Schema.Struct({ createdAt: Schema.Number, tags: Schema.Array(Schema.String) })),
   online: Schema.Boolean,
   language: VoiceLanguage,
   permissions: Permissions,
@@ -92,7 +94,7 @@ export type Message = typeof Message.Type
 
 export const initial: ReviewModel = {
   item: null, loading: true, dirty: false, error: null, info: null, dialog: null, leaving: null,
-  saving: null, outcome: null, dreamId: null, online: false, language: "auto",
+  saving: null, outcome: null, dreamId: null, rescued: null, online: false, language: "auto",
   permissions: { transcribe: false, tone: false }, request: null, serial: 0, suggestion: null,
   liveSummary: "", edited: false, editingTone: false, permanent: false, days: 30, scope: "cloud", defaults: defaultSettings, previewAt: 0, uncertain: null, cleanup: null
 }
@@ -100,8 +102,8 @@ export const initial: ReviewModel = {
 export const finalContent = (model: ReviewModel, item: VoiceItem) => {
   const personal = model.permanent && model.edited
   const text = [personal ? item.transcript.trim() : "", item.notes.trim()].filter(Boolean).join("\n\n")
-  const transcript = personal ? "" : item.transcript.trim()
-  const tone = item.toneApproved ? item.tone.trim() : ""
+  const transcript = personal || item.state === "draft" ? "" : item.transcript.trim()
+  const tone = item.state === "kept" && item.toneApproved ? item.tone.trim() : ""
   const tags = normalizeTags(item.tags)
   const approval: VoiceApproval | undefined = transcript || tone ? { transcript, tone, days: model.days, scope: model.scope, policyRevision: model.defaults.revision } : undefined
   const valid = !!(text || tags.length || approval) && text.length <= DREAM_LIMITS.textMaxLength &&
@@ -126,11 +128,22 @@ function reason(error: unknown): string {
 }
 
 const failed = (error: unknown) => Message.Failed({ reason: reason(error), uncertain: false })
+/** A forced close can leave an interrupted draft without a final duration.
+ * Check the persisted prefix on reopening, including a missing middle chunk. */
+async function loadRecording(ownerId: string, id: string) {
+  const item = await voice.get(ownerId, id)
+  if (!item || item.state !== "draft" || item.bytes === 0) return item
+  const blob = await voice.audio(ownerId, id).catch(() => null)
+  const playableMs = !blob ? 0 : item.playableMs && blob.size === item.bytes
+    ? item.playableMs : await playableDuration(blob)
+  return { ...item, playableMs, interrupted: item.interrupted || !playableMs || blob?.size !== item.bytes || playableMs + 250 < item.durationMs }
+}
+
 export class Load extends Command.Service<Load>()("somna/review/Load", {
   args: { ownerId: Schema.String, id: Schema.String }, success: Message
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId, id }) =>
-    Effect.tryPromise(() => Promise.all([voice.get(ownerId, id), replica.settings(ownerId)])).pipe(Effect.match({
+    Effect.tryPromise(() => Promise.all([loadRecording(ownerId, id), replica.settings(ownerId)])).pipe(Effect.match({
       onSuccess: ([item, defaults]) => Message.Loaded({
         defaults,
         item, permissions: permissions(ownerId), online: navigator.onLine,
@@ -192,7 +205,7 @@ export class StoreReview extends Command.Service<StoreReview>()("somna/review/St
             localChange(ownerId, id)
             return Message.Saved({ action, item: null, dreamId: null })
           case "keep": {
-            const kept = await voice.keep(ownerId, id, revision)
+            const kept = await voice.keep(ownerId, id, revision, item.playableMs)
             localChange(ownerId, id)
             return Message.Saved({ action, item: kept, dreamId: null })
           }

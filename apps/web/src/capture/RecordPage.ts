@@ -101,8 +101,10 @@ class StopCapture extends Command.Service<StopCapture>()("somna/record/Stop", {
       if (keepFor && draft?.complete && !draft.interrupted && draft.bytes > 0) {
         // Only a deliberate release after recording started promotes a
         // complete draft. On write failure Review still offers the draft.
-        yield* Effect.tryPromise(() => voice.keep(keepFor, draft.id, draft.revision)).pipe(
-          Effect.tap(() => Effect.sync(() => localChange(keepFor, draft.id))), Effect.ignore)
+        const kept = yield* Effect.tryPromise(() => voice.keep(keepFor, draft.id, draft.revision)).pipe(
+          Effect.match({ onSuccess: () => true, onFailure: () => false }))
+        if (!kept) return RecordPageMessage.Stopped({ draft: { ...draft, complete: false }, reason: "storage" })
+        localChange(keepFor, draft.id)
       }
       return RecordPageMessage.Stopped({ draft, reason })
     })
@@ -405,7 +407,9 @@ export const RecordPage = Html.component({
       ? Notice(h, {
           tone: "offline",
           children: [
-            `Recording stopped early because ${describeInterruption(model.draft.reason)}. Open the draft to check how much was saved.`,
+            model.draft.reason === "storage"
+              ? "Saving was not confirmed. Open this recording to check what was kept and try again."
+              : `Recording stopped early because ${describeInterruption(model.draft.reason)}. Open the draft to check how much was saved.`,
             h.div.class("vc-notice-actions").children(
               h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Review.href({ params: { id: model.draft.id } })).children("Review now"),
               Button(h, { variant: "quiet", size: "sm", onPress: RecordPageMessage.ClickedDismissNotice() }).children("Later")

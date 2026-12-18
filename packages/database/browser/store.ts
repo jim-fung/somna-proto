@@ -271,6 +271,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: "deferred-review-choices",
     sql: "ALTER TABLE recordings ADD COLUMN review TEXT NOT NULL DEFAULT ''",
   },
+  {
+    id: 9,
+    name: "playable-recording-duration",
+    sql: "ALTER TABLE recordings ADD COLUMN playable_ms INTEGER",
+  },
 ]
 
 interface EntryColumns {

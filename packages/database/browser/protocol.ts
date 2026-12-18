@@ -27,6 +27,7 @@ export const VoiceStartSchema = Schema.Struct({
 
 export const VoicePatchSchema = Schema.Struct({
   durationMs: Schema.optionalKey(NonNegative),
+  playableMs: Schema.optionalKey(NonNegative),
   interrupted: Schema.optionalKey(Schema.Boolean),
   tags: Schema.optionalKey(VoiceTags),
   notes: Schema.optionalKey(VoiceText),
@@ -62,7 +63,7 @@ export const JournalRequestSchema = Schema.Union([
     patch: VoicePatchSchema,
     expectedRevision: NonNegative,
   }),
-  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-keep"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("voice-keep"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative, playableMs: Schema.optionalKey(NonNegative) }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-list"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-get"), ownerId: OwnerIdSchema, recordingId: RecordingId }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-audio"), ownerId: OwnerIdSchema, recordingId: RecordingId }),

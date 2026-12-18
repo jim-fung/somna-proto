@@ -21,6 +21,7 @@ interface RecordingRow {
   updated_at: number
   mime: string
   duration_ms: number
+  playable_ms: number | null
   chunks: number
   bytes: number
   revision: number
@@ -36,13 +37,14 @@ interface RecordingRow {
 }
 
 const COLUMNS =
-  "id, owner_id, created_at, updated_at, mime, duration_ms, chunks, bytes, revision, state, interrupted, tags, notes, transcript, tone, tone_approved, analysis_until, review"
+  "id, owner_id, created_at, updated_at, mime, duration_ms, chunks, bytes, revision, state, interrupted, tags, notes, transcript, tone, tone_approved, analysis_until, review, playable_ms"
 
 const toItem = (row: RecordingRow): VoiceItem => ({
   id: row.id,
   createdAt: row.created_at,
   mime: row.mime,
   durationMs: row.duration_ms,
+  ...(row.playable_ms === null ? {} : { playableMs: row.playable_ms }),
   chunks: row.chunks,
   bytes: row.bytes,
   revision: row.revision,
@@ -107,7 +109,7 @@ export async function begin(db: Database, epoch: number, keys: VoiceKeys, ownerI
         await assertOwner(tx, epoch)
         const now = Date.now()
         await tx.run(
-          `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+          `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL)`,
           start.id,
           ownerId,
           start.createdAt,
@@ -178,6 +180,7 @@ export async function append(
 
 const PATCH_COLUMNS = {
   durationMs: "duration_ms",
+  playableMs: "playable_ms",
   interrupted: "interrupted",
   tags: "tags",
   notes: "notes",
@@ -238,20 +241,37 @@ export async function update(
     .immediate()
 }
 
-/** The explicit Keep: from here the audio waits for review instead of counting as an interrupted take. */
-export async function keep(db: Database, epoch: number, ownerId: string, id: string, expectedRevision: number): Promise<VoiceItem> {
+/** Only Keep may remove a broken tail. Recheck the same contiguous, readable prefix under the revision fence. */
+export async function keep(db: Database, epoch: number, keys: VoiceKeys, ownerId: string, id: string,
+  expectedRevision: number, playableMs?: number): Promise<VoiceItem> {
+  const prior = await readOwned(db, ownerId, id)
+  // A lost Keep reply can be checked without repeating its publication.
+  if (prior?.state === "kept" && prior.revision === expectedRevision + 1 &&
+      (playableMs === undefined || playableMs === prior.playable_ms)) return toItem(prior)
+  if (!prior || prior.state !== "draft" || prior.revision !== expectedRevision) throw new JournalError("conflict")
+  const duration = playableMs ?? prior.playable_ms
+  if (!duration) throw new JournalError("invalid")
+  const prefix = await audio(db, keys, ownerId, id)
+  if (!prefix.data.length) throw new JournalError("invalid")
+  const partial = prefix.chunks !== prior.chunks || duration + 250 < prior.duration_ms
   return db
     .transactionAsync(async (tx: Tx) => {
       await assertOwner(tx, epoch)
       await expireGenerated(tx, ownerId)
       const result = await tx.run(
-        "UPDATE recordings SET state = 'kept', interrupted = 0, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND revision = ?",
+        `UPDATE recordings SET state = 'kept', interrupted = ?, playable_ms = ?, bytes = ?, chunks = ?,
+         revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ? AND revision = ?`,
+        partial ? 1 : prior.interrupted,
+        duration,
+        prefix.data.length,
+        prefix.chunks,
         Date.now(),
         id,
         ownerId,
         expectedRevision,
       )
       if (result.changes !== 1) throw new JournalError("conflict")
+      if (partial) await tx.run("DELETE FROM voice_chunks WHERE recording_id = ? AND sequence >= ?", id, prefix.chunks)
       // Committed with the Keep: this recording is what the replica will publish.
       await replicaQueue.noteMedia(tx, ownerId, id, true)
       await replicaQueue.enqueue(tx, ownerId, id, crypto.randomUUID())
@@ -278,7 +298,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
   ])
   if (!row) {
     await tx.run(
-      `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO recordings (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       item.id,
       ownerId,
       item.createdAt,
@@ -289,17 +309,19 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
       item.bytes,
       1,
       "kept",
-      0,
+      item.interrupted ? 1 : 0,
       ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
       await storedReview(),
+      item.playableMs ?? null,
     )
     await replicaQueue.noteMedia(tx, ownerId, item.id, false)
     return
   }
   if (row.state !== "kept") return
-  if (row.review === review && row.tags === tags && item.notes === row.notes && item.transcript === row.transcript &&
+  if (row.playable_ms === (item.playableMs ?? null) && !!row.interrupted === item.interrupted &&
+    row.review === review && row.tags === tags && item.notes === row.notes && item.transcript === row.transcript &&
     item.tone === row.tone && item.toneApproved === !!row.tone_approved &&
     (item.analysisUntil ?? null) === row.analysis_until && item.bytes === row.bytes &&
     item.mime === row.mime && item.durationMs === row.duration_ms) return
@@ -308,11 +330,13 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     // The audio here is the truth about size and length; only the details follow the server.
     await tx.run(
       `UPDATE recordings SET tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?, review = ?,
-         revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
+         interrupted = ?, playable_ms = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
       ...await protectedValues(),
       item.toneApproved ? 1 : 0,
       item.analysisUntil ?? null,
       await storedReview(),
+      item.interrupted ? 1 : 0,
+      item.playableMs ?? null,
       now,
       item.id,
       ownerId,
@@ -321,7 +345,7 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
   }
   await tx.run(
     `UPDATE recordings SET mime = ?, duration_ms = ?, bytes = ?, tags = ?, notes = ?, transcript = ?, tone = ?, tone_approved = ?, analysis_until = ?, review = ?,
-       revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
+       interrupted = ?, playable_ms = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND owner_id = ?`,
     item.mime,
     item.durationMs,
     item.bytes,
@@ -329,6 +353,8 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
     item.toneApproved ? 1 : 0,
     item.analysisUntil ?? null,
     await storedReview(),
+    item.interrupted ? 1 : 0,
+    item.playableMs ?? null,
     now,
     item.id,
     ownerId,
@@ -352,7 +378,7 @@ export async function get(db: Database, ownerId: string, id: string): Promise<Vo
 }
 
 /** The contiguous prefix that is stored and readable, in order. */
-export async function audio(db: Database, keys: VoiceKeys, ownerId: string, id: string): Promise<{ mime: string; data: Uint8Array<ArrayBuffer> }> {
+export async function audio(db: Database, keys: VoiceKeys, ownerId: string, id: string): Promise<{ mime: string; data: Uint8Array<ArrayBuffer>; chunks: number }> {
   const row = await readOwned(db, ownerId, id)
   if (!row) throw new JournalError("conflict")
   const key = await keys.get(voiceKeyName(ownerId, id))
@@ -365,16 +391,22 @@ export async function audio(db: Database, keys: VoiceKeys, ownerId: string, id: 
   let expected = 0
   for (const chunk of chunks) {
     if (chunk.sequence !== expected) break
-    parts.push(await openChunk(key, ownerId, id, expected, toBytes(chunk.data)))
+    try {
+      parts.push(await openChunk(key, ownerId, id, expected, toBytes(chunk.data)))
+    } catch (error) {
+      if (!parts.length) throw error
+      break
+    }
     expected += 1
   }
+  if (row.state === "kept" && expected !== row.chunks) throw new JournalError("storage")
   const data = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
   let offset = 0
   for (const part of parts) {
     data.set(part, offset)
     offset += part.length
   }
-  return { mime: row.mime, data }
+  return { mime: row.mime, data, chunks: expected }
 }
 
 /**

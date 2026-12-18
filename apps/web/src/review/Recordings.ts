@@ -18,6 +18,13 @@ export function duration(ms: number) {
   return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0")
 }
 
+export function recordingLength(item: VoiceItem) {
+  if (!item.playableMs) return `${duration(item.durationMs)} elapsed · Playable length unverified`
+  return item.interrupted
+    ? `${duration(item.playableMs)} playable of ${duration(item.durationMs)} elapsed`
+    : duration(item.playableMs)
+}
+
 const ListMessage = UiSchema.TaggedEnum({
   Media: { media: Schema.Array(MediaState) },
   Read: { items: Schema.Array(VoiceItem) }, Failed: {}, Retry: {}
@@ -70,7 +77,7 @@ export const Recordings = Html.component({
             h.div.children(
               h.strong.children(formatStamp(item.createdAt)),
               h.span.children(item.bytes === 0 ? "No audio stored" :
-                duration(item.durationMs) + " · " + availability(item)),
+                recordingLength(item) + " · " + availability(item)),
               item.tags.length > 0 && Labels(h, { key: item.id, props: { ownerId: h.props.ownerId, tags: item.tags, compact: true } })
             ),
             Icon(h, ChevronRight)

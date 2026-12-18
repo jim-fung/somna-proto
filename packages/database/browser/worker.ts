@@ -43,7 +43,7 @@ interface VoiceApi {
   readonly begin: (ownerId: string, start: VoiceStart) => Attempt<VoiceItem>
   readonly append: (ownerId: string, id: string, sequence: number, data: Uint8Array<ArrayBuffer>, durationMs: number) => Attempt<VoiceItem>
   readonly update: (ownerId: string, id: string, patch: VoicePatch, expectedRevision: number) => Attempt<VoiceItem>
-  readonly keep: (ownerId: string, id: string, expectedRevision: number) => Attempt<VoiceItem>
+  readonly keep: (ownerId: string, id: string, expectedRevision: number, playableMs?: number) => Attempt<VoiceItem>
   readonly list: (ownerId: string) => Attempt<VoiceItem[]>
   readonly get: (ownerId: string, id: string) => Attempt<VoiceItem | null>
   readonly audio: (ownerId: string, id: string) => Attempt<{ mime: string; data: Uint8Array<ArrayBuffer> }>
@@ -170,7 +170,8 @@ class JournalStore extends Context.Service<
           begin: (ownerId, start) => withKeys((keys) => voice.begin(db, epoch, keys, ownerId, start)),
           append: (ownerId, id, sequence, data, durationMs) => withKeys((keys) => voice.append(db, epoch, keys, ownerId, id, sequence, data, durationMs)),
           update: (ownerId, id, patch, expectedRevision) => attempt(() => voice.update(db, epoch, ownerId, id, patch, expectedRevision)),
-          keep: (ownerId, id, expectedRevision) => attempt(() => voice.keep(db, epoch, ownerId, id, expectedRevision)),
+          keep: (ownerId, id, expectedRevision, playableMs) =>
+            withKeys(keys => voice.keep(db, epoch, keys, ownerId, id, expectedRevision, playableMs)),
           list: (ownerId) => attempt(() => voice.list(db, ownerId)),
           get: (ownerId, id) => attempt(() => voice.get(db, ownerId, id)),
           audio: (ownerId, id) => withKeys((keys) => voice.audio(db, keys, ownerId, id)),
@@ -212,6 +213,7 @@ let runtime: Runtime | null = null
 /** The validated patch as the store takes it: plain arrays, only the keys that were sent. */
 const toPatch = (patch: typeof VoicePatchSchema.Type): VoicePatch => ({
   ...(patch.review === undefined ? {} : { review: patch.review }),
+  ...(patch.playableMs === undefined ? {} : { playableMs: patch.playableMs }),
   ...(patch.durationMs === undefined ? {} : { durationMs: patch.durationMs }),
   ...(patch.interrupted === undefined ? {} : { interrupted: patch.interrupted }),
   ...(patch.tags === undefined ? {} : { tags: [...patch.tags] }),
@@ -246,7 +248,7 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
       case "voice-update":
         return yield* journal.voice.update(request.ownerId, request.recordingId, toPatch(request.patch), request.expectedRevision)
       case "voice-keep":
-        return yield* journal.voice.keep(request.ownerId, request.recordingId, request.expectedRevision)
+        return yield* journal.voice.keep(request.ownerId, request.recordingId, request.expectedRevision, request.playableMs)
       case "voice-list":
         return yield* journal.voice.list(request.ownerId)
       case "voice-get":

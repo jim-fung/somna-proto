@@ -7,7 +7,7 @@ import { formatStamp, DREAM_LIMITS } from "../domain/Dream.ts"
 import { TagPicker } from "../journal/TagPicker.ts"
 import { AppRoute } from "../routes.ts"
 import { DAY, type Purpose } from "./Analysis.ts"
-import { Player, duration } from "./Recordings.ts"
+import { Player, recordingLength } from "./Recordings.ts"
 import { AudioStatus } from "../sync/Views.ts"
 import { QueueView } from "./QueueView.ts"
 import { Message as M, finalContent, type ReviewModel } from "./Review.ts"
@@ -85,7 +85,7 @@ const dialog = (h: H, model: ReviewModel, item: VoiceItem, ownerId: string) => {
         ? "Permanently discard the audio, transcript, tone, notes and tags across your account. Nothing moves to Recently Deleted. Other devices remove copies when they sync."
         : "This removes the draft and its audio from this device. No journal entry will be created.",
       onRequestClose: close, children: [
-        h.p.class("vr-note").children(formatStamp(item.createdAt), " · ", duration(item.durationMs)),
+        h.p.class("vr-note").children(formatStamp(item.createdAt), " · ", recordingLength(item)),
         Button(h, { variant: "tonal", onPress: M.CloseDialog() }).children("Keep recording"),
         Button(h, { variant: "danger", onPress: M.ClickedAction({ action: "discard" }) }).children("Discard permanently")
       ]
@@ -192,15 +192,20 @@ const tools = (h: H, model: ReviewModel, item: VoiceItem) => {
   )
 }
 
-const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").attr("role", "status").children(
+const finished = (h: H, model: ReviewModel, ownerId: string) => h.div.class("empty vr-result").attr("role", "status").children(
   Icon(h, model.outcome === "later" ? Clock3 : Check),
   h.h1.class("empty-title").children(model.outcome === "queued" ? "Voice request queued" : model.outcome === "later" ? "Ready for later"
     : model.outcome === "trash" ? "Dream moved to Recently Deleted"
     : model.outcome === "confirm" ? "Dream saved" : "Recording discarded"),
+  model.rescued && h.div.class("vr-preview").children(
+    h.span.class("vr-label").children(formatStamp(model.rescued.createdAt)),
+    model.rescued.tags.length > 0 && Labels(h, { key: "rescued", props: { ownerId, tags: model.rescued.tags } })
+  ),
   h.p.class("empty-text").children(model.outcome === "queued"
     ? "Open Somna on this device when connected. Check the request or cancel from the Logbook. Results still need your review."
     : model.outcome === "later"
     ? "You'll find this recording under Awaiting review in your Logbook."
+    : model.rescued ? "Saved without audio at the original recording time. The draft audio was discarded."
     : "Audio removed from this device. Synced copies are removed as each device reconnects."),
   model.outcome === "trash" && h.a.class("mn-btn mn-btn-primary").attr("href", AppRoute.Settings.href())
     .children("View Recently Deleted", Icon(h, ChevronRight)),
@@ -211,7 +216,7 @@ const finished = (h: H, model: ReviewModel) => h.div.class("empty vr-result").at
 
 export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: ReadonlyArray<string>) => {
   const item = model.item
-  if (model.outcome) return finished(h, model)
+  if (model.outcome) return finished(h, model, ownerId)
   if (model.cleanup) return h.div.class("empty vr-result").attr("role", "alert").children(
     h.h1.class("empty-title").children(model.cleanup === "confirm" ? "Dream saved · Cleanup pending" : "Cleanup pending"),
     h.p.class("empty-text").children("The recording was removed. Somna couldn't verify deletion of its local encryption key. Retry now or reopen the journal."),
@@ -229,7 +234,8 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
   const kept = item.state === "kept"
   const content = finalContent(model, item)
   const busy = model.saving !== null || model.loading
-  const rescue = item.bytes === 0
+  const missing = item.bytes === 0
+  const rescue = missing || (!kept && (!item.playableMs || item.interrupted))
   return h.div.class("page page-review").children(
     h.header.class("page-head").children(
       back(h),
@@ -237,10 +243,11 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
     ),
     h.div.class("page-body vr-stack").children(
       h.section.class("vr-player").children(
-        h.div.class("vr-meta").children(Icon(h, Mic), formatStamp(item.createdAt), " · ", duration(item.durationMs)),
-        !rescue && item.chunks > 0 && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
+        h.div.class("vr-meta").children(Icon(h, Mic), formatStamp(item.createdAt), " · ", recordingLength(item)),
+        !missing && item.chunks > 0 && Player(h, { key: item.id, props: { ownerId, id: item.id } }),
         kept && !rescue && AudioStatus(h, { key: item.id, props: { ownerId, id: item.id } }),
-        h.p.class("vr-note").children(rescue ? "No audio was saved. You can still keep your own words or tags."
+        h.p.class("vr-note").children(missing ? "No audio was saved. You can still keep your own words or tags."
+          : !kept && !item.playableMs ? "Couldn’t verify playable audio here. Keep just your notes or tags, or leave this as a draft."
           : item.interrupted ? "Playback may be incomplete. Listen before you decide what to keep."
           : kept ? !item.chunks ? "You can review your notes and tags here. Listening and voice tools need a local copy."
             : "Kept until you confirm or discard." : "Local draft · Keep or discard when you're ready."),
@@ -258,12 +265,16 @@ export const reviewView = (h: H, model: ReviewModel, ownerId: string, pins: Read
       model.uncertain && Button(h, { variant: "primary", disabled: busy, onPress: M.ClickedAction({ action: model.uncertain }) })
         .children(model.uncertain === "trash" ? "Check this deletion" : "Check this save"),
       h.div.class("vr-stack").attr("inert", busy || model.uncertain ? "" : undefined).children(
-        !kept && !rescue && h.div.class("vr-section").children(
+        !kept && !!item.playableMs && h.div.class("vr-section").children(
           item.tags.length > 0 && Labels(h, { key: "tag-labels", props: { ownerId: ownerId, tags: item.tags } }),
-          Button(h, { variant: "primary", size: "lg", onPress: M.ClickedAction({ action: "keep" }) }).children("Keep recording"),
-          h.p.class("vr-note").children("Keeping syncs this recording to your account when connected. Transcription and tone detection each need your permission."),
+          Button(h, { variant: "primary", size: "lg", disabled: model.dirty, onPress: M.ClickedAction({ action: "keep" }) }).children(item.interrupted ? "Keep playable audio" : "Keep recording"),
+          h.p.class("vr-note").children(model.dirty ? "These edits are for saving notes and tags without the audio."
+            : item.interrupted
+            ? "Keeping syncs the readable part to your account. An unreadable remainder cannot be recovered. You can also save only your notes and tags below."
+            : "Keeping syncs this recording to your account when connected. Transcription and tone detection each need your permission."),
           h.a.class("mn-btn mn-btn-ghost").attr("href", AppRoute.ReviewQueue.href()).children("Leave as draft")
         ),
+        !kept && !item.playableMs && !missing && !model.dirty && Button(h, { variant: "ghost", onPress: M.Reload() }).children("Check audio again"),
         kept && !rescue && tools(h, model, item),
         (kept || rescue) && h.section.class("vr-section").children(
           TextArea(h, {
