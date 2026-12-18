@@ -93,7 +93,7 @@ export async function dispatchNext(owner: string, signal: AbortSignal, blocked: 
     active.set(nonce, controller)
     try {
       check("waiting")
-      const result = await analyze(voice, { ownerId: owner, item, purpose, language }, combined, () => {
+      const result = await analyze(voice, { ownerId: owner, item, purpose, language, attempt: nonce }, combined, () => {
         check("waiting")
         write(owner, { ...t, state: "sending" })
         check("sending")

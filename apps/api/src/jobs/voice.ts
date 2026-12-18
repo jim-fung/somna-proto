@@ -75,9 +75,14 @@ export const workerAnalysis = (tools: VoiceTools) => Layer.effect(VoiceAnalysis,
   )
   return VoiceAnalysis.of({
     available: local.available,
-    analyze: input => Effect.tryPromise({
-      try: signal => dispatcher.run(input, signal),
-      catch: error => error instanceof AudioFailure || error instanceof AnalysisBusy ? error : failed()
+    analyze: input => Effect.callback<VoiceResult, AudioFailure | AnalysisBusy>(resume => {
+      const stop = new AbortController()
+      const done = dispatcher.run(input, stop.signal).then(
+        value => resume(Effect.succeed(value)),
+        error => resume(Effect.fail(error instanceof AudioFailure || error instanceof AnalysisBusy ? error : failed()))
+      )
+      // Do not mark the worker released while a cancelled decoder is still running.
+      return Effect.promise(async () => { stop.abort(); await done })
     })
   })
 })).pipe(Layer.provide(VoiceAnalysis.layer(tools)))

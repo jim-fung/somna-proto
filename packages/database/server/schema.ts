@@ -66,6 +66,22 @@ export interface CodeTable {
 }
 
 export interface DatabaseSchema {
+  somna_voice_job: {
+    owner: string
+    recording: string
+    attempt: string
+    sequence: number
+    session_id: string
+    run: string
+    purpose: "transcribe" | "tone"
+    recipient: string
+    phase: "reserved" | "dispatched" | "not_sent" | "uncertain" | "completed"
+    received_at: number
+    dispatched_at: number | null
+    expires_at: number
+    lease_until: number
+    released_at: number | null
+  }
   somna_installation: {
     id: string
     owner: string

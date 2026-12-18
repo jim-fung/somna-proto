@@ -64,6 +64,7 @@ export type AnalysisRequest = {
   item: VoiceItem
   purpose: Purpose
   language: VoiceLanguage
+  attempt?: string
 }
 
 /** Called only after the user deliberately requests one operation on an already-kept clip. */
@@ -87,13 +88,26 @@ export async function analyze(storage: VoiceService, request: AnalysisRequest, s
   requireOwner(ownerId)
   signal.throwIfAborted()
   beforeSend?.()
+  const attempt = request.attempt ?? crypto.randomUUID()
+  const identity = { "X-Somna-Owner": ownerId, "X-Somna-Recording": item.id, "X-Somna-Attempt": attempt }
   const response = Schema.decodeUnknownSync(ResponseBody)(await send("/api/voice/analyze", signal, {
     method: "POST",
     headers: {
-      "X-Somna-Owner": ownerId, "X-Somna-Mode": purpose, "X-Somna-Language": language,
+      ...identity, "X-Somna-Mode": purpose, "X-Somna-Language": language,
+      "X-Somna-Until": String(item.analysisUntil),
       "Content-Type": audio.type || item.mime
     },
     body: audio
+  }).catch(async error => {
+    if (signal.aborted || error instanceof AnalysisIssue) throw error
+    // A lost response is not a new grant. Inspect only the attempt metadata.
+    const receipt = await send("/api/voice/attempt", AbortSignal.timeout(5_000), {
+      method: "POST", headers: identity
+    }).catch(() => null)
+    if (Schema.is(Schema.Struct({ outcome: Schema.Struct({ phase: Schema.Literal("completed") }) }))(receipt)) {
+      throw new AnalysisIssue("Processing finished but the reply was lost. No result was saved or automatically requested again.")
+    }
+    throw new AnalysisIssue("Audio may have reached the server. No automatic retry was made.")
   }))
   signal.throwIfAborted()
   requireOwner(ownerId)
