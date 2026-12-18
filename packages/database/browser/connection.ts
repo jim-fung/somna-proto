@@ -3,8 +3,9 @@
  * on-device Turso database. Nothing is kept here: a rejected promise means the
  * worker did not confirm the request.
  */
-import { JournalError, isJournalErrorCode } from "./errors.ts"
-import type { JournalCommand } from "./protocol.ts"
+import { Schema } from "effect"
+import { JournalError } from "./errors.ts"
+import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, matches, type JournalCommand, type JournalRequest } from "./protocol.ts"
 
 const WORKER_URL = "/db-worker.js"
 /** The first open also fetches and compiles the database WebAssembly. */
@@ -15,6 +16,7 @@ export const AUDIO_TIMEOUT_MS = 30_000
 const CLOSE_TIMEOUT_MS = 5_000
 
 interface Pending {
+  request: JournalRequest
   resolve: (value: unknown) => void
   reject: (error: JournalError) => void
   timer: ReturnType<typeof setTimeout>
@@ -28,6 +30,7 @@ class Connection {
   private readonly worker: Worker
   private readonly pending = new Map<number, Pending>()
   private nextId = 1
+  private generation = 0
   private settled = false
   private notify: (error?: JournalError) => void = () => undefined
 
@@ -46,10 +49,13 @@ class Connection {
   send(command: JournalCommand, timeoutMs: number): Promise<unknown> {
     if (this.settled) return Promise.reject(new JournalError("closed"))
     const id = this.nextId++
+    const request = { ...command, id, generation: this.generation, protocol: PROTOCOL }
+    if (!Schema.is(JournalRequestSchema)(request)) return Promise.reject(new JournalError("invalid"))
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.abort(new JournalError("unresponsive")), timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
-      this.worker.postMessage({ ...command, id })
+      this.pending.set(id, { request, resolve, reject, timer })
+      try { this.worker.postMessage(request) }
+      catch { this.abort(new JournalError("storage")) }
     })
   }
 
@@ -75,22 +81,23 @@ class Connection {
     this.notify(error)
   }
 
-  private onMessage(data: unknown): void {
-    if (typeof data !== "object" || data === null) return
-    const message = data as { type?: unknown; id?: unknown; ok?: unknown; result?: unknown; code?: unknown }
-    if (message.type === "ready") return this.notify()
-    if (message.type === "busy") return this.abort(new JournalError("busy"))
-    if (message.type === "failed") return this.abort(new JournalError("unavailable"))
-    if (typeof message.id !== "number") return
+  // A malformed reply may follow a committed write. Only a validated error
+  // reply can establish a definite rejection and bypass receipt lookup.
+  private onMessage(message: unknown): void {
+    if (this.settled) return
+    if (!Schema.is(JournalResponseSchema)(message)) return this.abort(new JournalError("storage"))
+    if (message.type === "ready") {
+      if (this.generation !== 0) return this.abort(new JournalError("storage"))
+      this.generation = message.generation
+      return this.notify()
+    }
+    if (message.type !== "reply") return this.abort(new JournalError(message.type === "busy" ? "busy" : "unavailable"))
     const pending = this.pending.get(message.id)
-    if (!pending) return
+    if (!pending || !matches(pending.request, message)) return this.abort(new JournalError("storage"))
     clearTimeout(pending.timer)
     this.pending.delete(message.id)
-    if (message.ok === true) pending.resolve(message.result)
-    else {
-      const code: unknown = message.code
-      pending.reject(new JournalError(isJournalErrorCode(code) ? code : "storage"))
-    }
+    if (message.ok) pending.resolve(message.result)
+    else pending.reject(new JournalError(message.code, message.receipt ?? undefined))
   }
 }
 

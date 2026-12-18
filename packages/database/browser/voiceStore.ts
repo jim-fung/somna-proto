@@ -368,13 +368,13 @@ export async function installRemote(tx: Executor, ownerId: string, item: RemoteR
 export const current = (db: Executor, ownerId: string, id: string): Promise<VoiceItem | null> =>
   readOwned(db, ownerId, id).then((row) => (row ? toItem(row) : null))
 
-export async function list(db: Database, ownerId: string): Promise<VoiceItem[]> {
+export async function list(db: Tx, ownerId: string): Promise<VoiceItem[]> {
   await expireGenerated(db, ownerId)
   const rows: RecordingRow[] = await db.all(`SELECT ${COLUMNS} FROM recordings WHERE owner_id = ? ORDER BY created_at DESC, id`, ownerId)
   return Promise.all(rows.map(async row => toItem(await openRecording(ownerId, row))))
 }
 
-export async function get(db: Database, ownerId: string, id: string): Promise<VoiceItem | null> {
+export async function get(db: Tx, ownerId: string, id: string): Promise<VoiceItem | null> {
   await expireGenerated(db, ownerId)
   const row = await readOwned(db, ownerId, id)
   return row ? toItem(row) : null

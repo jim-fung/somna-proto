@@ -466,26 +466,38 @@ export async function claimWriter(db: Database): Promise<number> {
       const row: { value: string } | undefined = await tx.get("SELECT value FROM meta WHERE key = 'writer_epoch'")
       await checkpoint(tx)
       const epoch = Number(row?.value ?? 0) + 1
+      if (!Number.isSafeInteger(epoch) || epoch <= 0) throw new JournalError("storage")
       await tx.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('writer_epoch', ?)", String(epoch))
       return epoch
     })
     .immediate()
 }
 
-/** Commits one small write and reads it back, proving this build can persist here. */
-export async function probe(db: Database, epoch: number): Promise<void> {
-  await db
-    .transactionAsync(async (tx: Tx) => {
-      await assertOwner(tx, epoch)
-      await tx.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_probe_at', ?)", String(Date.now()))
-      const row: { value: string } | undefined = await tx.get("SELECT value FROM meta WHERE key = 'last_probe_at'")
-      if (!row) throw new JournalError("storage")
-    })
-    .immediate()
+/** Reads which can perform maintenance must fence the write in the same transaction. */
+export function guarded<A>(db: Database, epoch: number, work: (tx: Tx) => Promise<A>): Promise<A> {
+  return db.transactionAsync(async (tx: Tx) => {
+    await assertOwner(tx, epoch)
+    return work(tx)
+  }).immediate()
+}
+
+/** The writer closes this connection before verifying the committed marker. */
+export async function writeProbe(db: Database, epoch: number): Promise<string> {
+  const marker = crypto.randomUUID()
+  await guarded(db, epoch, async tx => {
+    await tx.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('readiness_probe', ?)", marker)
+  })
+  return marker
+}
+
+export async function verifyProbe(db: Executor, epoch: number, marker: string): Promise<void> {
+  await assertOwner(db, epoch)
+  const row: { value: string } | undefined = await db.get("SELECT value FROM meta WHERE key = 'readiness_probe'")
+  if (row?.value !== marker) throw new JournalError("storage")
 }
 
 /** Every entry of the journal, newest first. Recently Deleted and purged entries are not part of it. */
-export async function list(db: Database, ownerId: string): Promise<Dream[]> {
+export async function list(db: Tx, ownerId: string): Promise<Dream[]> {
   const now = retentionNow()
   await expireDreamVoice(db, ownerId, now)
   const rows: DreamRow[] = await db.all(
@@ -663,7 +675,7 @@ export async function applyRemoteDream(tx: Executor, ownerId: string, dream: Rem
 }
 
 /** Resolves whether a save intent committed, for when its reply was lost. An entry outside the journal answers null. */
-export async function lookup(db: Database, ownerId: string, operationId: string): Promise<Dream | null> {
+export async function lookup(db: Tx, ownerId: string, operationId: string): Promise<Dream | null> {
   const receipt = await readReceipt(db, ownerId, operationId)
   if (!receipt) return null
   const dream = toReceipt(receipt)

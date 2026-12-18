@@ -16,8 +16,8 @@ import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/reten
 import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
-import { checkpointContent, unlockContent } from "./content.ts"
-import { JournalRequestSchema, VoicePatchSchema, type JournalRequest, type JournalResponse } from "./protocol.ts"
+import { checkpointContent, isUnlocked, unlockContent } from "./content.ts"
+import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
 import * as training from "./trainingStore.ts"
@@ -34,6 +34,7 @@ interface Opened {
   db: Database
   /** Ownership generation fenced into every write. */
   epoch: number
+  marker: string
 }
 
 type JournalVoid = Effect.Effect<void, JournalError>
@@ -97,15 +98,35 @@ function takeWriterLock(): Promise<WriterLock | null> {
   })
 }
 
-async function open(): Promise<Opened> {
+async function connectLocal(): Promise<Database> {
   const db = await connect(store.DB_FILE)
   try {
     if (db.memory) throw new JournalError("unavailable")
     await db.exec("PRAGMA journal_mode = WAL")
     await db.exec("PRAGMA synchronous = FULL")
-    await store.migrate(db)
-    await checkpointContent(db)
-    return { db, epoch: await store.claimWriter(db) }
+    return db
+  } catch (cause) {
+    await db.close().catch(() => undefined)
+    throw cause
+  }
+}
+
+/** Keep the same Web Lock and generation across both independent connections. */
+async function open(): Promise<Opened> {
+  const writer = await connectLocal()
+  let epoch: number, marker: string
+  try {
+    await store.migrate(writer)
+    await checkpointContent(writer)
+    epoch = await store.claimWriter(writer)
+    marker = await store.writeProbe(writer, epoch)
+  } finally {
+    await writer.close()
+  }
+  const db = await connectLocal()
+  try {
+    await store.verifyProbe(db, epoch, marker)
+    return { db, epoch, marker }
   } catch (cause) {
     await db.close().catch(() => undefined)
     throw cause
@@ -117,6 +138,8 @@ const attempt = <A>(work: () => Promise<A>) => Effect.tryPromise({ try: work, ca
 class JournalStore extends Context.Service<
   JournalStore,
   {
+    readonly generation: number
+    readonly checkOwner: JournalVoid
     readonly probe: JournalVoid
     readonly unlock: (ownerId: string) => JournalVoid
     readonly list: (ownerId: string) => Attempt<Dream[]>
@@ -139,7 +162,7 @@ class JournalStore extends Context.Service<
         ),
         (held: WriterLock) => Effect.sync(() => held.release()),
       )
-      const { db, epoch } = yield* Effect.acquireRelease(
+      const { db, epoch, marker } = yield* Effect.acquireRelease(
         attempt(() => open()),
         (opened: Opened) => attempt(() => opened.db.close()).pipe(Effect.ignore),
       )
@@ -151,10 +174,13 @@ class JournalStore extends Context.Service<
       const withKeys = <A>(work: (keys: VoiceKeys) => Promise<A>): Attempt<A> =>
         keys === null ? Effect.fail(new JournalError("unavailable")) : attempt(() => work(keys))
 
+      const guarded = <A>(work: (tx: store.Tx) => Promise<A>) => attempt(() => store.guarded(db, epoch, work))
       return JournalStore.of({
-        probe: attempt(() => store.probe(db, epoch)),
-        unlock: (ownerId) => attempt(() => unlockContent(db, ownerId)),
-        list: Effect.fn("JournalStore.list")((ownerId: string) => attempt(() => store.list(db, ownerId))),
+        generation: epoch,
+        checkOwner: attempt(() => store.assertOwner(db, epoch)),
+        probe: attempt(() => store.verifyProbe(db, epoch, marker)),
+        unlock: (ownerId) => isUnlocked(ownerId) ? Effect.void : guarded(tx => unlockContent(tx, ownerId)),
+        list: Effect.fn("JournalStore.list")((ownerId: string) => guarded(tx => store.list(tx, ownerId))),
         save: Effect.fn("JournalStore.save")((ownerId: string, input: typeof SaveInputSchema.Type) => {
           const prepared = prepareEntry(input)
           if (prepared === null) return Effect.fail(new JournalError("invalid"))
@@ -162,7 +188,7 @@ class JournalStore extends Context.Service<
           return attempt(() => store.save(db, epoch, ownerId, entry))
         }),
         lookup: Effect.fn("JournalStore.lookup")((ownerId: string, operationId: string) =>
-          attempt(() => store.lookup(db, ownerId, operationId)),
+          guarded(tx => store.lookup(tx, ownerId, operationId)),
         ),
         clearPreview: (ownerId) => attempt(() => store.clearPreview(db, ownerId)),
         clear: (ownerId, token) => withKeys((keys) => store.clearOwner(db, epoch, keys, ownerId, token)).pipe(Effect.asVoid),
@@ -172,8 +198,8 @@ class JournalStore extends Context.Service<
           update: (ownerId, id, patch, expectedRevision) => attempt(() => voice.update(db, epoch, ownerId, id, patch, expectedRevision)),
           keep: (ownerId, id, expectedRevision, playableMs) =>
             withKeys(keys => voice.keep(db, epoch, keys, ownerId, id, expectedRevision, playableMs)),
-          list: (ownerId) => attempt(() => voice.list(db, ownerId)),
-          get: (ownerId, id) => attempt(() => voice.get(db, ownerId, id)),
+          list: (ownerId) => guarded(tx => voice.list(tx, ownerId)),
+          get: (ownerId, id) => guarded(tx => voice.get(tx, ownerId, id)),
           audio: (ownerId, id) => withKeys((keys) => voice.audio(db, keys, ownerId, id)),
           confirm: (ownerId, id, expectedRevision, operationId, text, tags, approval, moveToTrash) =>
             withKeys((keys) => voice.confirm(db, epoch, keys, ownerId, id, expectedRevision, operationId, text, tags, approval, moveToTrash)),
@@ -209,6 +235,7 @@ interface WorkerScope {
 }
 
 let runtime: Runtime | null = null
+let generation = 0
 
 /** The validated patch as the store takes it: plain arrays, only the keys that were sent. */
 const toPatch = (patch: typeof VoicePatchSchema.Type): VoicePatch => ({
@@ -305,19 +332,20 @@ async function boot(): Promise<void> {
   const exit = await candidate.runPromiseExit(JournalStore)
   if (exit._tag === "Success") {
     runtime = candidate
-    scope.postMessage({ type: "ready" })
+    generation = exit.value.generation
+    scope.postMessage({ protocol: PROTOCOL, type: "ready", generation })
     return
   }
   await candidate.dispose().catch(() => undefined)
-  scope.postMessage({ type: failureCode(exit) === "busy" ? "busy" : "failed" })
+  scope.postMessage({ protocol: PROTOCOL, type: failureCode(exit) === "busy" ? "busy" : "failed" })
 }
 
-async function shutdown(id: number): Promise<void> {
-  const current = runtime
-  runtime = null
-  if (current) await current.dispose().catch(() => undefined)
-  scope.postMessage({ id, ok: true, result: null })
-  scope.close()
+function respond(request: JournalRequest, message: JournalResponse) {
+  if (!Schema.is(JournalResponseSchema)(message) || message.type !== "reply" || !matches(request, message)) {
+    scope.postMessage(reply(request, { ok: false, code: "invalid" }))
+    return
+  }
+  scope.postMessage(message, message.ok ? transferOf(request, message.result) : [])
 }
 
 /** Audio comes back as one buffer the page takes over without a copy. */
@@ -328,27 +356,29 @@ const transferOf = (request: JournalRequest, result: unknown): Transferable[] =>
 }
 
 async function handle(raw: unknown): Promise<void> {
-  if (!Schema.is(JournalRequestSchema)(raw)) {
-    if (typeof raw === "object" && raw !== null && typeof (raw as { id?: unknown }).id === "number") {
-      scope.postMessage({ id: (raw as { id: number }).id, ok: false, code: "invalid" })
-    }
+  const current = runtime
+  if (!current || !Schema.is(JournalRequestSchema)(raw) || raw.generation !== generation) {
+    scope.postMessage({ protocol: PROTOCOL, type: "failed" })
     return
   }
   if (raw.type === "close") {
-    await shutdown(raw.id)
+    runtime = null
+    await current.dispose()
+    respond(raw, reply(raw, { ok: true, result: null }))
+    scope.close()
     return
   }
-  const current = runtime
-  if (!current) {
-    scope.postMessage({ id: raw.id, ok: false, code: "unavailable" })
-    return
-  }
-  const exit = await current.runPromiseExit(perform(raw))
-  if (exit._tag === "Success") scope.postMessage({ id: raw.id, ok: true, result: exit.value }, transferOf(raw, exit.value))
-  else scope.postMessage({ id: raw.id, ok: false, code: failureCode(exit) })
+  const exit = await current.runPromiseExit(Effect.gen(function* () {
+    const journal = yield* JournalStore
+    yield* journal.checkOwner
+    const result = yield* perform(raw)
+    yield* journal.checkOwner
+    return result
+  }))
+  respond(raw, reply(raw, exit._tag === "Success" ? { ok: true, result: exit.value } : { ok: false, code: failureCode(exit) }))
 }
 
 let queue: Promise<void> = boot()
 scope.onmessage = (event) => {
-  queue = queue.then(() => handle(event.data)).catch(() => undefined)
+  queue = queue.then(() => handle(event.data)).catch(() => scope.postMessage({ protocol: PROTOCOL, type: "failed" }))
 }

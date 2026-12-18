@@ -18,6 +18,7 @@ type Table = keyof typeof columns
 const codec = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
 const active = new Map<string, CryptoKey>()
+export const isUnlocked = (owner: string) => active.has(owner)
 let vault: VoiceKeys | undefined
 const keys = async () => vault ??= await openVoiceKeys("somna-journal-keys")
 const keyFor = (owner: string) => {

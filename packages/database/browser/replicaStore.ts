@@ -25,7 +25,7 @@ import {
   settings as readSettings,
 } from "./lifecycle.ts"
 import * as replicaQueue from "./replicaQueue.ts"
-import { applyRemoteDream, assertOwner, expireDreamVoice, readStoredDream, type Executor, type Tx } from "./store.ts"
+import { applyRemoteDream, assertOwner, guarded, expireDreamVoice, readStoredDream, type Executor, type Tx } from "./store.ts"
 import { finishRemoval, current, expireGenerated, installRemote } from "./voiceStore.ts"
 import { generateVoiceKey, sealChunk, toBytes, voiceKeyName, type VoiceKeys } from "./voiceKeys.ts"
 
@@ -142,6 +142,10 @@ async function sweep(db: Database, epoch: number, ownerId: string) {
 /** The cursor, every unsent intent with its current value, the kept audio and the open conflicts. */
 export async function state(db: Database, epoch: number, ownerId: string, keys: VoiceKeys | null): Promise<ReplicaState> {
   const deadlines = await sweep(db, epoch, ownerId)
+  return guarded(db, epoch, tx => readState(tx, ownerId, deadlines, keys))
+}
+
+async function readState(db: Tx, ownerId: string, deadlines: Awaited<ReturnType<typeof sweep>>, keys: VoiceKeys | null): Promise<ReplicaState> {
   const cursor: { cursor: number } | undefined = await db.get("SELECT cursor FROM replica_cursor WHERE owner_id = ?", ownerId)
   // An action whose intent was replaced or answered no longer travels with anything.
   await db.run(
