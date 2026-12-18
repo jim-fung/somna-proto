@@ -9,6 +9,7 @@ import { CheckWipes } from "../../../../packages/domain/src/wipes.ts"
 import { checkWipes } from "./wipes.ts"
 import type { ApiConfigService } from "../config.ts"
 import { cacheControl, isolationHeaders, jsonResponse } from "../http/headers.ts"
+import type { VoiceApiService, VoiceGeneration } from "../voice.ts"
 import { openAudio, TransferError } from "./audio.ts"
 import { Digest, MAX_VOICE_BYTES, PART_BYTES, ReceiptRequest, SyncOperation, SyncWindow } from "../../../../packages/domain/src/sync.ts"
 import { demuxerFor } from "../../../../packages/ai/src/index.ts"
@@ -65,7 +66,7 @@ async function payload<S extends Schema.ConstraintDecoder<unknown>>(request: Req
 /** All metadata, including history, uses the account read from Better Auth.
  * The WebSocket is only a wake-up hint. Every pull and every part is reauthorized. */
 export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<DatabaseSchema>, journal: JournalPort,
-  keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean) {
+  keys: { audio: Uint8Array; recovery: Uint8Array }, storePath: string, epoch: string, adopted: boolean, halt: VoiceApiService["halt"]) {
   const archive = backups(config.dataDirectory, keys.recovery, process.env.SOMNA_WITNESS_DIR ? db : undefined)
   const sockets = new Set<ServerWebSocket<SocketSession>>()
   const websocket: WebSocketHandler<SocketSession> = {
@@ -167,7 +168,10 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
       for (const row of expired) {
         if (row.owner !== account) continue
         const head = await journal.get(row.owner, row.id)
-        if (head?.life?.audioExpired || head?.wiped || head?.life?.purged) await (await audio()).drop(row.owner, row.id)
+        if (head?.life?.audioExpired || head?.wiped || head?.life?.purged) {
+          await halt(row.owner, row.id)
+          await (await audio()).drop(row.owner, row.id)
+        }
       }
       notify(account)
     }
@@ -283,7 +287,9 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
           await (await audio()).sweep(async (userId, id) => {
             if (userId !== owner) return true
             const row = await journal.get(owner, id)
-            return !!row?.recording && !row.life?.audioExpired && !row.wiped
+            const keep = !!row?.recording && !row.life?.audioExpired && !row.wiped
+            if (!keep) await halt(owner, id)
+            return keep
           })
           notify(owner)
           return jsonResponse(state, 200)
@@ -340,7 +346,9 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
           notify(owner)
           // Commit the fence first. A crash or failed unlink leaves playback
           // forbidden. The periodic sweep and identical retry finish cleanup.
-          if (result.wiped || result.life?.audioExpired || result.life?.purged) await (await audio()).drop(owner, op.id)
+          const removed = result.wiped || result.life?.audioExpired || result.life?.purged
+          if (removed || result.life?.trash) await halt(owner, op.id)
+          if (removed) await (await audio()).drop(owner, op.id)
           return jsonResponse(result, 200)
         }, op.value.wiped || op.action?.kind === "trash" || op.action?.kind === "purge" ? "urgent" : "normal")
       }
@@ -396,12 +404,14 @@ export function syncApi(config: ApiConfigService, auth: AuthService, db: Kysely<
   return {
     handle, websocket, closeAccount, revalidate,
     /** Saved analysis may use only the immutable, verified generation the person selected. */
-    voiceSource: (owner: string, id: string) => serialize(async () => {
+    voiceSource: (owner: string, id: string, commit?: (generation: VoiceGeneration) => Promise<boolean>) => serialize(async () => {
       const row = await journal.get(owner, id)
-      if (!row?.ready || !row.recording || row.wiped || row.life?.audioExpired || row.life?.purged ||
+      if (!row?.ready || !row.recording || row.wiped || row.life?.trash || row.life?.audioExpired || row.life?.purged ||
           (row.life?.audioExpiresAt !== undefined && row.life.audioExpiresAt <= Date.now())) return null
       const { transfer, sha256 } = await (await audio()).manifest(owner, id, row.recording.bytes)
-      return { transfer, sha256, until: row.recording.analysisUntil ?? Infinity }
+      const generation = { transfer, sha256, until: row.recording.analysisUntil ?? Infinity }
+      if (commit && !await commit(generation)) return null
+      return generation
     }),
     async close() {
       stopping = true

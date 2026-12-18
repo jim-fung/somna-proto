@@ -61,8 +61,10 @@ const failureRejection = (mode: VoiceMode, failure: AudioFailure | AnalysisBusy)
   }
 }
 
-type Source = (owner: string, recording: string) => Promise<{ transfer: string; sha256: string; until: number } | null>
+export type VoiceGeneration = { transfer: string; sha256: string; until: number }
+type Source = (owner: string, recording: string, commit?: (generation: VoiceGeneration) => Promise<boolean>) => Promise<VoiceGeneration | null>
 export interface VoiceApiService {
+  readonly halt: (owner: string, recording: string) => Promise<void>
   readonly bindSource: (lookup: Source) => void
   /** One-shot requests and separately authorized foreground transcription. */
   readonly handle: (request: Request, pathname: string) => Effect.Effect<Response, VoiceRejection | ServiceUnavailable>
@@ -114,12 +116,18 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       })
 
       /** The body up to the limit; one byte more is refused and the rest is not read. */
-      const readBody = Effect.fn("VoiceApi.readBody")(function* (request: Request, limit = MAX_UPLOAD_BYTES) {
+      const readBody = Effect.fn("VoiceApi.readBody")(function* (request: Request, limit: number, signal: AbortSignal) {
         if (Number(request.headers.get("Content-Length")) > limit) {
           return yield* rejection(413, "payload_too_large")
         }
         const reader = request.body?.getReader()
         if (reader === undefined) return yield* rejection(422, "no_audio")
+        const cancel = () => { void reader.cancel().catch(() => undefined) }
+        if (signal.aborted) {
+          cancel()
+          return yield* rejection(403, "stale_consent")
+        }
+        signal.addEventListener("abort", cancel, { once: true })
         const parts: Array<Uint8Array> = []
         let total = 0
         while (true) {
@@ -134,6 +142,8 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           }
           parts.push(next.value)
         }
+        signal.removeEventListener("abort", cancel)
+        if (signal.aborted) return yield* rejection(403, "stale_consent")
         if (total === 0) return yield* rejection(422, "no_audio")
         const audio = new Uint8Array(total)
         let offset = 0
@@ -202,12 +212,19 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
         if (sequence === -1 && (!initial || initial.transfer !== claim.generation || initial.until < claim.expires_at)) {
           return yield* rejection(403, "stale_consent")
         }
-        const valid = () => sequence !== -1 ? Effect.succeed(true) : ledger(async () => {
-          const latest = await source(who.owner, recording)
-          return !!latest && latest.transfer === claim.generation && latest.until >= claim.expires_at
-        })
         const id = who.owner + ":" + attempt
         const controller = new AbortController()
+        const interrupt = () => controller.abort()
+        // Check the generation and commit the job transition in the same
+        // serialized journal turn. Never hold it while reading or decoding.
+        const transition = (commit: typeof jobs.dispatch) => ledger(async () => {
+          const allowed = () => current() && !controller.signal.aborted
+          if (!allowed()) return false
+          if (sequence !== -1) return commit(who, claim)
+          return !!await source(who.owner, recording, async generation =>
+            allowed() && generation.transfer === claim.generation && generation.until >= claim.expires_at &&
+            generation.sha256 === initial?.sha256 && await commit(who, claim))
+        })
         let timeout: ReturnType<typeof setTimeout> | undefined
         return yield* Effect.acquireUseRelease(
           ledger(() => jobs.reserve(who, claim)),
@@ -217,11 +234,12 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
             if (remaining <= 0) return yield* rejection(403, "stale_consent")
             if (remaining < 255_000) timeout = setTimeout(() => controller.abort(), remaining)
             if (sequence === -1) active.set(id, controller)
-            const audio = yield* readBody(request, sequence === -1 ? MAX_UPLOAD_BYTES : 1024 * 1024)
+            // A wipe stops this worker by recording, not only by attempt.
+            jobs.watch(who.owner, recording, interrupt)
+            const audio = yield* readBody(request, sequence === -1 ? MAX_UPLOAD_BYTES : 1024 * 1024, controller.signal)
             if (initial && createHash("sha256").update(audio).digest("hex") !== initial.sha256) return yield* rejection(403, "stale_consent")
-            if (!(yield* valid())) return yield* rejection(403, "stale_consent")
             const latest = yield* principal(request)
-            if (latest.session !== who.session || !current() || !(yield* ledger(() => jobs.dispatch(who, claim))) || !current()) {
+            if (latest.session !== who.session || !current() || !(yield* transition(jobs.dispatch)) || !current()) {
               return yield* rejection(403, "invalid_live_attempt")
             }
             const withdrawn = Effect.callback<never, VoiceRejection>(resume => {
@@ -234,9 +252,8 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
             const result = yield* analysis.analyze({ ...input, audio }).pipe(
               Effect.mapError(failure => failureRejection(input.mode, failure)), Effect.raceFirst(withdrawn)
             )
-            if (!(yield* valid())) return yield* rejection(403, "stale_consent")
             const after = yield* principal(request)
-            if (after.session !== who.session || !current() || !(yield* ledger(() => jobs.complete(who, claim)))) {
+            if (after.session !== who.session || !current() || !(yield* transition(jobs.complete))) {
               return yield* rejection(403, "invalid_live_attempt")
             }
             return result
@@ -244,6 +261,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           reserved => reserved ? Effect.promise(async () => {
             clearTimeout(timeout)
             if (active.get(id) === controller) active.delete(id)
+            jobs.forget(who.owner, recording, interrupt)
             await jobs.release(who, claim).catch(() => undefined)
           }) : Effect.void
         )
@@ -278,13 +296,14 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       // A missed frame, timeout or lost connection requires another explicit start.
       const grants = new Map<string, {
         ownerId: string, session: string, recording: string, attempt: string, until: number, deadline: number, next: number, busy: boolean,
-        cancel: AbortController, timer: ReturnType<typeof setTimeout>
+        cancel: AbortController, timer: ReturnType<typeof setTimeout>, stop: () => void
       }>()
       const end = (token: string) => {
         const grant = grants.get(token)
         if (!grant) return
         grants.delete(token)
         clearTimeout(grant.timer)
+        jobs.forget(grant.ownerId, grant.recording, grant.stop)
         grant.cancel.abort()
       }
       const expire = (token: string, remaining = 25_000) => setTimeout(() => end(token), Math.min(25_000, remaining))
@@ -312,10 +331,13 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
           }
           const attempt = crypto.randomUUID()
           const token = crypto.randomUUID()
-          grants.set(token, {
+          // A wipe of the recording ends the grant so no further frame is reserved.
+          const grant = {
             ownerId, session, recording, attempt, until, deadline: Math.min(until, Date.now() + 600_000), next: 0, busy: false,
-            cancel: new AbortController(), timer: expire(token)
-          })
+            cancel: new AbortController(), timer: expire(token), stop: () => end(token)
+          }
+          grants.set(token, grant)
+          jobs.watch(ownerId, recording, grant.stop)
           return jsonResponse({ token, attempt, until }, 200)
         }
         const token = request.headers.get("X-Somna-Attempt") ?? ""
@@ -363,6 +385,7 @@ export class VoiceApi extends Context.Service<VoiceApi, VoiceApiService>()("somn
       })
 
       return VoiceApi.of({
+        halt: jobs.halt,
         bindSource: lookup => { source = lookup },
         handle: (request, pathname) => {
           if (pathname === "/api/voice/cancel") return cancel(request)

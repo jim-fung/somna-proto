@@ -10,6 +10,7 @@ const MAX_LIFETIME = 30 * 86_400_000
 /** A single server owns this embedded store. A new process never inherits
  * permission to dispatch a request held in the old process's memory. */
 export function voiceJobs(db: Db) {
+  const running = new Map<string, Set<() => void>>()
   const run = crypto.randomUUID()
   const lookup = (owner: string, attempt: string, sequence: number) =>
     db.selectFrom("somna_voice_job").where("owner", "=", owner)
@@ -101,6 +102,34 @@ export function voiceJobs(db: Db) {
     return false
   }
 
+  /** Remember how to stop one active worker. */
+  const watch = (owner: string, recording: string, stop: () => void) => {
+    const key = owner + ":" + recording
+    let held = running.get(key)
+    if (held === undefined) running.set(key, held = new Set())
+    held.add(stop)
+  }
+
+  const forget = (owner: string, recording: string, stop: () => void) => {
+    const held = running.get(owner + ":" + recording)
+    if (held === undefined) return
+    held.delete(stop)
+    if (held.size === 0) running.delete(owner + ":" + recording)
+  }
+
+  /** The wipe turn fences every active job for the recording and stops its
+   * workers. Once this commits, no later dispatch for it can cross. */
+  async function halt(owner: string, recording: string) {
+    try {
+      await db.updateTable("somna_voice_job").set({ withdrawn_at: Date.now() })
+        .where("owner", "=", owner).where("recording", "=", recording)
+        .where("phase", "in", ["reserved", "dispatched"])
+        .where("withdrawn_at", "is", null).execute()
+    } finally {
+      for (const stop of [...(running.get(owner + ":" + recording) ?? [])]) stop()
+    }
+  }
+
   async function receipt(owner: string, recording: string, attempt: string, sequence: number) {
     const row = await lookup(owner, attempt, sequence).where("recording", "=", recording)
       .where("expires_at", ">", Date.now())
@@ -109,5 +138,5 @@ export function voiceJobs(db: Db) {
     return row ?? null
   }
 
-  return { cutoff, reserve, dispatch, complete, release, receipt, sweep, withdraw }
+  return { cutoff, reserve, dispatch, complete, release, receipt, sweep, withdraw, halt, watch, forget }
 }

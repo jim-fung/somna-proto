@@ -74,12 +74,12 @@ export const HttpServerLive = Layer.effectDiscard(
       Effect.tryPromise(() => openJournal(join(location.path, "dreams.db"), keys.journal)),
       (db) => Effect.promise(() => db.close())
     )
+    const voice = yield* VoiceApi
     const sync = yield* Effect.acquireRelease(
-      Effect.sync(() => syncApi(config, auth, kysely, journal, keys, location.path, location.epoch, location.adopted)),
+      Effect.sync(() => syncApi(config, auth, kysely, journal, keys, location.path, location.epoch, location.adopted, voice.halt)),
       (service) => Effect.promise(() => service.close())
     )
 
-    const voice = yield* VoiceApi
     voice.bindSource(sync.voiceSource)
 
     const management = yield* Effect.acquireRelease(
