@@ -11,6 +11,7 @@ export type Observation = {
   group: SleepGroup
   earlier: TrainingItem[]
   response: Answer
+  signs: readonly string[]
 }
 
 // Build the sleep groups before applying tag and date filters. A practice
@@ -24,7 +25,7 @@ export function observePractice(all: readonly Dream[], matching: readonly Dream[
   const practice = new Map(items.filter(i => i.kind === "practice" && i.technique === technique).map(i => [i.id, i]))
   // Only what a person answered counts. An offer or an invitation is not an answer.
   const answers = new Map(items.filter(i => i.kind === "answer" && i.id.startsWith("answer:" + measure + ":") && isAnswer(i))
-    .map(i => [i.dreamId, i.outcome]))
+    .map(i => [i.dreamId, i]))
   // Only what every device can see is compared. A dream whose sole content
   // is an approved suggestion that expired in the cloud stays in the journal
   // and out of the count, so the share is the same on each device.
@@ -37,10 +38,11 @@ export function observePractice(all: readonly Dream[], matching: readonly Dream[
       const event = practice.get(id)
       return event && event.at < dream.createdAt ? [event] : []
     })
-    const answer = answers.get(dream.id)
+    const answer = answers.get(dream.id)?.outcome
     const response: Answer = measure === "tag" ? (tag && dream.tags.includes(tag) ? "yes" : "no") :
       answer === "yes" || answer === "no" || answer === "skip" || answer === "cleared" ? answer : "unanswered"
-    observations.push({ dream, group, earlier, response })
+    const signs = measure === "signs" && answer === "yes" ? answers.get(dream.id)?.values ?? [] : []
+    observations.push({ dream, group, earlier, response, signs })
   }
   return {
     earlier: observations.filter(row => row.earlier.length > 0),

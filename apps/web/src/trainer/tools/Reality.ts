@@ -2,6 +2,7 @@ import { Schema } from "effect"
 import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../../packages/ui/src/index.ts"
+import { TrainingItem } from "../../../../../packages/domain/src/training.ts"
 import { ToolProps, action, saveItems, saveLayer } from "./Shared.ts"
 
 const checks: ReadonlyArray<string> = [
@@ -45,11 +46,12 @@ const Model = Schema.Struct({
   cue: Schema.NullOr(Schema.String),
   outcome: Schema.NullOr(Schema.String),
   note: Schema.String,
+  retry: Schema.NullOr(TrainingItem),
   busy: Schema.Boolean,
   status: Schema.NullOr(Schema.String)
 })
 
-const blank = { check: null, cue: null, outcome: null, note: "", busy: false, status: null }
+const blank = { check: null, cue: null, outcome: null, note: "", retry: null, busy: false, status: null }
 
 const options = (values: ReadonlyArray<string>) => values.map((value) => ({ value, label: value }))
 
@@ -74,9 +76,10 @@ export const Reality = Html.component({
       const { check, cue, outcome, note } = $.model
       if ($.model.busy || check === null || cue === null || outcome === null) return $.model
       const words = note.trim()
-      return $.evolve({ busy: true, status: null }).run(
+      const retry = $.model.retry ?? action("practice", "reality", Date.now())
+      return $.evolve({ busy: true, retry, status: null }).run(
         saveItems($.props.ownerId, [{
-          ...action("practice", "reality", Date.now()),
+          ...retry, updatedAt: Date.now(),
           outcome,
           values: [`Check: ${check}`, `Cue: ${cue}`],
           ...(words === "" ? {} : { note: words })

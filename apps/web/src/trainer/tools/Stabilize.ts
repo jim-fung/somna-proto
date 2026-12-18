@@ -3,6 +3,7 @@ import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../../packages/ui/src/index.ts"
 import { formatDay, headingOf } from "../../domain/Dream.ts"
+import { TrainingItem } from "../../../../../packages/domain/src/training.ts"
 import { ToolProps, action, saveItems, saveLayer } from "./Shared.ts"
 
 const methods: ReadonlyArray<string> = [
@@ -37,11 +38,12 @@ const Model = Schema.Struct({
   /** The linked dream's id, or empty for none. */
   dream: Schema.String,
   note: Schema.String,
+  retry: Schema.NullOr(TrainingItem),
   busy: Schema.Boolean,
   status: Schema.NullOr(Schema.String)
 })
 
-const blank = { method: null, outcome: null, dream: "", note: "", busy: false, status: null }
+const blank = { method: null, outcome: null, dream: "", note: "", retry: null, busy: false, status: null }
 const options = (values: ReadonlyArray<string>) => values.map((value) => ({ value, label: value }))
 
 /**
@@ -65,9 +67,10 @@ export const Stabilize = Html.component({
       const { method, outcome, dream, note } = $.model
       if ($.model.busy || method === null || outcome === null) return $.model
       const words = note.trim()
-      return $.evolve({ busy: true, status: null }).run(
+      const retry = $.model.retry ?? action("practice", "stabilize", Date.now())
+      return $.evolve({ busy: true, retry, status: null }).run(
         saveItems($.props.ownerId, [{
-          ...action("practice", "stabilize", Date.now()),
+          ...retry, updatedAt: Date.now(),
           outcome,
           values: [`Method: ${method}`],
           ...(dream === "" ? {} : { dreamId: dream }),

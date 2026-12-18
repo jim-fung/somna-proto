@@ -3,17 +3,13 @@ import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, TextField } from "../../../../../packages/ui/src/index.ts"
 import { TrainingItem, removedItem } from "../../../../../packages/domain/src/training.ts"
-import { ToolProps, action, dayOf, live, saveItems, saveLayer } from "./Shared.ts"
+import { choices, describeMark, pendingDates, targetDate, targetDraft, targetReview, targetTallies } from "../TargetProgress.ts"
+import { ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
 
 const NAME_MAX = 60
 const SENTENCE_MAX = 240
-const results: ReadonlyArray<string> = ["Remembered", "Missed", "Undecided"]
-
 /** A target stands until removed: kind `assignment`, its name the outcome and its sentence the one value. */
 const isTarget = (item: TrainingItem): boolean => item.kind === "assignment" && item.technique === "targets"
-const isAttempt = (item: TrainingItem): boolean => item.kind === "practice" && item.technique === "targets"
-const targetOf = (item: TrainingItem): string => item.id.startsWith("target:") ? item.id.split(":")[1] : ""
-const newest = (a: TrainingItem, b: TrainingItem): number => b.updatedAt - a.updatedAt
 
 const Message = UiSchema.TaggedEnum({
   Name: { value: Schema.String },
@@ -25,20 +21,17 @@ const Message = UiSchema.TaggedEnum({
   ConfirmRemove: {},
   CancelRemove: {},
   Mark: { target: Schema.String, outcome: Schema.String },
-  /** A result was saved; it is kept so a change updates that record rather than adding one. */
-  Marked: { attempt: Schema.Struct({ target: Schema.String, id: Schema.String, at: Schema.Number, outcome: Schema.String }) },
+  Review: { date: Schema.String, snapshot: Schema.String, discard: Schema.Boolean },
+  Progress: { status: Schema.String },
   Saved: {},
   Failed: {}
 })
-
-const Attempt = Schema.Struct({ target: Schema.String, id: Schema.String, at: Schema.Number, outcome: Schema.String })
 
 const Model = Schema.Struct({
   name: Schema.String,
   sentence: Schema.String,
   editId: Schema.NullOr(Schema.String),
   removeId: Schema.NullOr(Schema.String),
-  session: Schema.Array(Attempt),
   busy: Schema.Boolean,
   status: Schema.NullOr(Schema.String)
 })
@@ -57,7 +50,7 @@ export const Targets = Html.component({
   message: Message,
   restore: false
 }).make({
-  init: () => ({ ...blank, session: [] }),
+  init: () => blank,
   update: {
     Name: ($, { value }) => $.evolve({ name: value.slice(0, NAME_MAX), status: null }),
     Sentence: ($, { value }) => $.evolve({ sentence: value.slice(0, SENTENCE_MAX), status: null }),
@@ -67,6 +60,7 @@ export const Targets = Html.component({
       const sentence = $.model.sentence.trim()
       if (name === "" || sentence === "") return $.evolve({ status: "Give the target a short name and a sentence." })
       const existing = live($.props.records, $.props.dreams).find((item) => item.id === $.model.editId)
+      if ($.model.editId && !existing) return $.evolve({ status: "This target has changed. Reopen your list." })
       const item: TrainingItem = existing === undefined
         ? { ...action("assignment", "targets", Date.now()), outcome: name, values: [sentence] }
         : { ...existing, updatedAt: Date.now(), outcome: name, values: [sentence] }
@@ -78,7 +72,7 @@ export const Targets = Html.component({
       const target = live($.props.records, $.props.dreams).find((item) => item.id === id)
       return target === undefined || $.model.busy
         ? $.model
-        : $.evolve({ ...blank, session: $.model.session, editId: id, name: target.outcome ?? "", sentence: target.values?.[0] ?? "" })
+        : $.evolve({ ...blank, editId: id, name: target.outcome ?? "", sentence: target.values?.[0] ?? "" })
     },
     CancelEdit: ($) => ({ ...$.model, ...blank }),
     AskRemove: ($, { id }) => ($.model.busy ? $.model : $.evolve({ removeId: id, status: null })),
@@ -94,42 +88,28 @@ export const Targets = Html.component({
     Mark: ($, { target, outcome }) => {
       if ($.model.busy) return $.model
       const now = Date.now()
-      const today = dayOf(now)
-      // Today's record for this target: written here, or already kept.
-      const mine = $.model.session.find((entry) => entry.target === target && dayOf(entry.at) === today)
-      const kept = live($.props.records, $.props.dreams)
-        .filter((item) => isAttempt(item) && targetOf(item) === target && dayOf(item.at) === today)
-        .sort(newest)[0]
-      const previous = kept ?? mine
-      const at = previous?.at ?? now
-      const date = new Date(now)
-      const id = previous?.id ?? ["target", target, date.getFullYear(), date.getMonth() + 1, date.getDate()].join(":")
-      const original = $.props.records.find(r => r.item.id === target && !r.conflict && !r.item.deleted)?.item
-      if (!original) return $.evolve({ status: "This target has changed. Please reopen your list." })
-      const item: TrainingItem = {
-        id,
-        kind: "practice",
-        at,
-        updatedAt: now,
-        technique: "targets",
-        outcome,
-        values: [original.outcome ?? "Target"]
-      }
+      const original = live($.props.records, $.props.dreams).find(i => isTarget(i) && i.id === target)
+      if (!original) return $.evolve({ status: "This target has changed. Reopen your list." })
       return $.evolve({ busy: true, status: null }).run(
-        saveItems($.props.ownerId, [item], (saved) =>
-          saved ? Message.Marked({ attempt: { target, id, at, outcome } }) : Message.Failed()
-        )
+        saveItems($.props.ownerId, [targetDraft(original, outcome, now)], saved =>
+          saved ? Message.Progress({ status: "Review your marks before saving progress." }) : Message.Failed())
       )
     },
-    Marked: ($, { attempt }) => ({
-      ...$.model,
-      ...blank,
-      session: [
-        ...$.model.session.filter((entry) => !(entry.target === attempt.target && dayOf(entry.at) === dayOf(attempt.at))),
-        attempt
-      ],
-      status: `Today’s result is ${attempt.outcome.toLowerCase()}.`
-    }),
+    Review: ($, { date, snapshot, discard }) => {
+      if ($.model.busy) return $.model
+      const board = targetReview($.props.records, date, Date.now())
+      if (board.blocked || !board.drafts.length || snapshot !== board.snapshot)
+        return $.evolve({ status: "Your marks have changed. Review them again." })
+      if (!discard && (!board.score.total || !Schema.is(TrainingItem)(board.item)))
+        return $.evolve({ status: "Choose at least one remembered or missed cue and keep up to 128 targets." })
+      const clear = board.drafts.map(removedItem)
+      const status = discard ? "Unsaved marks discarded." : "One practice in History · " + board.score.label
+      return $.evolve({ busy: true, status: null }).run(
+        saveItems($.props.ownerId, discard ? clear : [board.item, ...clear], saved =>
+          saved ? Message.Progress({ status }) : Message.Failed())
+      )
+    },
+    Progress: ($, { status }) => $.evolve({ busy: false, status }),
     Saved: ($) => ({
       ...$.model,
       ...blank,
@@ -144,47 +124,31 @@ export const Targets = Html.component({
   view: (h, m) => {
     const items = live(h.props.records, h.props.dreams)
     const targets = items.filter(isTarget).sort((a, b) => a.at - b.at)
-    // Today's writes stand in for their older copies until the records catch up.
-    const written = new Set(m.session.map((entry) => entry.id))
-    const attempts: ReadonlyArray<TrainingItem> = [
-      ...items.filter((item) => isAttempt(item) && !written.has(item.id)),
-      ...m.session.map((entry): TrainingItem => ({
-        id: entry.id,
-        kind: "practice",
-        at: entry.at,
-        updatedAt: entry.at,
-        technique: "targets",
-        outcome: entry.outcome,
-        values: [`Target: ${entry.target}`]
-      }))
-    ]
-    const today = dayOf(Date.now())
-    const tally = (target: string): string =>
-      results.map((result) => `${result} ${attempts.filter((a) => targetOf(a) === target && a.outcome === result).length}`).join(" · ")
-    const current = (target: string): string | null =>
-      attempts
-        .filter((a) => targetOf(a) === target && dayOf(a.at) === today)
-        .sort(newest)[0]?.outcome ?? null
+    const now = Date.now()
+    const today = targetDate(now)
+    const board = targetReview(h.props.records, today, now)
+    const tally = targetTallies(items)
+    const dates = [today, ...pendingDates(items).filter(date => date !== today)]
     return h.div.class("ex").children(
       h.section.class("ex-card").children(
         h.h3.class("ex-title").children("Your targets"),
         h.p.class("ex-copy").children(
-          "Pick a cue and decide what to remember. Mark the result once a day. You can revise it at any time."
+          "Pick a cue and decide what to remember. Save progress to record one practice for the day. Later changes update that practice."
         ),
         targets.length === 0 && h.p.class("ex-copy").children("For example, when you see your hands, remember to count your fingers."),
         targets.map((target) => {
           const name = target.outcome ?? ""
-          const result = current(target.id)
+          const result = board.marks.find(mark => mark.id === target.id)?.result
           return h.article.key(target.id).class("ex-target").children(
             h.h4.class("ex-name").children(name),
             h.p.class("ex-copy").children(target.values?.[0] ?? ""),
             h.p.class("ex-tally").children(`All time: ${tally(target.id)}`),
             h.div.class("ex-row").attr("role", "group").attr("aria-label", `Result today for ${name}`).children(
-              results.map((option) =>
+              choices.map((option) =>
                 Button(h, {
                   variant: result === option ? "primary" : "ghost",
                   size: "sm",
-                  disabled: m.busy,
+                  disabled: m.busy || board.blocked,
                   onPress: Message.Mark({ target: target.id, outcome: option })
                 })
                   .attr("aria-pressed", result === option ? "true" : "false")
@@ -206,6 +170,23 @@ export const Targets = Html.component({
           )
         })
       ),
+      dates.map(date => {
+        const review = date === today ? board : targetReview(h.props.records, date, now)
+        if (!review.drafts.length && !review.prior && !review.blocked) return null
+        const reviewAction = (discard: boolean) => Message.Review({ date, snapshot: review.snapshot, discard })
+        return h.section.key(date).class("ex-card").children(
+          h.h3.class("ex-title").children(date === today ? "Today’s review" : "Review · " + date),
+          h.p.class("ex-tally").attr("aria-live", "polite").children(review.score.label),
+          h.p.class("ex-copy").children(review.marks.map(describeMark).join(" · ")),
+          h.p.class("ex-copy").children("Pending and undecided cues stay outside the score."),
+          review.blocked ? h.p.class("ex-copy").children("Resolve the conflicting marks in History first.") :
+            review.drafts.length ? h.div.class("ex-row").children(
+              Button(h, { size: "sm", variant: "primary", disabled: m.busy || !review.score.total,
+                onPress: reviewAction(false) }).children(review.prior ? "Update progress" : "Save progress"),
+              Button(h, { size: "sm", variant: "ghost", disabled: m.busy, onPress: reviewAction(true) }).children("Discard marks")
+            ) : h.p.class("ex-copy").children("Saved in History.")
+        )
+      }),
       h.form.class("ex-card").attr("novalidate", "").on("submit", Message.SaveTarget()).children(
         h.h3.class("ex-title").children(m.editId === null ? "Add a target" : "Rename this target"),
         TextField(h, {

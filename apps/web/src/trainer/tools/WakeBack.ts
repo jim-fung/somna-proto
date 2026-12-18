@@ -70,7 +70,7 @@ export const WakeBack = Html.component({
       if (wokeAt > now) return $.evolve({ status: "The waking can't be in the future." })
       const backAt = fromInput($.model.returned)
       if ($.model.returned && (backAt === null || backAt > now)) return $.evolve({ status: "Use a return time up to now." })
-      if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" && r.item.technique === "wbtb" && r.item.at === wokeAt))
+      if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" && r.item.technique === "wbtb" && (r.item.at === wokeAt || r.item.id === "wbtb:" + wokeAt)))
         return $.evolve({ status: "This wake-up is already in your history. Edit it there." })
       if (backAt !== null && backAt < wokeAt) return $.evolve({ status: "Going back to bed can't be before waking." })
       const words = $.model.note.trim()
@@ -78,8 +78,8 @@ export const WakeBack = Html.component({
         saveItems($.props.ownerId, [{
           ...action("practice", "wbtb", wokeAt), id: "wbtb:" + wokeAt,
           outcome: $.model.result ?? (backAt === null ? "Woke, not yet back in bed" : "Returned to bed"),
+          ...(backAt === null ? {} : { endAt: backAt }),
           values: [
-
             backAt === null ? "Still awake" : `Back in bed ${stamp(backAt)}`,
             backAt === null ? null : `Awake for ${duration(minutes(wokeAt, backAt))}`,
             $.model.activity === null ? null : `While awake: ${$.model.activity}`

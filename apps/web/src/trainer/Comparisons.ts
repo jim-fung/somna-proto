@@ -9,6 +9,7 @@ import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { ListTraining, stamp } from "./Data.ts"
 import { library } from "./Lessons.ts"
+import { targetSession } from "./TargetProgress.ts"
 import { observePractice, type Observation } from "./Observations.ts"
 
 const Measure = Schema.Literals(["lucid", "signs", "tag"])
@@ -47,11 +48,17 @@ export const Comparisons = Html.component({
         h.summary.children(title, " · ", String(rows.length), rows.length === 1 ? " dream" : " dreams",
           h.p.class("tr-note").children(total === 0 ? "Share unavailable" : yes + "/" + total + " · " + Math.round(100 * yes / total) + "%",
             " · " + (rows.length - total) + " unanswered")),
-        rows.map(({ dream, group, earlier, response }) => h.div.class("tr-entry").key(dream.id).children(
+        rows.map(({ dream, group, earlier, response, signs }) => h.div.class("tr-entry").key(dream.id).children(
           h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(headingOf(dream)),
-          h.small.children(stamp(dream.createdAt), " · ", response === "skip" ? "skipped" : response),
+          h.small.children(stamp(dream.createdAt), " · ", response === "skip" ? "skipped" : response, signs.length > 0 && " · " + signs.join(" · ")),
           h.small.children("Sleep starting ", stamp(group.start), group.note && " · " + group.note),
-          earlier.map(event => h.small.key(event.id).children(library[model.technique].title, " · ", stamp(event.at)))
+          earlier.map(event => {
+            const linked = event.dreamId && all.find(d => d.id === event.dreamId)
+            return h.small.key(event.id).children(library[model.technique].title, " · ", stamp(event.at),
+              event.technique === "targets" && (targetSession(event) ? " · Confirmed session" : " · Individual attempt"),
+              event.outcome && " · " + event.outcome,
+              linked && h.a.class("quiet-link").attr("href", AppRoute.Dream.href({ params: { id: linked.id } })).children("Linked dream · ", headingOf(linked)))
+          })
         ))
       )
     }
@@ -62,6 +69,8 @@ export const Comparisons = Html.component({
         techniques.map(t => Button(h, { size: "sm", variant: t === model.technique ? "primary" : "ghost", onPress: Pick.Technique({ technique: t }) })
           .children(library[t].title))
       ),
+      model.technique === "targets" && h.p.class("tr-note").children(
+        "Each confirmed target session counts once. Pending and undecided cues stay outside its score. Older individual attempts count separately."),
       h.h3.children("What to count"),
       h.div.class("tr-actions").children(
         (["lucid", "signs", "tag"] as const).map(key => (key !== "tag" || tag !== null) &&

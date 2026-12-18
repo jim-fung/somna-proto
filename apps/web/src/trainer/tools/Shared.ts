@@ -45,9 +45,6 @@ export const clock = (at: number): string =>
 /** Minutes between two instants, at least one. */
 export const minutes = (from: number, to: number): number => Math.max(1, Math.round((to - from) / 60_000))
 
-/** The local day of an instant, for "today" comparisons. */
-export const dayOf = (at: number): string => new Date(at).toDateString()
-
 /** A `datetime-local` value as epoch milliseconds, or null when blank or impossible. */
 export const fromInput = (value: string): number | null => {
   if (value === "") return null

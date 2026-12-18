@@ -1,38 +1,44 @@
 import { Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Button, TextArea } from "../../../../packages/ui/src/index.ts"
+import { Button, ChoiceGroup, TextArea } from "../../../../packages/ui/src/index.ts"
 import {
-  Technique, TrainingItem, TrainingRecord, answerId, isInvitation, removedItem
+  Technique, TrainingItem, TrainingRecord, answerId, isInvitation, removedItem, unlinkDream
 } from "../../../../packages/domain/src/training.ts"
 import { Dream, headingOf } from "../domain/Dream.ts"
 import { AppRoute } from "../routes.ts"
 import { liveItems, localInput, SaveTraining, stamp } from "./Data.ts"
 import { library } from "./Lessons.ts"
+import { choices, decodeMark, describeMark, encodeMark, targetScore, targetSession } from "./TargetProgress.ts"
+import { duration, fromInput, minutes } from "./tools/Shared.ts"
 
 const Message = UiSchema.TaggedEnum({
   Edit: { item: TrainingItem }, Note: { value: Schema.String }, Outcome: { value: Schema.String },
-  Time: { value: Schema.String }, Detail: { index: Schema.Number, value: Schema.String },
+  Time: { value: Schema.String }, ReturnTime: { value: Schema.String }, Detail: { index: Schema.Number, value: Schema.String },
   Filter: { technique: Schema.NullOr(Technique) },
   Clear: { id: Schema.String }, Cancel: {},
+  SaveEdit: {},
   Keep: { item: TrainingItem, resolve: Schema.Boolean },
   /** For two dreams' answers that an earlier version stored as rival versions of one record. */
   KeepBoth: { item: TrainingItem, conflict: TrainingItem },
   Saved: {}, Failed: {}
 })
 
-const blank = { edit: null, clear: null, note: "", outcome: "", at: "", details: [], busy: false, status: "" }
+const blank = { edit: null, clear: null, note: "", outcome: "", at: "", returned: "", details: [], busy: false, status: "" }
+const details = (item: TrainingItem) => targetSession(item)
+  ? item.values?.map(decodeMark).map(describeMark) ?? []
+  : item.values ?? []
 const summary = (item: TrainingItem) => item.deleted ? "Cleared" :
   [item.kind, item.technique && library[item.technique].title,
     isInvitation(item) ? "question offered for this dream" : item.outcome, item.frequency,
-    item.enabled === false ? "Off" : item.enabled ? "On" : null, item.note, ...item.values ?? []].filter(Boolean).join(" · ")
+    item.enabled === false ? "Off" : item.enabled ? "On" : null, item.note, ...details(item)].filter(Boolean).join(" · ")
 
 export const History = Html.component({
   name: "PracticeHistory",
   props: Schema.Struct({ ownerId: Schema.String, records: Schema.Array(TrainingRecord), dreams: Schema.Array(Dream) }),
   model: Schema.Struct({
     edit: Schema.NullOr(TrainingItem), clear: Schema.NullOr(Schema.String),
-    outcome: Schema.String, note: Schema.String, at: Schema.String, details: Schema.Array(Schema.String),
+    outcome: Schema.String, note: Schema.String, at: Schema.String, returned: Schema.String, details: Schema.Array(Schema.String),
     busy: Schema.Boolean, status: Schema.String, filter: Schema.NullOr(Technique)
   }),
   message: Message, restore: false
@@ -40,24 +46,55 @@ export const History = Html.component({
   init: () => ({ ...blank, filter: null }),
   update: {
     Edit: ($, { item }) => $.evolve({ ...blank, edit: item, outcome: item.outcome ?? "", note: item.note ?? "",
-      at: localInput(item.at), details: item.values ?? [] }),
+      at: localInput(item.at), returned: item.endAt ? localInput(item.endAt) : "", details: item.values ?? [] }),
     Note: ($, { value }) => $.evolve({ note: value }),
     Outcome: ($, { value }) => $.evolve({ outcome: value }),
     Detail: ($, { index, value }) => $.evolve({ details: $.model.details.map((v, i) => i === index ? value : v) }),
     Time: ($, { value }) => $.evolve({ at: value }),
+    ReturnTime: ($, { value }) => $.evolve({ returned: value }),
     Filter: ($, { technique }) => $.evolve({ ...blank, filter: technique }),
     Clear: ($, { id }) => $.evolve({ ...blank, clear: id }),
     Cancel: ($) => $.evolve(blank),
+    SaveEdit: ($) => {
+      const m = $.model
+      const edit = m.edit
+      if (m.busy || !edit) return m
+      const current = $.props.records.find(r => r.item.id === edit.id)
+      if (!current || current.conflict || current.item.updatedAt !== edit.updatedAt)
+        return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
+      const now = Date.now()
+      const at = m.at === localInput(edit.at) ? edit.at : fromInput(m.at)
+      if (at === null || at < 0 || at > now || !m.outcome.trim())
+        return $.evolve({ status: "Add an outcome and a valid time up to now." })
+      let item: TrainingItem = { ...edit, at, note: m.note.trim(), outcome: m.outcome.trim(), values: m.details, updatedAt: now }
+      if (targetSession(edit)) {
+        const score = targetScore(m.details.map(decodeMark))
+        if (!score.total) return $.evolve({ status: "Keep one scored cue or remove this practice from History." })
+        item = { ...item, outcome: score.label }
+      }
+      if (edit.technique === "wbtb") {
+        if ($.props.records.some(r => !r.item.deleted && r.item.kind === "practice" &&
+          r.item.technique === "wbtb" && r.item.id !== edit.id && r.item.at === at))
+          return $.evolve({ status: "A waking is already recorded at this time." })
+        if (edit.endAt !== undefined) {
+          const endAt = fromInput(m.returned)
+          if (endAt === null || endAt < at || endAt > now)
+            return $.evolve({ status: "Enter a return time between waking and now." })
+          item = { ...item, endAt, values: [
+            "Back in bed " + stamp(endAt), "Awake for " + duration(minutes(at, endAt)), ...m.details.slice(2)
+          ] }
+        }
+      }
+      return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({ ownerId: $.props.ownerId, items: [item], resolve: false }))
+    },
     Keep: ($, { item, resolve }) => {
       if ($.model.busy) return $.model
-      const now = Date.now()
       const current = $.props.records.find(r => r.item.id === item.id)
-      if (!current || Boolean(current.conflict) !== resolve || ($.model.edit && $.model.edit.updatedAt !== current.item.updatedAt))
+      if (!current || Boolean(current.conflict) !== resolve ||
+        (current.item.updatedAt !== item.updatedAt && current.conflict?.updatedAt !== item.updatedAt))
         return $.evolve({ ...blank, status: "This record changed. Open it again to review." })
-      if ($.model.edit && (!Number.isFinite(item.at) || item.at < 0 || item.at > now || !item.outcome?.trim()))
-        return $.evolve({ status: "Add an outcome and a valid time up to now." })
       return $.evolve({ busy: true, status: "" }).run(SaveTraining.make({
-        ownerId: $.props.ownerId, items: [{ ...item, updatedAt: now }], resolve
+        ownerId: $.props.ownerId, items: [{ ...item, updatedAt: Date.now() }], resolve
       }))
     },
     // Each dream gets its own answer. The record keeps the first version, and the second moves
@@ -118,7 +155,7 @@ export const History = Html.component({
           ),
           [item, other!].map((choice, index) => h.div.class("tr-entry").children(
             h.p.children(stamp(choice.updatedAt), " · ", summary(choice)), link(choice),
-            save(choice, true, twoDreams && !canSeparate ? (index ? "Discard the second answer" : "Discard the first answer") : index ? "Keep second version" : "Keep first version")
+            save(choice, true, index ? "Keep second version" : "Keep first version")
           ))
         )
       }),
@@ -131,24 +168,39 @@ export const History = Html.component({
       filtered.map(i => h.article.key(i.id).class("tr-card").children(
         h.p.class("tr-eyebrow").children(i.kind === "answer" ? "Logbook" : "Practice", " · ", stamp(i.at)),
         h.h3.children(i.id.startsWith("answer:lucid:") ? "Lucidity" : i.technique ? library[i.technique].title : "Practice"),
-        link(i),
+        i.kind === "practice" && !i.dreamId ? h.small.children("Independent") : link(i),
+        i.technique === "targets" && i.kind === "practice" && h.small.children(targetSession(i) ? "One confirmed target session" : "Individual target attempt"),
         m.edit?.id === i.id ? h.div.class("tr-stack").children(
           h.label.class("mn-field").children(h.span.class("mn-label").children("When you practised"),
             h.input.class("mn-input").attr("type", "datetime-local").value(m.at).on("input", ({ value }) => Message.Time({ value }))),
-          h.label.class("mn-field").children(h.span.class("mn-label").children("Outcome"),
-            h.input.class("mn-input").attr("maxlength", "160").value(m.outcome).on("input", ({ value }) => Message.Outcome({ value }))),
-          m.details.map((detail,index) => h.label.class("mn-field").children(h.span.class("mn-label").children("Detail " + (index + 1)),
-            h.input.class("mn-input").attr("maxlength", "240").value(detail).on("input", ({ value }) => Message.Detail({ index, value })))),
+          i.technique === "wbtb" && i.endAt !== undefined && h.label.class("mn-field").children(
+            h.span.class("mn-label").children("Back in bed"),
+            h.input.class("mn-input").attr("type", "datetime-local").value(m.returned).on("input", ({ value }) => Message.ReturnTime({ value }))),
+          targetSession(i)
+            ? h.p.class("tr-note").children(targetScore(m.details.map(decodeMark)).label, " · Pending and undecided cues stay outside the score.")
+            : h.label.class("mn-field").children(h.span.class("mn-label").children("Outcome"),
+                h.input.class("mn-input").attr("maxlength", "160").value(m.outcome).on("input", ({ value }) => Message.Outcome({ value }))),
+          m.details.map((detail,index) => {
+            if (i.technique === "wbtb" && i.endAt !== undefined && index < 2) return null
+            if (targetSession(i)) {
+              const mark = decodeMark(detail)
+              return ChoiceGroup(h, { key: mark.id, label: mark.name, value: mark.result, items: choices.map(value => ({ value, label: value })),
+                onPicked: value => Message.Detail({ index, value: encodeMark({ ...mark, result: choices.find(c => c === value) ?? "Pending" }) }) })
+            }
+            return h.label.class("mn-field").children(h.span.class("mn-label").children("Detail " + (index + 1)),
+              h.input.class("mn-input").attr("maxlength", "240").value(detail).on("input", ({ value }) => Message.Detail({ index, value })))
+          }),
           TextArea(h, { key: "note", label: "Notes", value: m.note, rows: 3, error: null, maxlength: 4000, onUpdate: value => Message.Note({ value }) }),
-          h.div.class("tr-actions").children(save({ ...m.edit, note: m.note.trim(), outcome: m.outcome.trim(), values: m.details,
-            at: m.at === localInput(m.edit.at) ? m.edit.at : new Date(m.at).getTime() }, false, "Save changes"), cancel())
+          h.div.class("tr-actions").children(
+            Button(h, { size: "sm", variant: "primary", disabled: m.busy, onPress: Message.SaveEdit() }).children("Save changes"), cancel())
         ) : h.div.class("tr-stack").children(
           h.p.children(i.outcome === "skip" ? "Skipped" : i.outcome === "cleared" ? "Answer cleared" : i.outcome ?? "Recorded"),
-          i.values?.length ? h.p.class("tr-note").children(i.values.join(" · ")) : null,
+          i.values?.length ? h.p.class("tr-note").children(details(i).join(" · ")) : null,
           i.note && h.p.children(i.note),
           m.clear === i.id ? h.div.class("tr-actions").children(
             h.p.children("Remove this practice from history and comparisons?"), save(removedItem(i), false, "Remove practice"), cancel()
           ) : i.kind === "practice" && h.div.class("tr-actions").children(
+            i.dreamId && save(unlinkDream(i), false, "Remove dream link"),
             Button(h, { size: "sm", disabled: m.busy, onPress: Message.Edit({ item: i }) }).children("Edit practice"),
             Button(h, { variant: "quiet", size: "sm", disabled: m.busy, onPress: Message.Clear({ id: i.id }) }).children("Remove")
           )

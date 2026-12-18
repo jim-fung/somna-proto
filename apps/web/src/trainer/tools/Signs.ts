@@ -3,6 +3,7 @@ import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button, ChoiceGroup, TextArea } from "../../../../../packages/ui/src/index.ts"
 import { signs } from "../Lessons.ts"
+import { TrainingItem } from "../../../../../packages/domain/src/training.ts"
 import { ToolProps, action, live, saveItems, saveLayer } from "./Shared.ts"
 
 type Sign = (typeof signs)[number]
@@ -39,6 +40,7 @@ const Model = Schema.Struct({
   category: Schema.NullOr(Schema.String),
   reflection: Schema.NullOr(Schema.String),
   note: Schema.String,
+  retry: Schema.NullOr(TrainingItem),
   busy: Schema.Boolean,
   status: Schema.NullOr(Schema.String)
 })
@@ -61,11 +63,12 @@ export const Signs = Html.component({
     category: null,
     reflection: null,
     note: "",
+    retry: null,
     busy: false,
     status: null
   }),
   update: {
-    Another: ($) => $.evolve({ scene: ($.model.scene + 1) % scenes.length, category: null, reflection: null, status: null }),
+    Another: ($) => $.evolve({ retry: null, scene: ($.model.scene + 1) % scenes.length, category: null, reflection: null, status: null }),
     PickedCategory: ($, { value }) => $.evolve({ category: value, status: null }),
     PickedReflection: ($, { value }) => $.evolve({ reflection: value, status: null }),
     Note: ($, { value }) => $.evolve({ note: value }),
@@ -74,9 +77,10 @@ export const Signs = Html.component({
       if ($.model.busy || category === null || reflection === null) return $.model
       const scene = scenes[$.model.scene]?.scene ?? ""
       const words = note.trim()
-      return $.evolve({ busy: true, status: null }).run(
+      const retry = $.model.retry ?? action("practice", "signs", Date.now())
+      return $.evolve({ busy: true, retry, status: null }).run(
         saveItems($.props.ownerId, [{
-          ...action("practice", "signs", Date.now()),
+          ...retry, updatedAt: Date.now(),
           outcome: category,
           values: [`Sign: ${scene}`, `Reflection: ${reflection}`],
           ...(words === "" ? {} : { note: words })
@@ -89,6 +93,7 @@ export const Signs = Html.component({
         category: null,
         reflection: null,
         note: "",
+        retry: null,
         busy: false,
         status: $.model.category === null ? "Noted." : `Noted as ${$.model.category}.`
       }),
