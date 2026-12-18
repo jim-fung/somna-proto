@@ -5,8 +5,18 @@ import { Html } from "effect/ui/html"
 import { Reflection, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatMonth, type Dream } from "../domain/Dream.ts"
 import { failureText, ListDreams } from "../journal/Status.ts"
+import { ListDreamTags, type DreamTags } from "../journal/Queries.ts"
 import { AppRoute } from "../routes.ts"
-import { analyse, hasContent, periodOf, periodText, type Analysis } from "../patterns/analysis.ts"
+import {
+  analyse,
+  hasContent,
+  identityOf,
+  periodOf,
+  periodText,
+  resolveSelection,
+  type Analysis,
+  type Identity
+} from "../patterns/analysis.ts"
 import { Comparisons } from "../trainer/Comparisons.ts"
 import { Button } from "../../../../packages/ui/src/index.ts"
 import { PatternsMemory } from "../patterns/memory.ts"
@@ -17,6 +27,7 @@ import {
   comparisonCard,
   filtersCard,
   mapCard,
+  noticesCard,
   sourcesCard,
   tagsCard,
   timelineCard
@@ -30,10 +41,28 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 const toggle = (tags: ReadonlyArray<string>, tag: string): ReadonlyArray<string> =>
   tags.includes(tag) ? tags.filter((other) => other !== tag) : [...tags, tag]
 
-/** Changes some choices and remembers them for the account. */
-type UpdateSelection = Component.Update<PatternsModel, typeof PatternsMessage.Type, never, { readonly ownerId: string; readonly theme: Theme }>
+/** The `$` of this page's update handlers, with the page's queries. */
+type Updater<D> = D extends Component.Definition<
+  infer _N, infer P, infer M, infer Msg, infer _E, infer _V, infer L, infer _Rcv, infer _Sl, infer SR, infer _SV, infer _Rp, infer _K, infer _Ch
+> ? Component.Update<M, Msg, never, P, L, Msg, SR> : never
+
+type UpdateSelection = Updater<typeof PatternsDef>
+
+/** The tag identities the journal has given; none yet while it is being read. */
+const identities = (result: AsyncResult.AsyncResult<ReadonlyArray<DreamTags>, unknown>): Identity =>
+  identityOf(AsyncResult.isSuccess(result) ? result.value : [])
+
+/**
+ * The choices as they count now. Chosen tags are keys: a rename changes only
+ * their label, and a choice made under an old name or a merged tag is carried
+ * to the tag it is now. What that dropped or widened is said by the analysis,
+ * not decided here.
+ */
+const carried = ($: UpdateSelection): Selection =>
+  $.model.selection.dataset === "sample" ? $.model.selection : resolveSelection($.model.selection, identities($.queries.tags)).selection
+
 const keep = ($: UpdateSelection, patch: Partial<Selection>) => {
-  const selection: Selection = { ...$.model.selection, ...patch }
+  const selection: Selection = { ...carried($), ...patch }
   return $.evolve({ selection }).run(RememberSelection.make({ ownerId: $.props.ownerId, selection }))
 }
 
@@ -88,16 +117,19 @@ const sampleSummary = (): string => {
  * samples are a separate collection. Counts come from the collection itself
  * and say nothing about causes.
  */
-export const PatternsPage = Html.component({
+const PatternsDef = Html.component({
   name: "PatternsPage",
   props: Schema.Struct({ ownerId: Schema.String, theme: Theme }),
   model: PatternsModel,
   message: PatternsMessage,
   restore: false,
   queries: {
-    dreams: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) }
+    dreams: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) },
+    tags: { query: ListDreamTags, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) }
   }
-}).make({
+})
+
+export const PatternsPage = PatternsDef.make({
   init: () => ({ attempt: 0, selection: defaultSelection("personal") }),
   update: {
     RequestedRestore: ($) => $.run(RestoreSelection.make({ ownerId: $.props.ownerId })),
@@ -111,14 +143,17 @@ export const PatternsPage = Html.component({
         compare: $.model.selection.compare
       }),
     ClickedTag: ($, { tag }) => {
-      const { mode, include, exclude } = $.model.selection
+      const { mode, include, exclude } = carried($)
       return mode === "exclude"
         ? keep($, { exclude: toggle(exclude, tag), group: null })
         : keep($, { include: toggle(include, tag), group: null })
     },
     ChoseView: ($, { list }) => keep($, { list }),
     ChoseMode: ($, { mode }) => keep($, { mode }),
-    ClickedFocus: ($, { tag }) => keep($, { focus: tag, split: $.model.selection.split === tag ? null : $.model.selection.split, group: null }),
+    ClickedFocus: ($, { tag }) => {
+      const { split } = carried($)
+      return keep($, { focus: tag, split: split === tag ? null : split, group: null })
+    },
     ChoseSplit: ($, { tag }) => keep($, { split: tag, group: null }),
     ChoseRange: ($, { days }) => keep($, { range: days, group: null }),
     ToggledCompare: ($) => keep($, { compare: !$.model.selection.compare }),
@@ -129,11 +164,19 @@ export const PatternsPage = Html.component({
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Patterns")],
   view: (h, model) => {
     const sample = model.selection.dataset === "sample"
-    const content = (all: ReadonlyArray<Dream>) => {
-      const analysis: Analysis | null = analyse(all, model.selection)
+    const reading = h.div.class("skeleton").attr("role", "status").attr("aria-label", "Reading the journal").children(
+      h.div.class("skeleton-line"),
+      h.div.class("skeleton-line"),
+      h.div.class("skeleton-line")
+    )
+    const content = (all: ReadonlyArray<Dream>, identity: Identity) => {
+      const analysis: Analysis | null = analyse(all, model.selection, identity)
       if (analysis === null) return nothingKept(h, sample)
+      // The trainer's comparison reads dreams by their labels, as the journal shows them.
+      const shown = new Map(all.map((dream) => [dream.id, dream] as const))
       return h.div.class("pattern-stack").children(
         collectionSwitch(h, analysis.selection),
+        noticesCard(h, analysis),
         h.details.class("pattern-controls").children(
           h.summary.children("Filters · " + analysis.matching.length + " of " + analysis.eligible.length + " · " +
             (analysis.selection.range ? analysis.selection.range + " days" : "All time")),
@@ -147,7 +190,9 @@ export const PatternsPage = Html.component({
         comparisonCard(h, analysis),
         analysis.selection.group !== null && sourcesCard(h, analysis),
         !sample && Comparisons(h, { key: "observations", props: { ownerId: h.props.ownerId, all,
-          matching: analysis.matching, tag: analysis.selection.focus } }),
+          matching: analysis.matching.map((dream) => shown.get(dream.id) ?? dream),
+          tag: analysis.selection.focus === null ? null : analysis.label(analysis.selection.focus)
+        } }),
         timelineCard(h, analysis),
         analysis.selection.group === null && sourcesCard(h, analysis)
       )
@@ -167,21 +212,19 @@ export const PatternsPage = Html.component({
       ),
       h.div.class("page-body").children(
         sample
-          ? content(sampleDreams)
+          ? content(sampleDreams, identityOf([]))
           : AsyncResult.match(h.queries.dreams, {
-              onInitial: () =>
-                h.div.class("skeleton").attr("role", "status").attr("aria-label", "Reading the journal").children(
-                  h.div.class("skeleton-line"),
-                  h.div.class("skeleton-line"),
-                  h.div.class("skeleton-line")
-                ),
+              onInitial: () => reading,
               onFailure: (failure) =>
                 h.div.class("empty").children(
                   h.h2.class("empty-title").children("Couldn't read the journal"),
                   h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
                   h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", PatternsMessage.ClickedRetry()).children("Try again")
                 ),
+              // The dreams and the identity of their tags are read together: until both are
+              // in, a renamed tag could look like a missing one and widen the list for a moment.
               onSuccess: ({ value }) => {
+                if (!AsyncResult.isSuccess(h.queries.tags)) return reading
                 const all = value.filter(hasContent)
                 return all.length === 0
                   ? h.div.class("empty").children(
@@ -196,7 +239,7 @@ export const PatternsPage = Html.component({
                         h.button.class("mn-btn mn-btn-ghost mn-btn-md").on("click", PatternsMessage.ChoseDataset({ dataset: "sample" })).children("Open the sample")
                       )
                     )
-                  : content(all)
+                  : content(all, identities(h.queries.tags))
               }
             })
       )

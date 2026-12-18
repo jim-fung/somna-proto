@@ -5,6 +5,9 @@ import { UiSchema } from "effect/ui"
  * What a person has chosen on Patterns. Everything here is view state: which
  * collection, which tags, which period. It is kept in memory for the signed-in
  * account only (see memory.ts) so the choices survive a visit to a dream.
+ *
+ * A chosen tag is its key, which a rename or a merge never changes, so a
+ * choice made under an old name still counts. Labels are only for reading.
  */
 
 export const Dataset = Schema.Literals(["personal", "sample"])
@@ -26,12 +29,14 @@ const Tags = Schema.Array(Schema.String)
 export const Selection = Schema.Struct({
   dataset: Dataset,
   list: Schema.Boolean,
+  /** Tag keys a dream must (or may) carry, by mode. */
   include: Tags,
   mode: Mode,
+  /** Tag keys a dream must not carry. */
   exclude: Tags,
-  /** The tag whose share is compared between the two groups. */
+  /** The key of the tag whose share is compared between the two groups. */
   focus: Schema.NullOr(Schema.String),
-  /** The tag that divides the dreams into a group with it and a group without. */
+  /** The key of the tag that divides the dreams into a group with it and a group without. */
   split: Schema.NullOr(Schema.String),
   range: RangeDays,
   /** Also show the period of the same length just before. */

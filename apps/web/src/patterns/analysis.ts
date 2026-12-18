@@ -1,11 +1,50 @@
 import { formatDay, formatMonth, type Dream } from "../domain/Dream.ts"
+import type { DreamTags } from "../journal/Queries.ts"
 import type { Group, Mode, RangeDays, Selection } from "./messages.ts"
 
 /**
  * Everything Patterns counts. Pure functions over one set of dreams: the
  * personal journal or the fictional samples. Each result names the dreams it
  * was made from, so every number can be traced to its sources.
+ *
+ * Tags are counted, chosen and remembered by key, which a rename or a merge
+ * never changes. A label is only how a key reads today.
  */
+
+const once = (names: ReadonlyArray<string>): ReadonlyArray<string> => [...new Set(names)]
+
+/**
+ * What each tag really is, and what it is called now. `follow` gives the key
+ * behind a stored name, a key or a current label. `label` gives the current
+ * label of a key. Each is the name itself when nothing is known.
+ */
+export interface Identity {
+  readonly follow: (name: string) => string
+  readonly label: (key: string) => string
+  /** The keys of one dream's tags, each once. */
+  readonly keysOf: (dream: Dream) => ReadonlyArray<string>
+}
+
+/** With no identities, every tag is its own key and label: the samples, or a journal that has not said. */
+export const identityOf = (tags: ReadonlyArray<DreamTags>): Identity => {
+  const byDream = new Map<string, ReadonlyArray<string>>()
+  const key = new Map<string, string>()
+  const label = new Map<string, string>()
+  for (const entry of tags) {
+    byDream.set(entry.id, once(entry.tags.map((tag) => tag.key)))
+    for (const tag of entry.tags) {
+      if (!key.has(tag.name)) key.set(tag.name, tag.key)
+      if (!key.has(tag.key)) key.set(tag.key, tag.key)
+      if (!key.has(tag.label)) key.set(tag.label, tag.key)
+      if (!label.has(tag.key)) label.set(tag.key, tag.label)
+    }
+  }
+  return {
+    follow: (name) => key.get(name) ?? name,
+    label: (name) => label.get(name) ?? name,
+    keysOf: (dream) => byDream.get(dream.id) ?? once(dream.tags)
+  }
+}
 
 export const DAY_MS = 86_400_000
 const shiftDay = (time: number, days: number) => {
@@ -73,6 +112,59 @@ export const periodBefore = (period: Period): Period => ({
 
 export const inPeriod = (dream: Dream, period: Period): boolean =>
   dream.createdAt >= period.from && dream.createdAt < shiftDay(period.to, 1)
+
+/** A choice after the catalogue is applied: what became of each chosen tag is said, not assumed. */
+export interface Resolved {
+  readonly selection: Selection
+  /** A chosen tag that was joined into another, so the choice now follows the other one and may match more dreams. */
+  readonly merged: ReadonlyArray<{ readonly from: string; readonly to: string }>
+  /** A chosen tag that no dream here carries any more, so it was left out. */
+  readonly dropped: ReadonlyArray<string>
+}
+
+/**
+ * Carries the chosen tags across renames and merges, and leaves out those
+ * the collection no longer has, so nothing selected points at nothing. A
+ * rename changes only the label, so the choice, the mode and the counts stay.
+ */
+export const resolveSelection = (chosen: Selection, identity: Identity, keyed?: ReadonlyArray<Dream>): Resolved => {
+  const merged = new Map<string, string>()
+  const carry = (names: ReadonlyArray<string>): ReadonlyArray<string> =>
+    once(names.map((name) => {
+      const to = identity.follow(name)
+      if (to !== name) merged.set(name, to)
+      return to
+    }))
+  const one = (name: string | null): string | null => {
+    if (name === null) return null
+    const to = identity.follow(name)
+    if (to !== name) merged.set(name, to)
+    return to
+  }
+  const focus = one(chosen.focus)
+  const split = one(chosen.split)
+  const carried: Selection = { ...chosen, include: carry(chosen.include), exclude: carry(chosen.exclude), focus, split }
+  const selection = keyed ? validSelection(carried, keyed) : carried
+  const isKey = (name: string | null): name is string => name !== null
+  const chosenKeys = new Set([...carried.include, ...carried.exclude, focus, split].filter(isKey))
+  const keptKeys = new Set([...selection.include, ...selection.exclude, selection.focus, selection.split].filter(isKey))
+  return {
+    selection,
+    merged: Array.from(merged, ([from, to]) => ({ from, to })).filter(({ to }) => keptKeys.has(to)),
+    dropped: Array.from(chosenKeys).filter((name) => !keptKeys.has(name))
+  }
+}
+
+/** What became of the chosen tags, in words: any broadening is explained rather than silent. */
+export const noticesOf = (resolved: Resolved, label: (key: string) => string): ReadonlyArray<string> => {
+  const joined = new Set(resolved.merged.map(({ from }) => from))
+  return [
+    ...resolved.merged.map(({ from, to }) =>
+      `${from} is now part of ${label(to)}. The choice follows ${label(to)}, which may match more dreams.`),
+    ...Array.from(new Set(resolved.dropped.filter((name) => !joined.has(name))))
+      .map((name) => `Nothing here is tagged ${label(name)} any more, so it was left out of the choice.`)
+  ]
+}
 
 /** Drops choices that the collection has no tag for, so nothing selected points at nothing. */
 export const validSelection = (selection: Selection, dreams: ReadonlyArray<Dream>): Selection => {
@@ -158,7 +250,7 @@ const chain = (nodes: ReadonlyArray<TagCount>, links: ReadonlyArray<TagLink>): R
   return ordered
 }
 
-const place = (nodes: ReadonlyArray<TagCount>): ReadonlyArray<TagNode> => {
+const place = (nodes: ReadonlyArray<TagCount>, label: (key: string) => string): ReadonlyArray<TagNode> => {
   const most = nodes[0]?.count ?? 1
   return nodes.map((node, index) => {
     const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(nodes.length, 1)
@@ -184,13 +276,17 @@ const place = (nodes: ReadonlyArray<TagCount>): ReadonlyArray<TagNode> => {
       lx,
       ly,
       anchor: side === "right" ? "start" : side === "left" ? "end" : "middle",
-      label: fit(node.tag, room)
+      label: fit(label(node.tag), room)
     }
   })
 }
 
 /** The tags on the dreams themselves and the lines between those that share a dream. */
-export const buildGraph = (dreams: ReadonlyArray<Dream>, selected: string | null): TagGraph => {
+export const buildGraph = (
+  dreams: ReadonlyArray<Dream>,
+  selected: string | null,
+  label: (key: string) => string = (key) => key
+): TagGraph => {
   const counts = new Map<string, number>()
   const pairs = new Map<string, TagLink>()
   for (const dream of dreams) {
@@ -223,7 +319,7 @@ export const buildGraph = (dreams: ReadonlyArray<Dream>, selected: string | null
     shown.add(node.tag)
   }
   const links = allLinks.filter((link) => shown.has(link.a) && shown.has(link.b))
-  const nodes = place(chain(ranked.filter((node) => shown.has(node.tag)), links))
+  const nodes = place(chain(ranked.filter((node) => shown.has(node.tag)), links), label)
   return { nodes, links, ranked, allLinks }
 }
 
@@ -312,7 +408,12 @@ export const countIn = (dreams: ReadonlyArray<Dream>, bucket: Bucket): number =>
   dreams.filter((dream) => dream.createdAt >= bucket.from && dream.createdAt < bucket.to).length
 
 export interface Analysis {
+  /** The tags are keys: stable through a rename or a merge. Show them through `label`. */
   readonly selection: Selection
+  /** The current label of a tag key. */
+  readonly label: (key: string) => string
+  /** What a rename, a merge or a removal did to the chosen tags. */
+  readonly notices: ReadonlyArray<string>
   /** The whole collection with content. */
   readonly all: ReadonlyArray<Dream>
   /** The collection inside the period: map, list and every denominator come from these. */
@@ -329,25 +430,29 @@ export interface Analysis {
 }
 
 /** One pass over one collection: every view and every count reads from this. */
-export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection): Analysis | null => {
-  const selection = validSelection(chosen, all)
-  const period = periodOf(all, selection.range)
+export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection, identity: Identity): Analysis | null => {
+  const keyed = all.map((dream) => ({ ...dream, tags: identity.keysOf(dream) }))
+  const resolved = resolveSelection(chosen, identity, keyed)
+  const selection = resolved.selection
+  const period = periodOf(keyed, selection.range)
   if (period === null) return null
   const previous = periodBefore(period)
-  const eligible = all.filter((dream) => inPeriod(dream, period))
-  const inPrevious = all.filter((dream) => inPeriod(dream, previous))
+  const eligible = keyed.filter((dream) => inPeriod(dream, period))
+  const inPrevious = keyed.filter((dream) => inPeriod(dream, previous))
   const matching = eligible.filter((dream) => matches(dream, selection))
   const previousMatching = inPrevious.filter((dream) => matches(dream, selection))
   const focus = selection.focus ?? ""
   return {
     selection,
-    all,
+    label: identity.label,
+    notices: noticesOf(resolved, identity.label),
+    all: keyed,
     eligible,
     period,
     previous,
     inPrevious,
     matching,
-    graph: buildGraph(matching, selection.focus),
+    graph: buildGraph(matching, selection.focus, identity.label),
     groups: selection.focus === null ? [] : compareBy(matching, focus, selection.split),
     previousGroups: selection.focus === null ? [] : compareBy(previousMatching, focus, selection.split),
     buckets: bucketsOf(period)
@@ -358,8 +463,8 @@ export const analyse = (all: ReadonlyArray<Dream>, chosen: Selection): Analysis 
 export const explain = (analysis: Analysis): ReadonlyArray<string> => {
   const { groups, selection } = analysis
   if (selection.focus === null) return []
-  const focus = selection.focus
-  const split = selection.split
+  const focus = analysis.label(selection.focus)
+  const split = selection.split === null ? null : analysis.label(selection.split)
   if (split === null) {
     const [only] = groups
     return only === undefined || only.share.total === 0

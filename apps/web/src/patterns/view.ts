@@ -57,6 +57,18 @@ const tagState = (selection: Selection, tag: string): "include" | "exclude" | "n
 
 // ---------------------------------------------------------------------------
 
+/**
+ * What a rename, a merge or a removal did to the chosen tags. Empty, and so
+ * not drawn, while nothing changed: a rename keeps the choice and the counts,
+ * and only the name on screen moves on.
+ */
+export const noticesCard = (h: H, analysis: Analysis): Part =>
+  analysis.notices.length === 0
+    ? null
+    : h.div.class("pattern-notices").attr("role", "status").children(
+        analysis.notices.map((text) => h.p.key(text).class("pattern-note").children(text))
+      )
+
 /** Personal dreams by default; the samples are a separate, labelled collection. */
 export const collectionSwitch = (h: H, selection: Selection) =>
   h.div.class("pattern-switch").attr("role", "group").attr("aria-label", "Collection").children(
@@ -66,7 +78,7 @@ export const collectionSwitch = (h: H, selection: Selection) =>
 
 export const filtersCard = (h: H, analysis: Analysis) => {
   const { selection, eligible, matching, period, previous } = analysis
-  const graph = eligible.length === matching.length ? analysis.graph : buildGraph(eligible, null)
+  const graph = eligible.length === matching.length ? analysis.graph : buildGraph(eligible, null, analysis.label)
   const filtering = selection.include.length > 0 || selection.exclude.length > 0
   const unit = selection.dataset === "sample" ? "sample" : "dream"
   return card(
@@ -102,11 +114,11 @@ export const filtersCard = (h: H, analysis: Analysis) => {
               .key(node.tag)
               .class("pattern-chip", state === "include" && "is-on", state === "exclude" && "is-exclude")
               .attr("aria-pressed", chosen(state !== "none"))
-              .attr("aria-label", `${node.tag}, ${countText(node.count)}, ${word}`)
+              .attr("aria-label", `${analysis.label(node.tag)}, ${countText(node.count)}, ${word}`)
               .on("click", PatternsMessage.ClickedTag({ tag: node.tag }))
               .children(
                 h.span.class("pattern-chip-mark").attr("aria-hidden", "true").children(state === "include" ? "+" : state === "exclude" ? "−" : ""),
-                node.tag,
+                analysis.label(node.tag),
                 h.span.class("pattern-chip-count").children(countText(node.count))
               )
           })
@@ -184,7 +196,7 @@ export const mapCard = (h: H, analysis: Analysis) => {
               .attr("aria-pressed", chosen(compared))
               .attr(
                 "aria-label",
-                `${node.tag}, ${countText(node.count)}${state === "include" ? ", chosen" : state === "exclude" ? ", refused" : ""}, compare`
+                `${analysis.label(node.tag)}, ${countText(node.count)}${state === "include" ? ", chosen" : state === "exclude" ? ", refused" : ""}, compare`
               )
               // Enter and Space choose a tag like a button; Space does not scroll the page.
               .on("keydown", ({ key }) => key === "Enter" || key === " " ? PatternsMessage.ClickedFocus({ tag: node.tag }) : undefined)
@@ -221,10 +233,10 @@ export const tagsCard = (h: H, analysis: Analysis) => {
               h.button
                 .class("pattern-pick", compared && "is-on")
                 .attr("aria-pressed", chosen(compared))
-                .attr("aria-label", `${node.tag}, ${countText(node.count)} of ${total}, compare`)
+                .attr("aria-label", `${analysis.label(node.tag)}, ${countText(node.count)} of ${total}, compare`)
                 .on("click", PatternsMessage.ClickedFocus({ tag: node.tag }))
                 .children(
-                  node.tag,
+                  analysis.label(node.tag),
                   state === "none" ? null : h.span.class("pattern-mark").children(state === "include" ? "chosen" : "refused")
                 ),
               h.span.class("pattern-count").children(`${countText(node.count)} of ${total}`),
@@ -242,8 +254,8 @@ export const tagsCard = (h: H, analysis: Analysis) => {
   )
 }
 
-const groupTitle = (selection: Selection, group: GroupStat): string =>
-  selection.split === null ? "All dreams" : group.group === "with" ? `With ${selection.split}` : `Without ${selection.split}`
+const groupTitle = (selection: Selection, group: GroupStat, label: (key: string) => string): string =>
+  selection.split === null ? "All dreams" : group.group === "with" ? `With ${label(selection.split)}` : `Without ${label(selection.split)}`
 
 const statLine = (share: Share): string =>
   share.total === 0 ? "No dreams · unavailable" : `${share.count} of ${share.total} · ${percentText(share)}`
@@ -260,21 +272,22 @@ export const comparisonCard = (h: H, analysis: Analysis) => {
     )
   }
   const focus = selection.focus
+  const name = analysis.label
   const candidates = graph.ranked.filter((node) => node.tag !== focus)
   const unit = selection.dataset === "sample" ? "samples" : "dreams"
   return card(
     h,
     "pattern-compare",
-    `${focus} in ${datasetName(selection)}`,
+    `${name(focus)} in ${datasetName(selection)}`,
     h.div.class("pattern-row pattern-row-wrap").attr("role", "group").attr("aria-label", "Divide by").children(
       choice(h, "No division", PatternsMessage.ChoseSplit({ tag: null }), selection.split === null),
-      ...candidates.map((node) => choice(h, node.tag, PatternsMessage.ChoseSplit({ tag: node.tag }), selection.split === node.tag))
+      ...candidates.map((node) => choice(h, name(node.tag), PatternsMessage.ChoseSplit({ tag: node.tag }), selection.split === node.tag))
     ),
     note(
       h,
       selection.split === null
         ? `Every ${unit.slice(0, -1)} in the period is one group. Choose a tag above to divide them into dreams with it and without it.`
-        : `${capitalise(unit)} with ${selection.split} are compared with ${unit} without it.`
+        : `${capitalise(unit)} with ${name(selection.split)} are compared with ${unit} without it.`
     ),
     h.div.class("pattern-compare").children(
       groups.map((group) => {
@@ -287,13 +300,13 @@ export const comparisonCard = (h: H, analysis: Analysis) => {
           .attr("aria-pressed", chosen(open))
           .attr(
             "aria-label",
-            `${groupTitle(selection, group)}: ${statLine(group.share)} tagged ${focus}; ${untagged} not tagged. Show these ${unit}`
+            `${groupTitle(selection, group, name)}: ${statLine(group.share)} tagged ${name(focus)}; ${untagged} not tagged. Show these ${unit}`
           )
           .on("click", PatternsMessage.ChoseGroup({ group: open ? null : group.group }))
           .children(
-            h.span.class("pattern-stat-name").children(groupTitle(selection, group)),
+            h.span.class("pattern-stat-name").children(groupTitle(selection, group, name)),
             h.span.class("pattern-stat-num").children(statLine(group.share)),
-            h.span.class("pattern-stat-sub").children(`${untagged} without ${focus}`),
+            h.span.class("pattern-stat-sub").children(`${untagged} without ${name(focus)}`),
             selection.compare &&
               h.span.class("pattern-stat-sub").children(before === undefined ? "" : `Previous ${analysis.previous.days} days: ${statLine(before.share)}`)
           )
@@ -363,7 +376,7 @@ export const timelineCard = (h: H, analysis: Analysis) => {
 }
 
 /** A dream in a source list, with the id its counts were traced to. */
-const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean) => {
+const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean, label: (key: string) => string) => {
   const { title, body } = parseDream(dream.text)
   const excerpt = body.length > 140 ? `${body.slice(0, 139)}…` : body
   const sample = selection.dataset === "sample"
@@ -382,18 +395,19 @@ const sourceRow = (h: H, dream: Dream, selection: Selection, inGroup: boolean) =
     .key(dream.id)
     .class("entry", sample && "pattern-sample", inGroup && "pattern-source")
     .attr("data-source", dream.id)
-    .children(link, dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))))
+    .children(link, dream.tags.length > 0 && h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(label(tag)))))
 }
 
 /** The matching dreams, or one group's, so every count can be followed to what it was made of. */
 export const sourcesCard = (h: H, analysis: Analysis) => {
   const { selection, matching, groups } = analysis
+  const name = analysis.label
   const group = selection.group === null ? undefined : groups.find((other) => other.group === selection.group)
   const listed = group === undefined ? matching : [...group.tagged, ...group.dreams.filter(d => !d.tags.includes(selection.focus ?? ""))]
   const unit = selection.dataset === "sample" ? "samples" : "dreams"
   const title = group === undefined
     ? `Matching ${unit} · ${countText(listed.length)}`
-    : `${selection.focus ?? ""} · ${groupTitle(selection, group)} · ${statLine(group.share)}`
+    : `${selection.focus === null ? "" : name(selection.focus)} · ${groupTitle(selection, group, name)} · ${statLine(group.share)}`
   const filtered = selection.include.length > 0 || selection.exclude.length > 0
   return card(
     h,
@@ -405,11 +419,11 @@ export const sourcesCard = (h: H, analysis: Analysis) => {
         ? filtered
           ? `${capitalise(unit)} in the period that satisfy the chosen tags.`
           : `Every ${unit.slice(0, -1)} in the period. Choose tags above to narrow this list.`
-        : `All ${group.dreams.length} in this group. The first ${group.tagged.length} carry ${selection.focus}.`
+        : `All ${group.dreams.length} in this group. The first ${group.tagged.length} carry ${selection.focus === null ? "" : name(selection.focus)}.`
     ),
     listed.length === 0
       ? note(h, "Nothing to list: no dream in this period matches.")
-      : h.div.class("pattern-dreams").children(listed.map((dream) => sourceRow(h, dream, selection, group !== undefined))),
+      : h.div.class("pattern-dreams").children(listed.map((dream) => sourceRow(h, dream, selection, group !== undefined, name))),
     group !== undefined &&
       h.div.class("pattern-actions").children(
         h.button.class("mn-btn mn-btn-ghost mn-btn-sm").on("click", PatternsMessage.ChoseGroup({ group: null })).children("Show all matching")
