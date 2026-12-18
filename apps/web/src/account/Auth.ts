@@ -35,6 +35,10 @@ export type Account = typeof Account.Type
 
 const Session = Schema.Struct({ user: Account })
 
+/** The session as the server reports it: the account, and when the session ends if the server says. */
+export const SessionInfo = Schema.Struct({ account: Account, sessionId: Schema.String, expiresAt: Schema.NullOr(Schema.Number) })
+export type SessionInfo = typeof SessionInfo.Type
+
 export interface Credentials {
   readonly email: string
   readonly password: Redacted.Redacted<string>
@@ -52,6 +56,8 @@ export interface AuthApi {
   readonly session: Effect.Effect<Account | null, AuthUnreachable>
   /** The account the session belongs to, as the account service reports it. Null without a session. */
   readonly account: Effect.Effect<Account | null, AuthUnreachable>
+  /** The signed-in account and when its session ends, or null when the session has ended. */
+  readonly inspection: Effect.Effect<SessionInfo | null, AuthUnreachable>
   /**
    * Creates the account and sends a verification code. No session follows:
    * the journal opens only after the code is verified and the person signs in.
@@ -73,7 +79,12 @@ export interface AuthApi {
     readonly currentPassword: Redacted.Redacted<string>
     readonly newPassword: Redacted.Redacted<string>
   }) => Effect.Effect<void, AuthRejected | AuthUnreachable>
-  /** Asks the server to end the session. A local sign-out proceeds even when this fails. */
+  /**
+   * Asks the server to end the session. Fails when the server could not be
+   * reached or did not confirm, so the caller knows the request is still
+   * outstanding. A local sign-out proceeds either way.
+   */
+  readonly endSession: (id: string) => Effect.Effect<void, AuthUnreachable>
   readonly signOut: Effect.Effect<void, AuthUnreachable>
 }
 
@@ -85,6 +96,7 @@ interface Request {
   readonly path: string
   readonly body?: unknown
   readonly ownerId?: string
+  readonly sessionId?: string
 }
 
 const send = (request: Request) =>
@@ -94,6 +106,7 @@ const send = (request: Request) =>
         method: request.body === undefined ? "GET" : "POST",
         headers: {
           ...(request.body === undefined ? {} : { "content-type": "application/json" }),
+          ...(request.sessionId ? { "X-Somna-Session": request.sessionId } : {}),
           ...(request.ownerId === undefined ? {} : { "X-Somna-Owner": request.ownerId })
         },
         credentials: "same-origin",
@@ -176,6 +189,25 @@ const session = Effect.flatMap(send({ path: "/api/auth/get-session" }), (respons
     ? Effect.flatMap(bodyJson(response), (value) => (value === null ? Effect.succeed(null) : accountOf(value)))
     : Effect.fail(unreachable()))
 
+/** When the server says the session ends, as epoch milliseconds; null when it does not say. */
+const expiresAtOf = (value: unknown): number | null => {
+  if (typeof value !== "object" || value === null) return null
+  const session = (value as Record<string, unknown>).session
+  if (typeof session !== "object" || session === null) return null
+  const raw = (session as Record<string, unknown>).expiresAt
+  if (typeof raw !== "string") return null
+  const at = Date.parse(raw)
+  return Number.isFinite(at) ? at : null
+}
+
+const inspection = Effect.flatMap(send({ path: "/api/auth/get-session" }), (response) =>
+  response.ok
+    ? Effect.flatMap(bodyJson(response), (value) =>
+      value === null
+        ? Effect.succeed(null)
+        : Effect.map(accountOf(value), (account) => ({ account, sessionId: text((value as { session?: unknown }).session, "id"), expiresAt: expiresAtOf(value) })))
+    : Effect.fail(unreachable()))
+
 /** 401 is simply "no session"; any other failure means the service could not answer. */
 const account = Effect.flatMap(send({ path: "/api/account" }), (response) =>
   response.status === 401
@@ -195,6 +227,7 @@ export class Auth extends Context.Service<Auth, AuthApi>()("somna/auth/Auth") {
     Auth.of({
       session,
       account,
+      inspection,
       signUp: ({ name, email, password }) =>
         send({ path: "/api/auth/sign-up/email", body: { name, email, password: Redacted.value(password) } }).pipe(
           Effect.flatMap(accepted)
@@ -218,7 +251,12 @@ export class Auth extends Context.Service<Auth, AuthApi>()("somna/auth/Auth") {
           ownerId,
           body: { currentPassword: Redacted.value(currentPassword), newPassword: Redacted.value(newPassword) }
         }).pipe(Effect.flatMap(accepted)),
-      signOut: send({ path: "/api/auth/sign-out", body: {} }).pipe(Effect.asVoid, Effect.catch(() => Effect.void))
+      endSession: (sessionId) => send({ path: "/api/auth/sign-out", body: {}, sessionId }).pipe(
+        Effect.flatMap((response) => response.ok ? Effect.void : Effect.fail(unreachable()))
+      ),
+      signOut: send({ path: "/api/auth/sign-out", body: {} }).pipe(
+        Effect.flatMap((response) => (response.ok ? Effect.void : Effect.fail(unreachable())))
+      )
     })
   )
 }

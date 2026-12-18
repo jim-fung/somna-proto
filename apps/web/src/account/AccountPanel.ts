@@ -15,6 +15,7 @@ import {
 import { checkDevices, clearDevice, ClearChanged, ClearUnavailable, previewClear } from "./Devices.ts"
 import { retry } from "../sync/Runtime.ts"
 import { AccountSheet } from "./AccountForms.ts"
+import { DismissOutcome, ReadSignOut, RetrySignOut, SignOutNotice } from "./SignOutState.ts"
 import {
   AccountPanelModel,
   AccountPanelMessage,
@@ -372,7 +373,7 @@ export const AccountPanel = Html.component({
       h.div.class("ac-list").children(
         row(h, "Password", "Change password", SheetKind.Password(), false),
         row(h, "Devices", "Manage and lock", SheetKind.Devices(), false),
-        row(h, "Sign out", "Locks this phone only", SheetKind.SignOut(), false),
+        row(h, "Sign out", "Locks this phone and ends the session", SheetKind.SignOut(), false),
         h.div.class("ac-sep").attr("role", "separator"),
         row(h, "Clear this phone", "Removes its local data", SheetKind.Clear(), true),
         row(h, "Delete account", "Permanent removal", SheetKind.Close(), true)
@@ -386,6 +387,7 @@ export const AccountPanel = Html.component({
         tone: model.note === "closureUncertain" ? "offline" : model.note === "closureRequested" ? "info" : "success",
         children: [describeNote(model.note)]
       }),
+      SignOutNotice(h, {}),
       AccountSheet(h, model, sheetTitle, sheetDescription)
     )
 }).pipe(
@@ -398,7 +400,10 @@ export const AccountPanel = Html.component({
       CheckDevices.layer,
       InspectClear.layer,
       ReconnectAndSync.layer,
-      ClearDevice.layer
+      ClearDevice.layer,
+      ReadSignOut.layer,
+      RetrySignOut.layer,
+      DismissOutcome.layer
     ).pipe(Layer.provide(Auth.layer))
   )
 )

@@ -17,6 +17,7 @@ import {
 } from "../account/Auth.ts"
 import { registerDevice } from "../account/Devices.ts"
 import { CleanupNotice } from "../account/CleanupNotice.ts"
+import { DismissOutcome, ReadSignOut, RetrySignOut, SignOutNotice, rememberSession } from "../account/SignOutState.ts"
 import { AppRoute } from "../routes.ts"
 
 const Step = UiSchema.TaggedEnum({
@@ -137,6 +138,10 @@ const enterJournal = (auth: Auth["Service"], expected: Account): Effect.Effect<A
     Effect.flatMap((current) =>
       current !== null && current.id === expected.id ? Effect.succeed(expected) : Effect.fail(new AuthUnreachable())
     ),
+    Effect.tap(account => auth.inspection.pipe(Effect.flatMap(found =>
+      found?.account.id === account.id && found.sessionId
+        ? Effect.sync(() => rememberSession(account.id, found.expiresAt, found.sessionId))
+        : Effect.fail(new AuthUnreachable())))),
     Effect.tap(account => Effect.tryPromise({
       try: () => registerDevice(account.id),
       catch: () => new AuthUnreachable()
@@ -492,6 +497,8 @@ export const AuthPage = AuthPageDef.make({
         ),
         h.div.class("auth-body").children(
           CleanupNotice(h, {}),
+          // How access ended, in its own words: a sign-out still waiting on the server, one completed, a lock, an expiry.
+          step === "SignIn" && SignOutNotice(h, {}),
           h.h1.class("auth-title").children(title),
           h.p.class("auth-sub").children(intro),
           step !== "SignIn" && delivery === "local" && h.p.class("auth-fine").children(
@@ -535,5 +542,8 @@ export const AuthPage = AuthPageDef.make({
     )
   }
 }).pipe(
-  Component.provide(Layer.mergeAll(CodeDelivery.layer, SubmitAuth.layer, ResendCode.layer, EndSession.layer).pipe(Layer.provide(Auth.layer)))
+  Component.provide(Layer.mergeAll(
+    CodeDelivery.layer, SubmitAuth.layer, ResendCode.layer, EndSession.layer,
+    ReadSignOut.layer, RetrySignOut.layer, DismissOutcome.layer
+  ).pipe(Layer.provide(Auth.layer)))
 )

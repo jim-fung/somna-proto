@@ -377,6 +377,9 @@ export const hasDevice = (ownerId: string): boolean => readDevice(ownerId) !== n
 /** Whether the server told this device to lock the account. Only a fresh explicit login lifts it. */
 export const isRevoked = (ownerId: string): boolean => readDevice(ownerId)?.revoked === true
 
+/** The accounts whose device lock still holds on this phone. */
+export const revokedOwners = (): Array<string> => stored(DEVICE_PREFIX).filter((ownerId) => isRevoked(ownerId))
+
 /** Lifts such a lock for this device. Called for an explicit verified login, so a failed registration cannot re-lock. */
 export const clearRevoked = (ownerId: string): void => {
   const record = readDevice(ownerId)

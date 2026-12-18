@@ -330,6 +330,8 @@ export class Auth extends Context.Service<Auth, AuthService>()("@somna/auth") {
               const current = await signedIn(request.headers)
               if (current) {
                 const { user, session } = current
+                const expected = request.headers.get("X-Somna-Session")
+                if (expected !== null && expected !== session.id) return refuse("NOT_SIGNED_IN", 409)
                 // End only the session being presented. A late sign-out must
                 // not lock a device that has already registered a new session.
                 await kysely.transaction().execute(async tx => {

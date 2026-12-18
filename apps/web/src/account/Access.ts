@@ -6,6 +6,17 @@ import { journal } from "../../../../packages/database/browser/index.ts"
 import { Binding, bindingKey, lockKey, parseBinding, parseLock } from "./Binding.ts"
 import { checkDevices, clearRevoked, hasDevice, isRevoked, registerDevice } from "./Devices.ts"
 import { cancelRequests } from "../review/Deferred.ts"
+import {
+  beginSignOut,
+  bumpSignInEpoch,
+  clearOutcome,
+  endedOutcome,
+  lastSessionOwner,
+  noteOutcome,
+  rememberSession,
+  rememberSignedIn,
+  retrySignOut
+} from "./SignOutState.ts"
 
 /** What the last session check established. */
 export const SessionState = UiSchema.TaggedEnum({
@@ -84,54 +95,70 @@ class CheckSession extends Command.Service<CheckSession>()("somna/account/CheckS
         // A lock or a removal waiting on the server is applied before anything
         // private is shown, whether this tab is signed in or not.
         yield* Effect.promise(checkDevices)
+        // A sign-out the server has not confirmed is asked again in the background. The lock holds either way.
+        yield* Effect.sync(() => { void retrySignOut() })
         // An explicit sign-out holds until a fresh explicit login: nothing is
         // asked of the network, and a session the server may still hold is not let in.
         if (binding.locked()) return AccessMessage.ResolvedSignOut()
-        const settled = yield* auth.session.pipe(
+        const settled = yield* auth.inspection.pipe(
           Effect.match({
-            onSuccess: (account) => ({ verified: true as const, account }),
+            onSuccess: (found) => ({ verified: true as const, found }),
             onFailure: () => ({ verified: false as const })
           })
         )
         // Signed out in another tab while this check was in flight.
         if (binding.locked()) return AccessMessage.ResolvedSignOut()
         if (!settled.verified) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
-        if (settled.account !== null && isRevoked(settled.account.id)) {
+        const found = settled.found
+        const account = found?.account ?? null
+        // When the server says this session ends is what tells its expiry from an earlier end.
+        if (found !== null) yield* Effect.sync(() => rememberSession(found.account.id, found.expiresAt, found.sessionId))
+        if (account !== null && isRevoked(account.id)) {
           // Locked while signed out. A session the server still holds does not
           // reopen the journal; only a fresh explicit login does.
-          if (binding.read() === settled.account.id) {
+          if (binding.read() === account.id) {
             binding.lockBound()
             binding.announceLock()
             return AccessMessage.ResolvedSignOut()
           }
           return AccessMessage.ResolvedSession({ account: null, bound: binding.read() })
         }
-        if (settled.account && !hasDevice(settled.account.id)) {
-          const owner = settled.account.id
+        if (account !== null && !hasDevice(account.id)) {
+          const owner = account.id
           const registered = yield* Effect.tryPromise(() => registerDevice(owner)).pipe(Effect.isSuccess)
           if (binding.locked()) return AccessMessage.ResolvedSignOut()
           if (!registered) return AccessMessage.FailedSessionCheck({ bound: binding.read() })
         }
-        return AccessMessage.ResolvedSession({ account: settled.account, bound: binding.read() })
+        if (found === null) {
+          const bound = binding.read()
+          // No session for a journal this phone may still open: its time came,
+          // or it was ended before. Each is named here, in its own words.
+          const ended = binding.locked() || bound === null ? null : endedOutcome(bound)
+          if (ended !== null) yield* Effect.sync(() => noteOutcome(ended))
+          return AccessMessage.ResolvedSession({ account: null, bound })
+        }
+        return AccessMessage.ResolvedSession({ account, bound: binding.read() })
       })
   }))
 }
 
 class SignOut extends Command.Service<SignOut>()("somna/account/SignOut", {}) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
-    const auth = yield* Auth
     const binding = yield* Binding
     // The lock and the cleared binding reach the other tabs before any wait on the server.
     return () =>
       Effect.gen(function* () {
+        // The lock, the cleared binding and the noted request all come first, on this phone alone.
         yield* Effect.sync(() => {
           const owner = binding.read()
           binding.lock()
           binding.clear()
+          beginSignOut(owner ?? lastSessionOwner())
           if (owner) cancelRequests(owner)
         })
-        // A late response cannot sign out a newly authenticated account.
-        yield* Effect.all([auth.signOut.pipe(Effect.ignore), Effect.promise(journal.close)], { concurrency: 2 })
+        // The lock holds whatever the server answers. Only its answer decides
+        // whether ending the session is still outstanding.
+        yield* Effect.all([Effect.promise(retrySignOut), Effect.promise(journal.close)], { concurrency: 2, discard: true })
       })
   }))
 }
@@ -142,8 +169,15 @@ class Bind extends Command.Service<Bind>()("somna/account/Bind", { args: { accou
     const binding = yield* Binding
     return ({ accountId, explicit }) => Effect.sync(() => {
       if (explicit || !binding.locked()) binding.set(accountId)
-      // An explicit verified login also lifts a lock this device was told about, even if registering it failed.
-      if (explicit) clearRevoked(accountId)
+      if (explicit) {
+        // An explicit verified login also lifts a lock this device was told about, even if registering it failed.
+        clearRevoked(accountId)
+        // It is a new session: nothing asked of an older one applies to it,
+        // and how the access before it ended is old news.
+        bumpSignInEpoch()
+        clearOutcome()
+        rememberSignedIn(accountId)
+      }
     })
   }))
 }
@@ -175,7 +209,9 @@ const watchBinding = Subscription.make("binding", [], () =>
  *
  * An explicit sign-out locks the journal at once, before the server is asked,
  * in every tab. The lock survives a reload and only a fresh explicit login
- * lifts it. Entries on this phone are kept.
+ * lifts it. Entries on this phone are kept. Ending the session on the server
+ * is asked separately: until the server confirms it, the request stays noted
+ * on this phone and is asked again, never for a newer session.
  */
 export const Access = Html.component({
   name: "Access",

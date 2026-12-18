@@ -247,7 +247,7 @@ export const sheetDescription = (sheet: SheetKind): string => {
     case "Close":
       return "This permanently removes the account, synced journal, practice history and recordings. Older backups can’t restore the account. Each device must reconnect and confirm local removal."
     case "SignOut":
-      return "This locks your local journal. Unsynced entries and recordings stay in this browser. Sign back in with the same account to resume sync."
+      return "This locks your local journal at once. Unsynced entries and recordings stay in this browser. Somna asks the server to end your session. If the request fails, you can retry on the sign-in screen. Sign back in with the same account to resume sync."
     default:
       return ""
   }
