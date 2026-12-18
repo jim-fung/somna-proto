@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { localChange } from "../sync/Runtime.ts"
 import {
+  type Chronology,
   isJournalErrorCode,
   journal
 } from "../../../../packages/database/browser/index.ts"
@@ -75,7 +76,8 @@ const attempt = <A>(work: () => Promise<A>): Effect.Effect<A, JournalFailure> =>
  */
 export class Journal extends Context.Service<Journal, {
   readonly probe: (ownerId: string) => Effect.Effect<void, JournalFailure>
-  readonly list: (ownerId: string) => Effect.Effect<ReadonlyArray<Dream>, JournalFailure>
+  readonly times: (ownerId: string, page?: number) => Effect.Effect<Chronology, JournalFailure>
+  readonly list: (ownerId: string, ids?: readonly string[]) => Effect.Effect<ReadonlyArray<Dream>, JournalFailure>
   readonly save: (ownerId: string, input: SaveInput) => Effect.Effect<Dream, JournalFailure>
   readonly lookup: (ownerId: string, operationId: string) => Effect.Effect<Dream | null, JournalFailure>
 }>()("somna/journal/Journal") {
@@ -85,7 +87,8 @@ export class Journal extends Context.Service<Journal, {
     Journal,
     Journal.of({
       probe: (ownerId) => attempt(() => journal.probe(ownerId)),
-      list: (ownerId) => attempt(() => journal.list(ownerId)),
+      times: (ownerId, page) => attempt(() => journal.times(ownerId, page)),
+      list: (ownerId, ids) => attempt(() => journal.list(ownerId, ids)),
       save: (ownerId, input) => attempt(() => journal.save(ownerId, { ...input, tags: [...input.tags] })).pipe(
         Effect.tap(() => Effect.sync(() => localChange(ownerId, input.id)))
       ),

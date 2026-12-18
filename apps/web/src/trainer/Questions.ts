@@ -7,7 +7,7 @@ import {
   answerId, invitationId, invited, isInvitation, techniques, TrainingItem, type Technique
 } from "../../../../packages/domain/src/training.ts"
 import { Dream } from "../domain/Dream.ts"
-import { ListDreams } from "../journal/Status.ts"
+import { DreamTimes } from "../journal/Queries.ts"
 import { AppRoute } from "../routes.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { ListTraining, liveItems, SaveTraining } from "./Data.ts"
@@ -87,7 +87,12 @@ export const Questions = Html.component({
   reads: { preferences: PreferencesProvider },
   queries: {
     training: { query: ListTraining, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) },
-    journal: { query: ListDreams, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) }
+    journal: {
+      query: DreamTimes,
+      args: ({ props, queries }) => AsyncResult.isSuccess(queries.training) &&
+        queries.training.value.some(r => !r.conflict && !r.item.deleted && r.item.kind === "routine" && r.item.enabled)
+        ? { ownerId: props.ownerId } : undefined
+    }
   }
 }).make({
   init: () => null,

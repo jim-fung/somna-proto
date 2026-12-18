@@ -56,7 +56,7 @@ export const TagPicker = Html.component({
   events: TagPickerEvents,
   queries: {
     tags: { query: ListTraining, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) },
-    dreams: { query: ListDreams, args: ({ props }) => ({ ownerId: props.ownerId, attempt: 0 }) }
+    dreams: { query: ListDreams, args: ({ props, model }) => model.open ? { ownerId: props.ownerId, attempt: 0 } : undefined }
   },
   restore: (model) => ({ ...model, open: false })
 }).make({

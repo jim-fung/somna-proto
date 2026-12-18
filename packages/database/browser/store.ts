@@ -1,4 +1,5 @@
 import { SqliteError, type Database } from "@tursodatabase/database-wasm"
+import { DREAM_PAGE_SIZE, type Chronology } from "./protocol.ts"
 import type { Dream, SaveInput } from "../../domain/src/dream.ts"
 import { DAY_MS } from "../../domain/src/retention.ts"
 import { JournalError } from "./errors.ts"
@@ -496,25 +497,45 @@ export async function verifyProbe(db: Executor, epoch: number, marker: string): 
   if (row?.value !== marker) throw new JournalError("storage")
 }
 
-/** Every entry of the journal, newest first. Recently Deleted and purged entries are not part of it. */
-export async function list(db: Tx, ownerId: string): Promise<Dream[]> {
+const activeDream = `d.owner_id = ? AND NOT EXISTS (
+  SELECT 1 FROM lifecycle l WHERE l.owner_id = d.owner_id AND l.id = d.id AND (l.trash IS NOT NULL OR l.purged = 1)
+)`
+
+/** Chronology for paging, local dates and sleep sessions. Never reads journal content. */
+export async function times(db: Tx, ownerId: string, page?: number): Promise<Chronology> {
+  const sql = `SELECT d.id, d.created_at AS createdAt FROM dreams d WHERE ${activeDream} ORDER BY d.created_at DESC, d.id`
+  if (page === undefined) {
+    const rows = await db.all(sql, ownerId)
+    return { rows, total: rows.length }
+  }
+  const { total } = await db.get(`SELECT count(*) AS total FROM dreams d WHERE ${activeDream}`, ownerId)
+  const last = Math.max(0, Math.ceil(total / DREAM_PAGE_SIZE) - 1)
+  const offset = Math.min(page, last) * DREAM_PAGE_SIZE
+  const rows = await db.all(`${sql} LIMIT ? OFFSET ?`, ownerId, DREAM_PAGE_SIZE, offset)
+  return { rows, total }
+}
+
+/** An explicit selection limits both reads before any protected fields are opened. */
+export async function list(db: Tx, ownerId: string, ids?: readonly string[]): Promise<Dream[]> {
+  if (ids?.length === 0) return []
   const now = retentionNow()
   await expireDreamVoice(db, ownerId, now)
+  const slots = ids?.map(() => "?").join(", ")
   const rows: DreamRow[] = await db.all(
     `SELECT d.id, d.owner_id, d.text, d.tags, d.created_at, d.updated_at, d.revision FROM dreams d
-     WHERE d.owner_id = ? AND NOT EXISTS (
-       SELECT 1 FROM lifecycle l WHERE l.owner_id = d.owner_id AND l.id = d.id AND (l.trash IS NOT NULL OR l.purged = 1)
-     )
+     WHERE ${activeDream} ${slots ? `AND d.id IN (${slots})` : ""}
      ORDER BY d.created_at DESC, d.id`,
-    ownerId,
+    ownerId, ...(ids ?? []),
   )
+  if (!rows.length) return []
+  const selected = ids && rows.map(row => row.id)
   const voice: Array<{ dream_id: string; transcript: string; tone: string; expires_at: number; approved_at: number | null; scope: string | null; expired: number }> =
     await db.all(
       `SELECT v.dream_id, v.transcript, v.tone, v.expires_at, l.approved_at, l.scope, l.expired
        FROM dream_voice v LEFT JOIN dream_voice_life l ON l.dream_id = v.dream_id
-       WHERE v.owner_id = ? AND (v.expires_at > ? OR l.scope IS NULL OR l.scope = 'cloud')`,
-      ownerId,
-      now,
+       WHERE v.owner_id = ? AND (v.expires_at > ? OR l.scope IS NULL OR l.scope = 'cloud')
+       ${selected ? `AND v.dream_id IN (${selected.map(() => "?").join(", ")})` : ""}`,
+      ownerId, now, ...(selected ?? []),
     )
   const approved = await Promise.all(voice.filter(row => !clockUncertain() || row.scope === "cloud").map(row => readFields(ownerId, "dream_voice", row.dream_id, row)))
   const byDream = new Map(

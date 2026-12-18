@@ -37,7 +37,7 @@ export class SaveTraining extends Command.Service<SaveTraining>()("somna/trainer
     )))
 }
 
-export const liveItems = (records: readonly TrainingRecord[], dreams: readonly Dream[]) => {
+export const liveItems = (records: readonly TrainingRecord[], dreams: readonly Pick<Dream, "id">[]) => {
   const available = new Set(dreams.map(d => d.id))
   return records.filter(r => !r.conflict && !r.item.deleted && (!r.item.dreamId || available.has(r.item.dreamId)))
     .map(r => r.item)

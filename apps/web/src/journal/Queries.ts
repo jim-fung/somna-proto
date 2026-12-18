@@ -1,4 +1,5 @@
 import { Effect, Layer, Schema } from "effect"
+import { DREAM_PAGE_SIZE, DreamTime } from "../../../../packages/database/browser/index.ts"
 import { tagView } from "../tags/Catalogue.ts"
 import { trainingState } from "../trainer/Storage.ts"
 import { Query } from "effect/ui"
@@ -77,7 +78,70 @@ export class ListDreams extends Query.Service<ListDreams>()("somna/journal/List"
   }))
 }
 
-/** One entry, read from the same list so the two can never disagree. */
+/** Sleep grouping only needs chronology, even when opened from a single entry. */
+export class DreamTimes extends Query.Service<DreamTimes>()("somna/journal/Times", {
+  args: { ownerId: Schema.String },
+  success: Schema.Array(DreamTime),
+  error: JournalFailure,
+  staleTime: "30 seconds",
+  tags: [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const journal = yield* Journal
+    return ({ ownerId }) => journal.times(ownerId).pipe(Effect.map(times => times.rows))
+  }))
+}
+
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+const localDate = (time: number) => {
+  const date = new Date(time)
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, "0")).join("-")
+}
+
+/** Only an explicit text search scans content. Keep matching IDs, never a plaintext index. */
+export class JournalPage extends Query.Service<JournalPage>()("somna/journal/Page", {
+  args: { ownerId: Schema.String, attempt: Schema.Number, words: Schema.String, day: Schema.String, page: Schema.Number },
+  success: Schema.Struct({
+    rows: Schema.Array(Dream), total: Schema.Number, count: Schema.Number, page: Schema.Number, pages: Schema.Number
+  }),
+  error: JournalFailure,
+  staleTime: 0,
+  idleTimeToLive: 0,
+  tags: [JournalTag]
+}) {
+  static readonly layer = this.toLayer(Effect.gen(function*() {
+    const journal = yield* Journal
+    return ({ ownerId, words, day, page }) => Effect.gen(function*() {
+      const terms = fold(words).split(/\s+/).filter(Boolean)
+      const filtering = day !== "" || terms.length > 0
+      const { rows: times, total } = yield* journal.times(ownerId, filtering ? undefined : page)
+      const candidates = times.filter(d => !day || localDate(d.createdAt) === day).map(d => d.id)
+      const view = yield* Effect.tryPromise(() => readTagView(ownerId, [])).pipe(Effect.catch(() => Effect.succeed(null)))
+      const read = (ids: string[]) => journal.list(ownerId, ids).pipe(
+        Effect.map(rows => view ? rows.map(d => ({ ...d, tags: view.labels(d.tags) })) : rows)
+      )
+      const matches = terms.length ? [] : candidates
+      if (terms.length) {
+        for (let i = 0; i < candidates.length; i += DREAM_PAGE_SIZE) {
+          const batch = yield* read(candidates.slice(i, i + DREAM_PAGE_SIZE))
+          for (const dream of batch) {
+            const text = fold([dream.text, dream.voice?.transcript, dream.voice?.tone, ...dream.tags].join(" "))
+            if (terms.every(term => text.includes(term))) matches.push(dream.id)
+          }
+        }
+      }
+      const count = filtering ? matches.length : total
+      const pages = Math.ceil(count / DREAM_PAGE_SIZE)
+      const current = Math.max(0, Math.min(page, pages - 1))
+      const offset = filtering ? current * DREAM_PAGE_SIZE : 0
+      const ids = matches.slice(offset, offset + DREAM_PAGE_SIZE)
+      const rows = ids.length ? yield* read(ids) : []
+      return { rows, total, count, page: current, pages }
+    })
+  }))
+}
+
+/** Read the selected entry through the same active-entry and expiry filters as a page. */
 export class GetDream extends Query.Service<GetDream>()("somna/journal/Get", {
   args: { ownerId: Schema.String, id: Schema.String, attempt: Schema.Number },
   success: Dream,
@@ -88,7 +152,7 @@ export class GetDream extends Query.Service<GetDream>()("somna/journal/Get", {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     const journal = yield* Journal
     return ({ ownerId, id }) =>
-      journal.list(ownerId).pipe(
+      journal.list(ownerId, [id]).pipe(
         Effect.flatMap(d => viewDreams(ownerId, d)),
         Effect.flatMap((dreams) => {
           const dream = dreams.find((entry) => entry.id === id)
@@ -122,6 +186,8 @@ export class ListDreamTags extends Query.Service<ListDreamTags>()("somna/journal
   }))
 }
 
-export const journalLayers = Layer.mergeAll(ProbeJournal.layer, ListDreams.layer, ListDreamTags.layer, GetDream.layer).pipe(
+export const journalLayers = Layer.mergeAll(
+  ProbeJournal.layer, ListDreams.layer, ListDreamTags.layer, DreamTimes.layer, JournalPage.layer, GetDream.layer
+).pipe(
   Layer.provide(Journal.layer)
 )

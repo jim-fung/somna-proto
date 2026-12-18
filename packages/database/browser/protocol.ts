@@ -6,13 +6,17 @@ import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/tra
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 
-export const PROTOCOL = 2
+export const PROTOCOL = 3
+export const DREAM_PAGE_SIZE = 24
 const Protocol = Schema.Literal(PROTOCOL)
 const Positive = Schema.Int.check(Schema.isGreaterThan(0))
 const Header = { protocol: Protocol, generation: Positive, id: Positive }
 const OperationId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, 64)))
 const RecordingId = Schema.String.pipe(Schema.check(Schema.isBetweenLength(1, DREAM_LIMITS.idMaxLength)))
 const NonNegative = Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(0)))
+export const DreamTime = Schema.Struct({ id: RecordingId, createdAt: NonNegative })
+export const Chronology = Schema.Struct({ rows: Schema.Array(DreamTime), total: NonNegative })
+export type Chronology = typeof Chronology.Type
 const VoiceText = Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.textMaxLength)))
 const VoiceTag = Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.tagMaxLength)))
 const VoiceTags = Schema.Array(VoiceTag).pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.maxTags)))
@@ -44,7 +48,11 @@ export const VoicePatchSchema = Schema.Struct({
 /** Everything the page may ask the database worker to do. Decoded again in the worker. */
 export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ ...Header, type: Schema.Literal("probe"), ownerId: OwnerIdSchema }),
-  Schema.Struct({ ...Header, type: Schema.Literal("list"), ownerId: OwnerIdSchema }),
+  Schema.Struct({ ...Header, type: Schema.Literal("times"), ownerId: OwnerIdSchema, page: Schema.optionalKey(NonNegative) }),
+  Schema.Struct({
+    ...Header, type: Schema.Literal("list"), ownerId: OwnerIdSchema,
+    ids: Schema.optionalKey(Schema.Array(RecordingId).check(Schema.isBetweenLength(1, DREAM_PAGE_SIZE))),
+  }),
   Schema.Struct({ ...Header, type: Schema.Literal("save"), ownerId: OwnerIdSchema, input: SaveInputSchema }),
   Schema.Struct({ ...Header, type: Schema.Literal("lookup"), ownerId: OwnerIdSchema, operationId: OperationId }),
   Schema.Struct({ ...Header, type: Schema.Literal("close") }),
@@ -132,6 +140,7 @@ const Result = {
   probe: Schema.Undefined,
   close: Schema.Null,
   list: Schema.Array(DreamSchema),
+  times: Chronology,
   save: DreamSchema,
   lookup: Schema.NullOr(DreamSchema),
   "voice-begin": VoiceItem,
@@ -201,6 +210,13 @@ export function matches(request: JournalRequest, response: Reply): boolean {
   if (!response.ok) return true
   const result = response.result
   if (!Schema.is(Result[request.type])(result) || response.revision !== revision(result)) return false
+  if (request.type === "times" && request.page !== undefined) {
+    return Schema.is(Chronology)(result) && result.rows.length <= DREAM_PAGE_SIZE
+  }
+  if (request.type === "list" && request.ids) {
+    const requested = new Set(request.ids)
+    return Array.isArray(result) && result.every(row => requested.delete(row.id))
+  }
   if (request.type === "save" || request.type === "voice-confirm") {
     const input = request.type === "save" ? request.input : request
     const expected = prepareEntry(input) ?? (request.type === "voice-confirm" && request.approval ? { text: "", tags: [] } : null)

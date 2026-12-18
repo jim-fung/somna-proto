@@ -1,38 +1,25 @@
 import { BookOpen, Search, Sparkles } from "lucide"
 import { Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Head, UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
+import { Component, Head, UiSchema } from "effect/ui"
+import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Landscape, Reflection, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import { Account } from "../account/Auth.ts"
 import { SessionState } from "../account/Access.ts"
 import { Dream, formatTime, groupByDay, headingOf, parseDream } from "../domain/Dream.ts"
-import { failureText, ListDreams, localStatus, ProbeJournal } from "../journal/Status.ts"
+import { JournalPage } from "../journal/Queries.ts"
+import { failureText, localStatus, ProbeJournal } from "../journal/Status.ts"
 import { AppRoute } from "../routes.ts"
 import { Recordings } from "../review/Recordings.ts"
 import { SyncBadge } from "../sync/Views.ts"
 
 const LogbookMessage = UiSchema.TaggedEnum({
+  ClickedPage: { page: Schema.Number },
   ClickedRetry: {}, ToggleSearch: {}, Reset: {}, Words: { value: Schema.String }, Day: { value: Schema.String }
 })
 
-const blank = { search: false, words: "", day: "" }
-const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
-const localDate = (time: number) => {
-  const date = new Date(time)
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, "0")).join("-")
-}
-
-// Search only visible entries. A separate index could keep expired text.
-const matching = (dreams: readonly Dream[], words: string, day: string) => {
-  const terms = fold(words).split(/\s+/).filter(Boolean)
-  return dreams.filter(dream => {
-    if (day && localDate(dream.createdAt) !== day) return false
-    if (!terms.length) return true
-    const text = fold([dream.text, dream.voice?.transcript, dream.voice?.tone, ...dream.tags].join(" "))
-    return terms.every(t => text.includes(t))
-  })
-}
+const Results = Html.ref("JournalResults", "div")
+const blank = { search: false, words: "", day: "", page: 0 }
 
 /** The first lines of a dream for its row: its body under the title, or all but the heading line. */
 const excerptOf = (dream: Dream): string | null => {
@@ -54,11 +41,16 @@ export const LogbookPage = Html.component({
     session: SessionState,
     theme: Theme
   }),
-  model: Schema.Struct({ attempt: Schema.Number, search: Schema.Boolean, words: Schema.String, day: Schema.String }),
+  model: Schema.Struct({ attempt: Schema.Number, page: Schema.Number, search: Schema.Boolean, words: Schema.String, day: Schema.String }),
   restore: false,
   message: LogbookMessage,
   queries: {
-    dreams: { query: ListDreams, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) },
+    dreams: {
+      query: JournalPage, debounce: "160 millis", dropPrevious: true, restore: false,
+      args: ({ props, model }) => ({
+        ownerId: props.ownerId, attempt: model.attempt, words: model.words, day: model.day, page: model.page
+      })
+    },
     ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) }
   }
 }).make({
@@ -66,13 +58,15 @@ export const LogbookPage = Html.component({
   update: {
     ToggleSearch: ($) => $.evolve({ ...blank, search: !$.model.search }),
     Reset: ($) => $.evolve({ ...blank, search: true }),
-    Words: ($, { value }) => $.evolve({ words: value }),
-    Day: ($, { value }) => $.evolve({ day: value }),
+    ClickedPage: ($, { page }) => $.evolve({ page }).run(HtmlCommand.focus(Results, () => Component.noop)),
+    Words: ($, { value }) => $.evolve({ words: value, page: 0 }),
+    Day: ($, { value }) => $.evolve({ day: value, page: 0 }),
     ClickedRetry: ($) => $.evolve({ attempt: (attempt) => attempt + 1 })
   },
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Logbook")],
   view: (h, model) => {
     const status = localStatus(h.props.session._tag, h.queries.ready)
+    const result = AsyncResult.isSuccess(h.queries.dreams) ? h.queries.dreams.value : null
     const entry = (dream: Dream) => {
       const excerpt = excerptOf(dream)
       return h.article.class("entry").children(
@@ -98,59 +92,67 @@ export const LogbookPage = Html.component({
           h.p.class("status-row is-offline").children(h.span.class("dot"), status.text),
         SyncBadge(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
         Recordings(h, { key: "voice", props: { ownerId: h.props.ownerId, compact: true, theme: h.props.theme } }),
-        AsyncResult.match(h.queries.dreams, {
-          onInitial: () =>
-            h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the journal").children(
-              h.div.class("skeleton-line is-lg"),
-              h.div.class("skeleton-line"),
-              h.div.class("skeleton-line"),
-              h.div.class("skeleton-line")
-            ),
-          onFailure: (failure) =>
-            h.div.class("empty").children(
-              h.h2.class("empty-title").children("Couldn't open the journal"),
-              h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
-              h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", LogbookMessage.ClickedRetry()).children("Try again")
-            ),
-          onSuccess: ({ value }) => {
-            if (value.length === 0) return h.div.class("empty").children(
-                  Reflection(h, { class: "empty-mark" }),
-                  h.h2.class("empty-title").children("No dreams yet"),
-                  h.p.class("empty-text").children("Keep a few words, a tag or a reviewed recording to start your journal."),
-                  h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream")
-                )
-            const visible = model.search ? matching(value, model.words, model.day) : value
-            return h.div.children(
-              h.div.class("log-search").children(
-                h.button.class("quiet-link", "log-search-toggle")
-                  .attrs({ type: "button", "aria-expanded": model.search ? "true" : "false" })
-                  .on("click", LogbookMessage.ToggleSearch()).children(
-                    Icon(h, Search), model.search ? "Close search" : "Find a dream"),
-                model.search && h.div.class("log-search-fields").attr("role", "search").children(
-                  TextField(h, { key: "words", label: "Words or tags", value: model.words, error: null, type: "search",
-                    placeholder: "Water, flying, heimwee…", autocomplete: "off", autocapitalize: "none", spellcheck: false,
-                    maxlength: 128, onUpdate: value => LogbookMessage.Words({ value }) }),
-                  h.label.class("mn-field").children(h.span.class("mn-label").children("Date on this device"),
-                    h.input.class("mn-input").attr("type", "date").value(model.day)
-                      .on("input", ({ value }) => LogbookMessage.Day({ value }))),
-                  h.div.class("log-search-count").children(
-                    h.span.attr("role", "status").children(visible.length
-                      ? `${visible.length} of ${value.length} ${value.length === 1 ? "dream" : "dreams"}`
-                      : "No matching dreams"),
-                    Button(h, { variant: "quiet", size: "sm", onPress: LogbookMessage.Reset() }).children("Clear filters"))
-                )
+        (model.search || result && result.total > 0) && h.div.class("log-search").children(
+          h.button.class("quiet-link", "log-search-toggle")
+            .attrs({ type: "button", "aria-expanded": model.search ? "true" : "false" })
+            .on("click", LogbookMessage.ToggleSearch()).children(
+              Icon(h, Search), model.search ? "Close search" : "Find a dream"),
+          model.search && h.div.class("log-search-fields").attr("role", "search").children(
+            TextField(h, { key: "words", label: "Words or tags", value: model.words, error: null, type: "search",
+              placeholder: "Water, flying, heimwee…", autocomplete: "off", autocapitalize: "none", spellcheck: false,
+              maxlength: 128, onUpdate: value => LogbookMessage.Words({ value }) }),
+            h.label.class("mn-field").children(h.span.class("mn-label").children("Date on this device"),
+              h.input.class("mn-input").attr("type", "date").value(model.day)
+                .on("input", ({ value }) => LogbookMessage.Day({ value }))),
+            h.div.class("log-search-count").children(
+              h.span.attr("role", "status").children(result === null ? "" : result.count
+                ? `${result.count} of ${result.total} ${result.total === 1 ? "dream" : "dreams"}`
+                : "No matching dreams"),
+              Button(h, { variant: "quiet", size: "sm", onPress: LogbookMessage.Reset() }).children("Clear filters"))
+          )
+        ),
+        h.div.ref(Results).attrs({ tabindex: "-1", role: "region", "aria-label": "Dream entries" }).children(
+          AsyncResult.match(h.queries.dreams, {
+            onInitial: () =>
+              h.div.class("skeleton").attr("role", "status").attr("aria-label", "Opening the journal").children(
+                h.div.class("skeleton-line is-lg"),
+                h.div.class("skeleton-line"),
+                h.div.class("skeleton-line"),
+                h.div.class("skeleton-line")
               ),
-              groupByDay(visible).map((group) =>
-                  h.section.class("day").attr("aria-labelledby", h.id(group.key)).children(
-                    h.h2.class("day-heading").id(h.id(group.key)).children(
-                      h.span.class("day-name").children(group.day),
-                      h.span.class("day-sub").children(group.weekday)
-                    ),
-                    group.dreams.map((dream) => h.div.key(dream.id).children(entry(dream)))
+            onFailure: (failure) =>
+              h.div.class("empty").children(
+                h.h2.class("empty-title").children("Couldn't open the journal"),
+                h.p.class("empty-text").children(failureText(failure, "On-device storage didn't answer.")),
+                h.button.class("mn-btn mn-btn-primary mn-btn-md").on("click", LogbookMessage.ClickedRetry()).children("Try again")
+              ),
+            onSuccess: ({ value }) => {
+              if (value.total === 0) return h.div.class("empty").children(
+                    Reflection(h, { class: "empty-mark" }),
+                    h.h2.class("empty-title").children("No dreams yet"),
+                    h.p.class("empty-text").children("Keep a few words, a tag or a reviewed recording to start your journal."),
+                    h.a.class("mn-btn mn-btn-primary mn-btn-md").attr("href", AppRoute.Capture.href()).children("New dream")
                   )
-                ))
-          }
-        }),
+              return h.div.children(
+                value.pages > 1 && h.p.class("status-row").attr("role", "status").children(`Page ${value.page + 1} of ${value.pages}`),
+                groupByDay(value.rows).map((group) =>
+                    h.section.class("day").attr("aria-labelledby", h.id(group.key)).children(
+                      h.h2.class("day-heading").id(h.id(group.key)).children(
+                        h.span.class("day-name").children(group.day),
+                        h.span.class("day-sub").children(group.weekday)
+                      ),
+                      group.dreams.map((dream) => h.div.key(dream.id).children(entry(dream)))
+                    )
+                  ),
+                value.pages > 1 && h.div.class("log-search-count").children(
+                  Button(h, { variant: "quiet", disabled: value.page === 0,
+                    onPress: LogbookMessage.ClickedPage({ page: value.page - 1 }) }).children("Newer dreams"),
+                  Button(h, { variant: "quiet", disabled: value.page + 1 >= value.pages,
+                    onPress: LogbookMessage.ClickedPage({ page: value.page + 1 }) }).children("Older dreams")
+                )
+              )
+            }
+          })),
         h.a.class("tr-invitation").attr("href", AppRoute.Trainer.href()).children(
           h.strong.children("Interested in lucid dreaming?"),
           h.span.children("Explore the Trainer →")

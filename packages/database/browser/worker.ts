@@ -17,7 +17,7 @@ import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/sr
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
 import { JournalError } from "./errors.ts"
 import { checkpointContent, isUnlocked, unlockContent } from "./content.ts"
-import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type JournalRequest, type JournalResponse } from "./protocol.ts"
+import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type Chronology, type JournalRequest, type JournalResponse } from "./protocol.ts"
 import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
 import * as training from "./trainingStore.ts"
@@ -142,7 +142,8 @@ class JournalStore extends Context.Service<
     readonly checkOwner: JournalVoid
     readonly probe: JournalVoid
     readonly unlock: (ownerId: string) => JournalVoid
-    readonly list: (ownerId: string) => Attempt<Dream[]>
+    readonly list: (ownerId: string, ids?: readonly string[]) => Attempt<Dream[]>
+    readonly times: (ownerId: string, page?: number) => Attempt<Chronology>
     readonly save: (ownerId: string, input: typeof SaveInputSchema.Type) => Attempt<Dream>
     readonly lookup: (ownerId: string, operationId: string) => Attempt<Dream | null>
     readonly clearPreview: (ownerId: string) => Attempt<store.ClearPreview>
@@ -180,7 +181,8 @@ class JournalStore extends Context.Service<
         checkOwner: attempt(() => store.assertOwner(db, epoch)),
         probe: attempt(() => store.verifyProbe(db, epoch, marker)),
         unlock: (ownerId) => isUnlocked(ownerId) ? Effect.void : guarded(tx => unlockContent(tx, ownerId)),
-        list: Effect.fn("JournalStore.list")((ownerId: string) => guarded(tx => store.list(tx, ownerId))),
+        list: Effect.fn("JournalStore.list")((ownerId: string, ids?: readonly string[]) => guarded(tx => store.list(tx, ownerId, ids))),
+        times: Effect.fn("JournalStore.times")((ownerId: string, page?: number) => guarded(tx => store.times(tx, ownerId, page))),
         save: Effect.fn("JournalStore.save")((ownerId: string, input: typeof SaveInputSchema.Type) => {
           const prepared = prepareEntry(input)
           if (prepared === null) return Effect.fail(new JournalError("invalid"))
@@ -259,7 +261,9 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
       case "probe":
         return yield* journal.probe
       case "list":
-        return yield* journal.list(request.ownerId)
+        return yield* journal.list(request.ownerId, request.ids)
+      case "times":
+        return yield* journal.times(request.ownerId, request.page)
       case "save":
         return yield* journal.save(request.ownerId, request.input)
       case "lookup":

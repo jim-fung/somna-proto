@@ -112,7 +112,7 @@ const recordedWindows = (items: ReadonlyArray<TrainingItem>): Array<Window> =>
     .sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1))
 
 /** Every dream and every practice, in time order. Answers, plans and assignments are not placed. */
-const membersOf = (dreams: ReadonlyArray<Dream>, items: ReadonlyArray<TrainingItem>): Array<Member> =>
+const membersOf = (dreams: ReadonlyArray<Pick<Dream, "id" | "createdAt">>, items: ReadonlyArray<TrainingItem>): Array<Member> =>
   [
     ...dreams.map((dream) => ({ kind: "dream" as const, id: dream.id, at: dream.createdAt })),
     ...items
@@ -128,7 +128,7 @@ const membersOf = (dreams: ReadonlyArray<Dream>, items: ReadonlyArray<TrainingIt
  * outside every session is in no group; it is never forced into one.
  */
 export const sleepGroups = (
-  dreams: ReadonlyArray<Dream>,
+  dreams: ReadonlyArray<Pick<Dream, "id" | "createdAt">>,
   items: ReadonlyArray<TrainingItem>,
   hours: SleepHours,
 ): ReadonlyArray<SleepGroup> => {

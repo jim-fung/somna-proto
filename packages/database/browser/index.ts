@@ -7,6 +7,7 @@ import type { Dream, SaveInput } from "../../domain/src/dream.ts"
 import { JournalError, isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 import { CALL_TIMEOUT_MS, release, request } from "./connection.ts"
 
+export { DreamTime, DREAM_PAGE_SIZE, type Chronology } from "./protocol.ts"
 export type { Dream, SaveInput }
 export { JournalError, isJournalErrorCode }
 export type { JournalErrorCode }
@@ -25,7 +26,10 @@ export const journal = Object.freeze({
   probe: async (ownerId: string): Promise<void> => {
     await request({ type: "probe", ownerId })
   },
-  list: async (ownerId: string): Promise<Dream[]> => (await request({ type: "list", ownerId })) as Dream[],
+  list: async (ownerId: string, ids?: readonly string[]): Promise<Dream[]> =>
+    (await request({ type: "list", ownerId, ...(ids ? { ids } : {}) })) as Dream[],
+  times: async (ownerId: string, page?: number) =>
+    (await request({ type: "times", ownerId, ...(page !== undefined ? { page } : {}) })) as import("./protocol.ts").Chronology,
   save,
   lookup: async (ownerId: string, operationId: string): Promise<Dream | null> =>
     (await request({ type: "lookup", ownerId, operationId })) as Dream | null,
