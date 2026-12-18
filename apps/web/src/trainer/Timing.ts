@@ -7,6 +7,7 @@ import { saveTraining } from "./Data.ts"
 import {
   CueMessage,
   CueModel,
+  Draft,
   type Cue,
   type Permission,
   TimingMessage,
@@ -96,18 +97,75 @@ class LoadTiming extends Command.Service<LoadTiming>()("somna/trainer/timing/Loa
   success: TimingMessage
 }) {
   static readonly layer = this.toLayer(Effect.succeed(({ ownerId }) =>
-    Effect.sync(() => TimingMessage.Loaded({ state: readTiming(ownerId), permission: permissionNow() }))
+    Effect.sync(() => TimingMessage.Loaded({ now: Date.now(), state: readTiming(ownerId), permission: permissionNow() }))
   ))
+}
+
+type Notice = NonNullable<TimingModel["notice"]>
+
+/**
+ * Applies one change and reports what is durable. A change that could not be
+ * stored is not shown as made: the state reported is read back from storage,
+ * so a plan that did not disappear is still seen, and `stored` says why.
+ */
+const commit = (ownerId: string, change: TimingChange): TimingMessage => {
+  const state = applyChange(readTiming(ownerId), change, Date.now())
+  const stored = writeTiming(ownerId, state)
+  return TimingMessage.Changed({ now: Date.now(), state: stored ? state : readTiming(ownerId), stored })
 }
 
 class ChangeTiming extends Command.Service<ChangeTiming>()("somna/trainer/timing/Change", {
   args: { ownerId: Schema.String, change: TimingChange },
   success: TimingMessage
 }) {
-  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, change }) =>
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, change }) => Effect.sync(() => commit(ownerId, change))))
+}
+
+/**
+ * Adds the reminder being written. The clock is read and the identity is
+ * made here, in the Command, never while updating state: replaying the same
+ * message is the same step every time, and only this run is "now".
+ */
+class AddPlan extends Command.Service<AddPlan>()("somna/trainer/timing/AddPlan", {
+  args: { ownerId: Schema.String, draft: Draft },
+  success: TimingMessage
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, draft }) =>
     Effect.sync(() => {
-      const state = applyChange(readTiming(ownerId), change, Date.now())
-      return TimingMessage.Changed({ state, stored: writeTiming(ownerId, state) })
+      const now = Date.now()
+      const base = { id: crypto.randomUUID(), technique: draft.technique, paused: false, createdAt: now }
+      let plan: TimingPlan | null = null
+      let notice: Notice | null = null
+      if (draft.kind === "clock") {
+        if (isClock(draft.time)) plan = { ...base, kind: "clock", time: draft.time }
+        else notice = "badTime"
+      } else if (draft.kind === "bedtime") {
+        if (readTiming(ownerId).bedtime === null) notice = "noBedtime"
+        else plan = { ...base, kind: "bedtime", offset: draft.offset }
+      } else {
+        // A datetime-local value is read in the device's own zone.
+        const at = new Date(draft.date).getTime()
+        if (!Number.isFinite(at) || at <= now) notice = "badTime"
+        else plan = { ...base, kind: "once", at }
+      }
+      return plan === null ? TimingMessage.Decided({ notice }) : commit(ownerId, { kind: "add", plan })
+    })
+  ))
+}
+
+/** Starts a timer from now. Its identity belongs to this run, so a timer is never started twice by one tap. */
+class AddTimer extends Command.Service<AddTimer>()("somna/trainer/timing/AddTimer", {
+  args: { ownerId: Schema.String, minutes: Schema.Number, technique: Technique },
+  success: TimingMessage
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ ownerId, minutes, technique }) =>
+    Effect.sync(() => {
+      const now = Date.now()
+      const plan: TimingPlan = {
+        kind: "once", timer: true, id: crypto.randomUUID(), technique, createdAt: now,
+        at: now + minutes * 60_000, paused: false
+      }
+      return commit(ownerId, { kind: "add", plan })
     })
   ))
 }
@@ -143,8 +201,6 @@ class LogPractice extends Command.Service<LogPractice>()("somna/trainer/timing/L
   }))
 }
 
-type Notice = NonNullable<TimingModel["notice"]>
-
 const emptyDraft = (): TimingModel["draft"] => ({ technique: "reality", kind: "clock", date: "", time: "", offset: -15 })
 
 /**
@@ -164,12 +220,13 @@ export const Timing = Html.component({
     draft: emptyDraft(),
     bedtimeDraft: null,
     permission: "default",
-    now: Date.now(),
+    // Unknown until the first tick: the clock is read by the tick, never while initialising.
+    now: 0,
     notice: null
   }),
   update: {
     RequestedLoad: ($) => $.run(LoadTiming.make({ ownerId: $.props.ownerId })),
-    Loaded: ($, { state, permission }) => ({ ...$.model, state, permission, loaded: true }),
+    Loaded: ($, { now, state, permission }) => ({ ...$.model, now, state, permission, loaded: true }),
     Ticked: ($, { now }) => {
       const wasDue = $.model.state.plans.some(p => p.timer && !p.paused && (p.at ?? Infinity) < now)
       return wasDue ? $.evolve({ now }).run(LoadTiming.make({ ownerId: $.props.ownerId })) : $.evolve({ now })
@@ -179,34 +236,10 @@ export const Timing = Html.component({
     EditedDate: ($, { value }) => ({ ...$.model, draft: { ...$.model.draft, date: value } }),
     EditedTime: ($, { value }) => ({ ...$.model, draft: { ...$.model.draft, time: value } }),
     PickedOffset: ($, { minutes }) => ({ ...$.model, draft: { ...$.model.draft, offset: minutes } }),
-    Timer: ($, { minutes }) => {
-      const now = Date.now()
-      const plan: TimingPlan = { kind: "once", timer: true, id: crypto.randomUUID(), technique: $.model.draft.technique,
-        createdAt: now, at: now + minutes * 60_000, paused: false }
-      return $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "add", plan } }))
-    },
-    ClickedAdd: ($) => {
-      const { draft, state, notice: previous } = $.model
-      const now = Date.now()
-      const base = { id: crypto.randomUUID(), technique: draft.technique, paused: false, createdAt: now }
-      let plan: TimingPlan | null = null
-      let notice: Notice | null = previous
-      if (draft.kind === "clock") {
-        if (isClock(draft.time)) plan = { ...base, kind: "clock", time: draft.time }
-        else notice = "badTime"
-      } else if (draft.kind === "bedtime") {
-        if (state.bedtime === null) notice = "noBedtime"
-        else plan = { ...base, kind: "bedtime", offset: draft.offset }
-      } else {
-        // A datetime-local value is read in the device's own zone.
-        const at = new Date(draft.date).getTime()
-        if (!Number.isFinite(at) || at <= now) notice = "badTime"
-        else plan = { ...base, kind: "once", at }
-      }
-      return plan === null
-        ? { ...$.model, notice }
-        : $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "add", plan } }))
-    },
+    // Adding reads the clock and makes the identity inside the Command, never here.
+    Timer: ($, { minutes }) =>
+      $.run(AddTimer.make({ ownerId: $.props.ownerId, minutes, technique: $.model.draft.technique })),
+    ClickedAdd: ($) => $.run(AddPlan.make({ ownerId: $.props.ownerId, draft: $.model.draft })),
     ClickedPause: ($, { id }) => {
       const plan = $.model.state.plans.find((other) => other.id === id)
       return plan === undefined
@@ -227,7 +260,7 @@ export const Timing = Html.component({
     ClickedNotify: ($) =>
       $.run(ChangeTiming.make({ ownerId: $.props.ownerId, change: { kind: "notify", value: !$.model.state.notify } })),
     ClickedPractise: ($, { technique }) => $.run(LogPractice.make({ ownerId: $.props.ownerId, technique })),
-    Changed: ($, { state, stored }) => ({ ...$.model, state, loaded: true, bedtimeDraft: null, notice: stored ? null : "notStored" }),
+    Changed: ($, { now, state, stored }) => ({ ...$.model, now, state, loaded: true, bedtimeDraft: null, notice: stored ? null : "notStored" }),
     Decided: ($, { notice }) => ({ ...$.model, notice }),
     Practised: ($) => ({ ...$.model, notice: "practised" }),
     Permission: ($, { permission }) => ({ ...$.model, permission })
@@ -237,7 +270,9 @@ export const Timing = Html.component({
     Subscription.make("ticks", Stream.map(ticks(TICK_MS), (now) => TimingMessage.Ticked({ now })))
   ],
   view: (h, model) => timingView(h, model, h.props.records)
-}).pipe(Component.provide(Layer.mergeAll(LoadTiming.layer, ChangeTiming.layer, AllowNotifications.layer, LogPractice.layer)))
+}).pipe(
+  Component.provide(Layer.mergeAll(LoadTiming.layer, ChangeTiming.layer, AddPlan.layer, AddTimer.layer, AllowNotifications.layer, LogPractice.layer))
+)
 
 // --------------------------------------------------------------------- Cues
 

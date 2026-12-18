@@ -11,7 +11,7 @@ import { Icon } from "../../../packages/ui/src/index.ts"
 import { Access, SessionState, accessLayers } from "./account/Access.ts"
 import { Account } from "./account/Auth.ts"
 import { journalLayers } from "./journal/Queries.ts"
-import { RefreshJournal, SyncMessage, syncSession } from "./sync/Session.ts"
+import { onReplicaChange, RefreshJournal, SyncMessage, syncSession } from "./sync/Session.ts"
 import { AuthPage } from "./pages/AuthPage.ts"
 import { CapturePage } from "./pages/CapturePage.ts"
 import { RecordPage } from "./capture/RecordPage.ts"
@@ -28,7 +28,32 @@ import { PreferencesProvider, preferencesLayers } from "./settings/Preferences.t
 const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ChangedAppearance: { dark: Schema.Boolean },
-  Ticked: { minutes: Schema.Number }
+  Ticked: { minutes: Schema.Number },
+  WentHidden: {},
+  /** The page came back to the foreground after having been away. */
+  Resumed: {}
+})
+
+/**
+ * Keeps synchronization alive for as long as this phone is unlocked for the
+ * account, whatever page is open: Help and sign-in no longer end it, and
+ * leaving for the background does not either. A lock removes the unlocked
+ * account, which releases it. An account change re-keys it, and so does each
+ * return to the foreground, so every resumption starts with a new identity
+ * rather than resuming a session that was left behind.
+ */
+const SyncKeeper = Html.component({
+  name: "SyncKeeper",
+  props: Schema.Struct({ ownerId: Schema.String, session: Schema.String }),
+  // The session reports its changes here; the pages that show journal data refresh themselves.
+  model: Schema.Null,
+  message: SyncMessage
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  // The session name carries the access state and the resume count, so either changing restarts the session.
+  subscriptions: ({ props }) => [syncSession(props.ownerId, props.session)],
+  view: (h) => h.div.attr("hidden", "").attr("aria-hidden", "true")
 })
 
 /** Applies the palette to `<html>` only once the stored preferences are in. */
@@ -47,7 +72,9 @@ const ThemeHost = Html.component({
 /**
  * The private part of the tree: one account with the journal services and
  * its own query cache. Re-keyed whenever the account changes or signs out,
- * so nothing of one account can show under another.
+ * so nothing of one account can show under another. It no longer owns
+ * synchronization (see SyncKeeper): it only refreshes when the replica
+ * changes, so leaving for Help or sign-in ends nothing that runs long.
  */
 const AccountGate = Html.component({
   name: "AccountGate",
@@ -64,7 +91,7 @@ const AccountGate = Html.component({
 }).make({
   init: () => null,
   update: ($) => $.run(RefreshJournal.make()),
-  subscriptions: ({ props }) => [syncSession(props.ownerId, props.session._tag)],
+  subscriptions: ({ props }) => [onReplicaChange(props.ownerId, null, "Changed" as const)],
   view: (h) => {
     const { ownerId, account, session, theme } = h.props
     const path = AppRoute.printPath(h.props.route)
@@ -150,16 +177,22 @@ export const App = Html.component({
     // Null until the clock has been read: nothing is assumed about the hour.
     minutes: Schema.NullOr(Schema.Number),
     // Choosing the home screen again at wake-up could unmount a half-written dream.
-    openedAt: Schema.NullOr(Schema.Number)
+    openedAt: Schema.NullOr(Schema.Number),
+    // Whether the page is away, and how often it has come back. Each return gives sync a new identity.
+    hidden: Schema.Boolean,
+    resumes: Schema.Number
   }),
   message: AppMessage,
   reads: { access: Access, preferences: PreferencesProvider }
 }).make({
-  init: ($) => ({ route: $.props.route, dark: false, minutes: null, openedAt: null }),
+  init: ($) => ({ route: $.props.route, dark: false, minutes: null, openedAt: null, hidden: false, resumes: 0 }),
   update: {
     ChangedRoute: ($, { route }) => ({ ...$.model, route, openedAt: $.model.minutes }),
     ChangedAppearance: ($, { dark }) => ({ ...$.model, dark }),
-    Ticked: ($, { minutes }) => ({ ...$.model, minutes, openedAt: $.model.openedAt ?? minutes })
+    Ticked: ($, { minutes }) => ({ ...$.model, minutes, openedAt: $.model.openedAt ?? minutes }),
+    WentHidden: ($) => ({ ...$.model, hidden: true }),
+    // Only a return from having been away counts. The report at launch is not a resumption.
+    Resumed: ($) => ({ ...$.model, hidden: false, resumes: $.model.hidden ? $.model.resumes + 1 : $.model.resumes })
   },
   subscriptions: ({ model }) => [
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route })),
@@ -170,7 +203,8 @@ export const App = Html.component({
         Effect.sync(() => AppMessage.Ticked({ minutes: localMinutes(Date.now()) })),
         Schedule.spaced("30 seconds")
       )
-    )
+    ),
+    HtmlSubscription.onVisibility((visible) => (visible ? AppMessage.Resumed() : AppMessage.WentHidden()))
   ],
   head: () => [Head.title("Somna"), HtmlHead.lang("en")],
   view: (h, model) => {
@@ -212,6 +246,11 @@ export const App = Html.component({
 
     return h.div.class("app").children(
       prefs.loaded && ThemeHost(h, { key: "theme", props: { theme } }),
+      // Outside the route switch: an unlocked account keeps syncing on Help and sign-in too.
+      open !== null && SyncKeeper(h, {
+        key: `sync:${access.generation}:${open.ownerId}`,
+        props: { ownerId: open.ownerId, session: `${open.session._tag}:${model.resumes}` }
+      }),
       h.div.class("app-card").children(
         isPublic
           ? h.main.class("main").id("main").children(publicPage)

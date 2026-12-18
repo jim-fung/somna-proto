@@ -39,7 +39,7 @@ export type TimingModel = typeof TimingModel.Type
 export const TimingMessage = UiSchema.TaggedEnum({
   RequestedLoad: {},
   Timer: { minutes: Schema.Number },
-  Loaded: { state: TimingState, permission: Permission },
+  Loaded: { now: Schema.Number, state: TimingState, permission: Permission },
   Ticked: { now: Schema.Number },
   PickedTechnique: { technique: Technique },
   PickedKind: { kind: PlanKind },
@@ -56,7 +56,7 @@ export const TimingMessage = UiSchema.TaggedEnum({
   ClickedAllow: {},
   ClickedNotify: {},
   ClickedPractise: { technique: Technique },
-  Changed: { state: TimingState, stored: Schema.Boolean },
+  Changed: { now: Schema.Number, state: TimingState, stored: Schema.Boolean },
   Practised: {},
   Decided: { notice: TimingModel.fields.notice },
   Permission: { permission: Permission }
