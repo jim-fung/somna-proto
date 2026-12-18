@@ -5,7 +5,7 @@
  * network; a rejected promise means the call was not committed.
  */
 import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
-import type { ChangePage, MediaState, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { AUDIO_TIMEOUT_MS, CALL_TIMEOUT_MS, request } from "./connection.ts"
 
 export type { MediaState, ReplicaState, PolicyState, TrashAction, TrashItem }
@@ -21,8 +21,8 @@ export const replica = Object.freeze({
     await request({ type: "replica-receive", ownerId, page }, RECEIVE_TIMEOUT_MS)
   },
   /** The server's answer to one sent operation: its intent is consumed and the result applied. */
-  ack: async (ownerId: string, operationId: string, record: SyncRecord): Promise<void> => {
-    await request({ type: "replica-ack", ownerId, operationId, record })
+  ack: async (ownerId: string, operation: SyncOperation, record: SyncRecord): Promise<void> => {
+    await request({ type: "replica-ack", ownerId, operation, record })
   },
   /** Seals audio fetched from the server into this phone's storage. Only a still kept recording takes it. */
   download: async (ownerId: string, id: string, data: Uint8Array): Promise<void> => {

@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { DREAM_LIMITS } from "../../../../packages/domain/src/dream.ts"
+import { DREAM_LIMITS, mergeTags } from "../../../../packages/domain/src/dream.ts"
 import { DAY_MS, defaultPolicy, type Policy } from "../../../../packages/domain/src/retention.ts"
 import { SyncOperation, type SyncRecord, type SyncValue } from "../../../../packages/domain/src/sync.ts"
 import { journalConflict } from "./journalCrypto.ts"
@@ -52,21 +52,11 @@ const threeWay = <A>(base: A | undefined, head: A, offer: A): { readonly value: 
       ? { value: offer, conflict: false }
       : { value: head, conflict: true }
 
-/** Tags are relationships: each side's additions stay and each side's removals hold. */
-const mergeTags = (base: ReadonlyArray<string>, head: ReadonlyArray<string>, offer: ReadonlyArray<string>): Array<string> => {
-  const removed = new Set([...base.filter((tag) => !head.includes(tag)), ...base.filter((tag) => !offer.includes(tag))])
-  const merged: Array<string> = []
-  for (const tag of [...head, ...offer]) {
-    if (!removed.has(tag) && !merged.includes(tag)) merged.push(tag)
-  }
-  return merged
-}
-
 const mergeDream = (
   base: DreamValue | null,
   head: DreamValue,
   offer: DreamValue
-): { readonly dream: DreamValue; readonly conflict: boolean } => {
+): { readonly dream: DreamValue; readonly overflow: boolean; readonly conflict: boolean } => {
   const text = threeWay(base?.text, head.text, offer.text)
   const createdAt = threeWay(base?.createdAt, head.createdAt, offer.createdAt)
   const voice = threeWay(base ? base.voice ?? null : undefined, head.voice ?? null, offer.voice ?? null)
@@ -81,7 +71,7 @@ const mergeDream = (
     revision: Math.max(head.revision, offer.revision)
   }
   const dream: DreamValue = voice.value === null ? journalWithoutVoice(kept) : { ...kept, voice: voice.value }
-  return { dream, conflict: overflow || text.conflict || createdAt.conflict || voice.conflict }
+  return { dream, overflow, conflict: overflow || text.conflict || createdAt.conflict || voice.conflict }
 }
 
 const toneChoice = ({ tone, toneApproved }: RecordingValue) => ({ tone, toneApproved })
@@ -330,7 +320,10 @@ const mergePlain = (
     ;({ value, conflicts } = reconcileNotes(offer.dream, current.recording, base?.recording ?? null, conflicts))
   } else if (current.dream !== null && offer.dream !== null) {
     const merged = mergeDream(base?.dream ?? null, current.dream, offer.dream)
-    if (merged.conflict) conflicts = propose(conflicts, offer)
+    // A choice between paragraphs must not undo an independent tag edit.
+    if (merged.conflict) conflicts = propose(conflicts, merged.overflow ? offer : {
+      ...offer, dream: { ...offer.dream, tags: merged.dream.tags }
+    })
     value = { ...current, dream: merged.dream, recording: null }
   } else if (current.recording !== null && offer.recording !== null) {
     const merged = mergeRecording(base?.recording ?? null, current.recording, offer.recording)

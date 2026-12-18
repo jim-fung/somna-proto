@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { DREAM_LIMITS, OwnerIdSchema, SaveInputSchema } from "../../domain/src/dream.ts"
 import { TrashAction } from "../../domain/src/retention.ts"
-import { ChangePage, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import { ChangePage, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { VoiceApproval } from "../../domain/src/voice.ts"
 import type { JournalErrorCode } from "./errors.ts"
@@ -79,7 +79,7 @@ export const JournalRequestSchema = Schema.Union([
   Schema.Struct({ id: RequestId, type: Schema.Literal("voice-discard"), ownerId: OwnerIdSchema, recordingId: RecordingId, expectedRevision: NonNegative }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-state"), ownerId: OwnerIdSchema }),
   Schema.Struct({ id: RequestId, type: Schema.Literal("replica-receive"), ownerId: OwnerIdSchema, page: ChangePage }),
-  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-ack"), ownerId: OwnerIdSchema, operationId: OperationId, record: SyncRecord }),
+  Schema.Struct({ id: RequestId, type: Schema.Literal("replica-ack"), ownerId: OwnerIdSchema, operation: SyncOperation, record: SyncRecord }),
   Schema.Struct({
     id: RequestId,
     type: Schema.Literal("replica-download"),

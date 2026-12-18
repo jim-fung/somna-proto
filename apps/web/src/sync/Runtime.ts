@@ -199,7 +199,7 @@ class Coordinator {
         try {
           const result = await wire.apply(op)
           if (result.id !== op.id) throw new SyncFailure(409)
-          await replica.ack(this.owner, op.operationId, result)
+          await replica.ack(this.owner, op, result)
           this.refresh([op.id])
         } catch (error) { tolerate(error) }
       }

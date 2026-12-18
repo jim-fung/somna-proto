@@ -87,6 +87,16 @@ export const normalizeTags = (tags: readonly string[]): string[] => {
   return out
 }
 
+/** Tags are relationships: each side's additions stay and each side's removals hold. */
+export const mergeTags = (base: ReadonlyArray<string>, head: ReadonlyArray<string>, offer: ReadonlyArray<string>): Array<string> => {
+  const removed = new Set([...base.filter((tag) => !head.includes(tag)), ...base.filter((tag) => !offer.includes(tag))])
+  const merged: Array<string> = []
+  for (const tag of [...head, ...offer]) {
+    if (!removed.has(tag) && !merged.includes(tag)) merged.push(tag)
+  }
+  return merged
+}
+
 /**
  * The rule for what may be kept: words, tags, or both. Words alone in
  * whitespace are no entry, and neither is an empty tag list. Returns plain

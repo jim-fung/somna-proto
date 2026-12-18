@@ -11,7 +11,7 @@
 import { connect, type Database } from "@tursodatabase/database-wasm"
 import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Schema } from "effect"
 import { prepareEntry, SaveInputSchema, type Dream } from "../../domain/src/dream.ts"
-import type { ChangePage, ReplicaState, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
+import type { ChangePage, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import type { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.ts"
 import type { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../domain/src/voice.ts"
@@ -62,7 +62,7 @@ interface VoiceApi {
 interface ReplicaApi {
   readonly state: (ownerId: string) => Attempt<ReplicaState>
   readonly receive: (ownerId: string, page: ChangePage) => JournalVoid
-  readonly ack: (ownerId: string, operationId: string, record: SyncRecord) => JournalVoid
+  readonly ack: (ownerId: string, operation: SyncOperation, record: SyncRecord) => JournalVoid
   readonly download: (ownerId: string, id: string, data: Uint8Array<ArrayBuffer>) => JournalVoid
   readonly evict: (ownerId: string, id: string) => JournalVoid
   readonly resolve: (ownerId: string, id: string, version: number, value: SyncValue) => JournalVoid
@@ -180,7 +180,7 @@ class JournalStore extends Context.Service<
         replica: {
           state: (ownerId) => attempt(() => replica.state(db, epoch, ownerId)),
           receive: (ownerId, page) => withKeys((keys) => replica.receive(db, epoch, keys, ownerId, page)).pipe(Effect.asVoid),
-          ack: (ownerId, operationId, record) => withKeys((keys) => replica.ack(db, epoch, keys, ownerId, operationId, record)).pipe(Effect.asVoid),
+          ack: (ownerId, operation, record) => withKeys((keys) => replica.ack(db, epoch, keys, ownerId, operation, record)).pipe(Effect.asVoid),
           download: (ownerId, id, data) => withKeys((keys) => replica.download(db, epoch, keys, ownerId, id, data)).pipe(Effect.asVoid),
           evict: (ownerId, id) => withKeys((keys) => replica.evict(db, epoch, keys, ownerId, id)).pipe(Effect.asVoid),
           resolve: (ownerId, id, version, value) => withKeys((keys) => replica.resolve(db, epoch, keys, ownerId, id, version, value)).pipe(Effect.asVoid),
@@ -268,7 +268,7 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
       case "replica-receive":
         return yield* journal.replica.receive(request.ownerId, request.page)
       case "replica-ack":
-        return yield* journal.replica.ack(request.ownerId, request.operationId, request.record)
+        return yield* journal.replica.ack(request.ownerId, request.operation, request.record)
       case "replica-download":
         return yield* journal.replica.download(request.ownerId, request.recordingId, request.data)
       case "replica-evict":

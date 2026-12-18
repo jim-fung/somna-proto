@@ -7,7 +7,7 @@
  * feeds back pages and acknowledgements. Nothing here opens a connection.
  */
 import type { Database } from "@tursodatabase/database-wasm"
-import { DREAM_LIMITS, type Dream } from "../../domain/src/dream.ts"
+import { DREAM_LIMITS, mergeTags, type Dream } from "../../domain/src/dream.ts"
 import { TRASH_MS, type PolicyState, type TrashAction, type TrashItem } from "../../domain/src/retention.ts"
 import type { ChangePage, MediaState, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { JournalError } from "./errors.ts"
@@ -369,19 +369,45 @@ export async function receive(db: Database, epoch: number, keys: VoiceKeys, owne
   for (const id of wiped) await finishRemoval(keys, ownerId, id)
 }
 
-/**
- * The server's answer to one sent operation. The intent it answers is consumed
- * and the result applied. A newer edit of the same id made while it was in
- * flight stays queued, on the version the server has just committed.
- */
+/** A newer draft was saved while this write was in flight. Its base may
+ * advance only if it includes the changes the server returned. Otherwise
+ * leave the old base for the server to compare the two edits. */
+async function rebasePending(tx: Tx, ownerId: string, sent: SyncOperation, record: SyncRecord) {
+  if (sent.action || sent.id !== record.id || record.conflicts.length || record.life?.purged || record.life?.trash ||
+      sent.value.wiped !== record.wiped || record.version <= sent.base) return
+  const next = await tx.get(
+    `SELECT q.operation_id FROM replica_outbox q JOIN replica_entities e ON e.owner_id = q.owner_id AND e.id = q.id
+     WHERE q.owner_id = ? AND q.id = ? AND q.base = ? AND q.resolve = 0 AND e.version = ?`,
+    ownerId, record.id, sent.base, record.version,
+  )
+  if (!next) return
+  const original = sent.value.dream
+  if (original && record.dream) {
+    if (original.text !== record.dream.text || original.createdAt !== record.dream.createdAt ||
+        JSON.stringify(original.voice) !== JSON.stringify(record.dream.voice)) return
+    const local = await readStoredDream(tx, ownerId, record.id)
+    if (!local || isSetAside(await lifecycleOf(tx, ownerId, record.id))) return
+    const tags = mergeTags(original.tags, record.dream.tags, local.tags)
+    if (tags.length > DREAM_LIMITS.maxTags) return
+    if (JSON.stringify(tags) !== JSON.stringify(local.tags)) {
+      await applyRemoteDream(tx, ownerId, { ...local, tags })
+      await replicaQueue.enqueue(tx, ownerId, record.id, crypto.randomUUID(), record.version)
+      return
+    }
+  } else if (!sent.value.recording || JSON.stringify(sent.value.recording) !== JSON.stringify(record.recording)) return
+  await tx.run("UPDATE replica_outbox SET base = ? WHERE owner_id = ? AND operation_id = ?", record.version, ownerId, next.operation_id)
+}
+
+/** Consume this operation only. A superseding local edit keeps its own intent. */
 export async function ack(
   db: Database,
   epoch: number,
   keys: VoiceKeys,
   ownerId: string,
-  operationId: string,
+  operation: SyncOperation,
   record: SyncRecord,
 ): Promise<void> {
+  const { operationId } = operation
   const wiped: Array<string> = []
   await db
     .transactionAsync(async (tx: Tx) => {
@@ -398,7 +424,7 @@ export async function ack(
         await tx.run("UPDATE outbox SET state = 'done', updated_at = ? WHERE owner_id = ? AND dream_id = ? AND state = 'pending'", Date.now(), ownerId, record.id)
       }
       await applyRecord(tx, ownerId, record, wiped)
-      if (!answered) await tx.run("UPDATE replica_outbox SET base = ? WHERE owner_id = ? AND id = ?", record.version, ownerId, record.id)
+      if (!answered) await rebasePending(tx, ownerId, operation, record)
     })
     .immediate()
   for (const id of wiped) await finishRemoval(keys, ownerId, id)
