@@ -6,9 +6,14 @@ import { boundaryFailure, durableWrite, recoveryLedger } from "./ledger.ts"
 
 export function evidence(directory: string, key: Uint8Array) {
   const ledger = recoveryLedger(directory, key)
+  // Every owner contributes its chain digest, including an owner whose latest
+  // checkpoint is pending: an ordinary edit invalidates the current generation
+  // before its replacement is committed. That owner is quarantined by the
+  // restore tool instead of obstructing every other owner, while its digest
+  // still detects any ledger movement during the restore.
   return JSON.stringify(ledger.accounts().map(account => {
     const boundary = ledger.read(account)
-    if (!boundary.current && !boundary.closed) throw boundaryFailure()
+    if (!boundary.seq) throw boundaryFailure()
     return [account, boundary.digest]
   }))
 }
