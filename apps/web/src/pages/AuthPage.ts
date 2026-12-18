@@ -1,5 +1,5 @@
-import { Effect, Layer, Redacted, Schema } from "effect"
-import { Command, Component, Head, Query, Router, UiSchema } from "effect/ui"
+import { Effect, Layer, Redacted, Schema, Stream } from "effect"
+import { Command, Component, Head, Query, Router, Subscription, UiSchema } from "effect/ui"
 import { AsyncResult } from "effect/reactivity"
 import type { View } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -15,7 +15,7 @@ import {
   PASSWORD_MAX,
   PASSWORD_MIN
 } from "../account/Auth.ts"
-import { registerDevice } from "../account/Devices.ts"
+import { closureRequests, isRequestKey, registerDevice, requestEvent } from "../account/Devices.ts"
 import { CleanupNotice } from "../account/CleanupNotice.ts"
 import { DismissOutcome, ReadSignOut, RetrySignOut, SignOutNotice, rememberSession } from "../account/SignOutState.ts"
 import { isHomeScreen } from "../install/OfflineStatus.ts"
@@ -44,6 +44,7 @@ type Kids = View.Children<typeof AuthPageMessage.Type, never>
 
 const Phone = Schema.Literals(["android", "iphone"])
 const AuthPageModel = Schema.Struct({
+  paused: Schema.Boolean,
   launch: Schema.NullOr(Schema.Literals(["choose", ...Phone.literals, "installed"])),
   step: Step,
   email: Schema.String,
@@ -65,6 +66,7 @@ const empty = Redacted.make("")
 const blank = (step: typeof Step.Type, email: string): AuthPageModel => ({
   step,
   launch: null,
+  paused: false,
   email,
   password: empty,
   code: empty,
@@ -77,6 +79,7 @@ const blank = (step: typeof Step.Type, email: string): AuthPageModel => ({
 })
 
 export const AuthPageMessage = UiSchema.TaggedEnum({
+  PauseChanged: { paused: Schema.Boolean },
   ChosePhone: { phone: Phone },
   ContinuedInBrowser: {},
   UpdatedEmail: { email: Schema.String },
@@ -261,6 +264,7 @@ export const AuthPage = AuthPageDef.make({
     launch: $.props.resume || $.props.redirect ? null : isHomeScreen() ? "installed" : "choose"
   }),
   update: {
+    PauseChanged: ($, { paused }) => $.evolve({ paused }),
     ChosePhone: ($, { phone }) => $.evolve({ launch: phone }),
     ContinuedInBrowser: $ => $.evolve({ launch: null }),
     UpdatedEmail: ($, { email }) => $.evolve({ email, error: null }),
@@ -369,12 +373,21 @@ export const AuthPage = AuthPageDef.make({
     CancelledSwitch: ($) =>
       $.model.switching === null ? $.model : $.set(blank(Step.SignIn(), "")).run(EndSession.make())
   },
+  subscriptions: () => [
+    Subscription.make("closure", Stream.mergeAll([
+      Stream.make(null), Stream.fromEventListener(window, requestEvent),
+      Stream.fromEventListener<StorageEvent>(window, "storage").pipe(Stream.filter(e => isRequestKey(e.key)))
+    ], { concurrency: "unbounded" }).pipe(
+      Stream.map(() => AuthPageMessage.PauseChanged({ paused: closureRequests().length > 0 }))))
+  ],
   head: ({ props, model }) => [Head.title(props.theme === "midnight" || model.launch ? "Somna" : "Sign in")],
   view: (h, model) => {
     const step = model.step._tag
     const busy = model.submitting
     const address = model.email.trim()
 
+    if (model.paused) return h.div.class("page page-auth").children(
+      h.div.class("auth-card").children(h.div.class("auth-body").children(CleanupNotice(h, {}))))
     const hero = !h.props.resume && h.div.class("auth-hero").children(
       Landscape(h, h.props.theme),
       Reflection(h, { class: "auth-mark" }),

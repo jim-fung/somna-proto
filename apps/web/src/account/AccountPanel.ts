@@ -7,12 +7,11 @@ import { Auth, type AuthRejected, type AuthUnreachable } from "./Auth.ts"
 import {
   AccountRefused,
   AccountUnavailable,
-  closeAccount,
   listDevices,
   renameDevice,
   revokeDevices
 } from "./AccountApi.ts"
-import { checkDevices, clearDevice, ClearChanged, ClearUnavailable, previewClear } from "./Devices.ts"
+import { checkDevices, clearDevice, ClearChanged, ClearUnavailable, previewClear, requestClosure, takeClosureRefusal } from "./Devices.ts"
 import { retry } from "../sync/Runtime.ts"
 import { AccountSheet } from "./AccountForms.ts"
 import { DismissOutcome, ReadSignOut, RetrySignOut, SignOutNotice } from "./SignOutState.ts"
@@ -96,13 +95,12 @@ class CloseAccount extends Command.Service<CloseAccount>()("somna/account/CloseA
 }) {
   static readonly layer = this.toLayer(Effect.gen(function*() {
     return ({ ownerId, password }) =>
-      closeAccount(ownerId, password).pipe(
+      // The request pauses this phone at once, so this panel usually closes before
+      // the answer arrives. Everything that must outlive it is kept by requestClosure.
+      Effect.tryPromise(() => requestClosure(ownerId, password)).pipe(
         Effect.match({
           onSuccess: () => AccountPanelMessage.Closed(),
-          onFailure: (error) =>
-            error instanceof AccountUnavailable
-              ? AccountPanelMessage.ClosureUncertain()
-              : AccountPanelMessage.ClosureRefused({ reason: failureOf(error) })
+          onFailure: () => AccountPanelMessage.ClosureUncertain()
         })
       )
   }))
@@ -355,10 +353,13 @@ export const AccountPanel = Html.component({
       closeStep: 0,
       closePassword: emptySecret,
       closeArmed: false,
-      error: reason
+      error: $.model.sheet._tag === "None" ? null : reason,
+      note: $.model.sheet._tag === "None" ? "closureRefused" : null
     })
   },
   subscriptions: ({ props, model }) => [
+    Subscription.make("refusal", [props.ownerId] as const, ([owner]) => Stream.suspend(() =>
+      takeClosureRefusal(owner) ? Stream.make(AccountPanelMessage.ClosureRefused({ reason: "forbidden" })) : Stream.empty)),
     model.sheet._tag === "Devices" &&
       Subscription.make("devices", [props.ownerId, model.deviceAttempt] as const, ([owner]) =>
         Stream.fromEffect(loadDevices(owner)))
@@ -384,7 +385,7 @@ export const AccountPanel = Html.component({
         children: [describeFailure(model.error, model.sheet)]
       }),
       model.sheet._tag === "None" && model.note !== null && Notice(h, {
-        tone: model.note === "closureUncertain" ? "offline" : model.note === "closureRequested" ? "info" : "success",
+        tone: model.note === "closureRefused" ? "error" : model.note === "closureUncertain" ? "offline" : model.note === "closureRequested" ? "info" : "success",
         children: [describeNote(model.note)]
       }),
       SignOutNotice(h, {}),

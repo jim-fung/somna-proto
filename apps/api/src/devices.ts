@@ -113,6 +113,13 @@ export function installations(db: Db, secret: Uint8Array) {
       if (!row) throw new Denied(403)
       const { id, revision, decision } = row
       if (ack && (input.revision !== revision || decision === "active")) throw new Denied(409)
+      // Settle a lost close response without replaying it. Whichever write
+      // commits first wins. A late close cannot use the superseded revision.
+      if (!ack && decision === "active" && input.settleClose === revision) {
+        await tx.updateTable("somna_installation").set({ revision: revision + 1 })
+          .where("id", "=", id).where("revision", "=", revision).execute()
+        return { deviceId: id, decision, revision: revision + 1 }
+      }
       if (ack && !row.acknowledged) {
         await tx.updateTable("somna_installation").set({ acknowledged: 1 })
           .where("id", "=", id).where("revision", "=", revision).execute()

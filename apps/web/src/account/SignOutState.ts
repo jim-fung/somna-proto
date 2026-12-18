@@ -4,7 +4,7 @@ import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Button } from "../../../../packages/ui/src/Moonlight.ts"
 import { Auth, type SessionInfo } from "./Auth.ts"
-import { revokedOwners } from "./Devices.ts"
+import { closureOwners, revokedOwners } from "./Devices.ts"
 
 /**
  * What became of a sign-out. The journal on this phone locks at once, on its
@@ -193,7 +193,12 @@ type M = typeof NoticeMessage.Type
 /** What the notice shows, read from this phone. */
 const readEffect: Effect.Effect<M, never> = Effect.sync(() => {
   const pending = readPending()
-  return NoticeMessage.Read({ pending, outcome: readOutcome(), locked: revokedOwners().length > 0 })
+  // A device lock that belongs to a deletion is reported by the deletion notice, not here.
+  return NoticeMessage.Read({
+    pending,
+    outcome: readOutcome(),
+    locked: revokedOwners().some((ownerId) => !closureOwners().includes(ownerId))
+  })
 })
 
 const NoticeModel = Schema.Struct({

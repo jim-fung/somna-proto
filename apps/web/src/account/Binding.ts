@@ -83,6 +83,21 @@ const announceLock = (): void => {
 }
 export { announceLock }
 
+/**
+ * Binds the account again after the server definitively refused a deletion:
+ * the lock goes and the eligible journal reopens, here and in every tab, once
+ * the session is checked again.
+ */
+const reopenBound = (accountId: string): void => {
+  set(accountId)
+  try {
+    window.dispatchEvent(new StorageEvent("storage", { key: KEY, newValue: JSON.stringify({ id: accountId }) }))
+  } catch {
+    window.location.reload()
+  }
+}
+export { reopenBound }
+
 /** Locks for the account bound right now. The lock and the cleared binding reach every tab at once. */
 export const lockBound = (): void => {
   lock()

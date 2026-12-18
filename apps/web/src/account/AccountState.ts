@@ -63,7 +63,7 @@ export const Secret = Schema.Redacted(Schema.String)
 export const Failure = Schema.Literals(["credentials", "forbidden", "rateLimited", "unknown", "unreachable"])
 export type Failure = typeof Failure.Type
 
-export const Note = Schema.Literals(["passwordChanged", "renameSaved", "lockRequested", "closureRequested", "closureUncertain"])
+export const Note = Schema.Literals(["passwordChanged", "renameSaved", "lockRequested", "closureRequested", "closureRefused", "closureUncertain"])
 export type Note = typeof Note.Type
 
 /** A device name is short and, like "Chrome on Mac", says nothing personal. */
@@ -201,10 +201,12 @@ export const describeNote = (note: Note): string => {
       return "Device name saved."
     case "lockRequested":
       return "Lock requested. Local copies stay on the device. It locks when it next connects."
+    case "closureRefused":
+      return "Your account is still open. Check your password and connection before trying again."
     case "closureRequested":
       return "Deletion requested. This phone locks and erases its data for the account once the closure is verified."
     default:
-      return "The request may not have reached the server. This phone will check again. Don't rely on the account being deleted until that is confirmed."
+      return "Unable to start deletion safely. Check this device’s storage and sign in again."
   }
 }
 

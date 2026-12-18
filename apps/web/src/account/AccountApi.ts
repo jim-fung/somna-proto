@@ -37,6 +37,12 @@ const unavailable = () => new AccountUnavailable()
 interface Request {
   readonly path: string
   readonly body?: unknown
+  /**
+   * A request that must not be cut short when the page conceals itself. The
+   * deletion request pauses this phone before it is sent, and that pause
+   * conceals the page; the request still has to reach the server.
+   */
+  readonly throughPause?: boolean
 }
 
 /** Same-origin JSON with the session cookie. The owner header never lets a request act for another account. */
@@ -50,7 +56,9 @@ const send = (ownerId: string, request: Request) =>
       },
       credentials: "same-origin",
       ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-      signal: AbortSignal.any([privateSignal(), AbortSignal.timeout(10_000)])
+      signal: request.throughPause === true
+        ? AbortSignal.timeout(30_000)
+        : AbortSignal.any([privateSignal(), AbortSignal.timeout(10_000)])
     })
   ).pipe(Effect.catch(() => Effect.fail(unavailable())))
 
@@ -99,12 +107,20 @@ export const revokeDevices = (ownerId: string, id: string | null): Effect.Effect
   send(ownerId, { path: "/api/account/revoke", body: id === null ? { others: true } : { id } }).pipe(Effect.flatMap(answer))
 
 /**
- * Deletes the account and everything it holds. Sent only after a password
- * and a separate confirmation. A 2xx or 202 means the closure is under way;
- * `AccountUnavailable` means it may or may not have been received.
+ * Deletes the account and everything it holds. Sent only after a password and
+ * a separate confirmation, and only once for a `request` reference: the
+ * caller writes that reference to this phone before calling, so a lost reply
+ * is settled by asking the status, never by sending again. A 2xx or 202
+ * means the closure is under way; `AccountUnavailable` means it may or may
+ * not have been received.
  */
-export const closeAccount = (ownerId: string, password: Redacted.Redacted<string>): Effect.Effect<void, Failure> =>
+export const closeAccount = (
+  ownerId: string,
+  password: Redacted.Redacted<string>,
+  identity: { request: string; deviceId: string; revision: number }
+): Effect.Effect<void, Failure> =>
   send(ownerId, {
     path: "/api/account/close",
-    body: { password: Redacted.value(password), confirm: true }
+    body: { password: Redacted.value(password), confirm: true, ...identity },
+    throughPause: true
   }).pipe(Effect.flatMap(answer))

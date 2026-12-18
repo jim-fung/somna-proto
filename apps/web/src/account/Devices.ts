@@ -13,9 +13,10 @@
  * cleanup is simply tried again. Nothing here puts a token in a URL or a log.
  */
 import { currentVisit } from "./Privacy.ts"
-import { Schema } from "effect"
+import { Effect, type Redacted, Schema } from "effect"
+import { AccountUnavailable, closeAccount } from "./AccountApi.ts"
 import { journal, JournalError } from "../../../../packages/database/browser/index.ts"
-import { announceLock, bindingKey, lockBound, parseBinding } from "./Binding.ts"
+import { announceLock, bindingKey, lockKey, lockBound, parseBinding, reopenBound } from "./Binding.ts"
 import { cancelRequests } from "../review/Deferred.ts"
 
 const DEVICE_PREFIX = "somna.device.v1:"
@@ -24,6 +25,11 @@ export const clearEvent = "somna:clear-updated"
 export const isClearKey = (key: string | null) => key === null || key.startsWith(CLEAR_PREFIX)
 const CLOSURE_PREFIX = "somna.closure.v1:"
 export const closureEvent = "somna:closure-updated"
+const REQUEST_PREFIX = "somna.closure-request.v1:"
+export const requestEvent = "somna:closure-request-updated"
+/** Keys whose change in another tab can change what the deletion notice says. */
+export const isRequestKey = (key: string | null): boolean =>
+  key === null || key.startsWith(REQUEST_PREFIX) || key.startsWith(CLOSURE_PREFIX)
 export const isClosureKey = (key: string | null) => key === null || key.startsWith(CLOSURE_PREFIX)
 /** Slow enough to stay quiet, quick enough to notice a lock made elsewhere. */
 const POLL_MS = 15_000
@@ -299,6 +305,12 @@ async function apply(ownerId: string, record: DeviceRecord, reply: typeof Status
   if (reply.decision === "erase" && reply.receipt && !readClosure(ownerId)) {
     write(CLOSURE_PREFIX + ownerId, { receipt: reply.receipt, remaining: reply.remaining, complete: false })
   }
+  // A verified lock or erasure supersedes the pending request. Notify the
+  // writing tab as well as the other tabs that receive storage events.
+  if (readRequest(ownerId)) {
+    remove(REQUEST_PREFIX + ownerId)
+    announceRequest()
+  }
   if (bound) {
     lockBound()
     announceLock()
@@ -339,9 +351,12 @@ async function poll(): Promise<void> {
       remove(DEVICE_PREFIX + ownerId)
       continue
     }
+    const request = readRequest(ownerId)
+    const settle = request && request.deviceId === record.deviceId && (request.state === "sent" ||
+      (request.state === "sending" && Math.abs(Date.now() - request.at) > 32_000))
     let reply: typeof StatusReply.Type
     try {
-      reply = Schema.decodeUnknownSync(StatusReply)(await post("status", { token: record.token }, false))
+      reply = Schema.decodeUnknownSync(StatusReply)(await post("status", { token: record.token, ...(settle ? { settleClose: request.revision } : {}) }, false))
     } catch {
       // A refusal or a timeout is not an authenticated erase or lock decision.
       continue
@@ -351,6 +366,11 @@ async function poll(): Promise<void> {
       reply.revision < current.revision || current.revision !== record.revision) continue
     if (reply.decision === "lock" && current.revoked && current.revision === reply.revision) continue
     if (reply.decision === "active") {
+      if (settle && reply.revision > request.revision && !current.revoked) {
+        write(DEVICE_PREFIX + ownerId, { ...record, revision: reply.revision })
+        withdrawClosure(ownerId, request.request)
+        continue
+      }
       // Active again, but a device that was told to lock stays locked here until someone signs in on it.
       if (record.revoked === undefined && reply.revision !== record.revision) write(DEVICE_PREFIX + ownerId, { ...record, revision: reply.revision })
       continue
@@ -467,4 +487,97 @@ export const dismissClosure = (ownerId: string): void => {
   const record = readClosure(ownerId)
   if (!record || !finished(record)) return
   remove(CLOSURE_PREFIX + ownerId)
+}
+
+// ---- Deletion request ------------------------------------------------------------------------
+
+/**
+ * A deletion asked of the server from this phone. `request` is written before
+ * anything is sent, so the request has an identity that outlives the page.
+ * `sending` waits for the first reply. `sent` means the server's answer was not received; `accepted` means it was.
+ */
+const RequestRecord = Schema.Struct({
+  request: Schema.String, deviceId: Schema.String, revision: Schema.Int,
+  at: Schema.Number,
+  state: Schema.Literals(["sending", "sent", "accepted"])
+})
+
+export interface ClosureRequest {
+  readonly ownerId: string
+  readonly record: typeof RequestRecord.Type
+}
+
+const readRequest = (ownerId: string): typeof RequestRecord.Type | null => {
+  const raw = localStorage.getItem(REQUEST_PREFIX + ownerId)
+  if (raw === null) return null
+  try {
+    return Schema.decodeUnknownSync(RequestRecord)(JSON.parse(raw))
+  } catch {
+    // Unreadable, but present: treated as a request whose answer is not known.
+    return { request: "", deviceId: "", revision: 0, at: 0, state: "sent" }
+  }
+}
+
+const announceRequest = (): void => {
+  window.dispatchEvent(new Event(requestEvent))
+}
+
+/** Requests the server has not yet confirmed to this phone with a receipt. */
+export const closureRequests = (): Array<ClosureRequest> =>
+  stored(REQUEST_PREFIX)
+    .flatMap((ownerId) => {
+      const record = readRequest(ownerId)
+      // Once the server's decision reached this phone the request is settled by the closure record.
+      return record === null || readClosure(ownerId) !== null ? [] : [{ ownerId, record }]
+    })
+    .sort((a, b) => a.record.at - b.record.at)
+
+/** Accounts with a deletion asked of the server: a request still open, or a closure under way. */
+export const closureOwners = (): Array<string> => [...new Set([...stored(REQUEST_PREFIX), ...stored(CLOSURE_PREFIX)])]
+
+const refused = new Set<string>()
+export const takeClosureRefusal = (ownerId: string) => refused.delete(ownerId)
+
+function withdrawClosure(ownerId: string, request: string) {
+  if (readRequest(ownerId)?.request !== request) return
+  remove(REQUEST_PREFIX + ownerId)
+  if (localStorage.getItem(lockKey) && !localStorage.getItem(bindingKey) && !isRevoked(ownerId)) {
+    refused.add(ownerId)
+    reopenBound(ownerId)
+  }
+  announceRequest()
+}
+
+/** Only an opaque identity survives interruption. Refuse to send unless a
+ * later status poll can settle this exact device revision. */
+export async function requestClosure(ownerId: string, password: Redacted.Redacted<string>): Promise<void> {
+  const identity = await navigator.locks.request(REQUEST_PREFIX + ownerId, () => {
+    const device = readDevice(ownerId)
+    if (!device || device.revoked || readRequest(ownerId) ||
+        parseBinding(localStorage.getItem(bindingKey)) !== ownerId || localStorage.getItem(lockKey)) {
+      throw new Error("Cannot verify this installation")
+    }
+    const identity = { request: crypto.randomUUID(), deviceId: device.deviceId, revision: device.revision }
+    localStorage.setItem(REQUEST_PREFIX + ownerId, JSON.stringify({ ...identity, at: Date.now(), state: "sending" }))
+    lockBound()
+    announceLock()
+    announceRequest()
+    if (!localStorage.getItem(lockKey) || localStorage.getItem(bindingKey)) throw new Error("Could not lock this device")
+    return identity
+  })
+  const outcome = await Effect.runPromise(closeAccount(ownerId, password, identity).pipe(
+    Effect.match({
+      onSuccess: () => "accepted" as const,
+      onFailure: error => error instanceof AccountUnavailable ? "sent" as const : "refused" as const
+    })
+  ))
+  const current = readRequest(ownerId)
+  if (current?.request === identity.request) {
+    if (outcome === "refused") withdrawClosure(ownerId, identity.request)
+    else {
+      write(REQUEST_PREFIX + ownerId, { ...current, state: outcome })
+      announceRequest()
+    }
+  }
+  await checkDevices()
 }

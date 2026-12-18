@@ -50,9 +50,10 @@ export function accountRoutes(config: ApiConfigService, auth: AuthService, db: K
         .select(["user.email", "account.password"]).where("user.id", "=", owner)
         .where("account.providerId", "=", "credential").executeTakeFirst()
       if (!row || row.password !== hash) throw new Denied(403)
-      const registered = await tx.selectFrom("somna_installation").select("id")
+      const registered = await tx.selectFrom("somna_installation").select(["id", "revision"])
         .where("owner", "=", owner).where("session_id", "=", who.session).where("decision", "=", "active").executeTakeFirst()
-      if (!registered) throw new Denied(409)
+      if (!registered || (input.request !== undefined &&
+        (input.deviceId !== registered.id || input.revision !== registered.revision))) throw new Denied(409)
       await registry.close(tx, owner)
       await tx.deleteFrom("somna_voice_limit").where("owner", "=", owner).execute()
       await tx.deleteFrom("somna_wipe_ack").where("owner", "=", owner).execute()
