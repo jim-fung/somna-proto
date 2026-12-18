@@ -87,7 +87,10 @@ export const HelpPage = Html.component({
           "Find a dream searches this phone by words, tags and local date. Manage names and pins in Settings. Preview a merge to see which dreams it affects.",
           "Open Patterns for a map or list. Personal dreams and the 25 fictional examples stay separate. Check the underlying dreams and group sizes before interpreting a connection.",
           "Choose techniques in Trainer. You can practise independently, change how often prompts appear, or skip a question. History and Sleep let you correct practice and session links.",
-          "Keep Somna visible for daytime reminders and timers. Set, change and cancel wake-up alarms in your phone’s Clock. A suggested time does not count as practice.",
+          "Open Trainer → Timing to choose a technique and set a daytime reminder. Keep Somna visible for in-app cues and timers. Use your phone’s Clock for wake-up alarms. A reminder never logs practice.",
+          "For a reminder when Somna is closed, turn on background reminders on each device where available. On iPhone, open Somna from the Home Screen first. For an in-app cue only, uncheck “Include in background reminders” on that plan.",
+          "If you opt in, Somna sends upcoming times and your browser subscription to the server. Your browser’s push service can see when Somna sends a message. The notification says “Time for a pause.”",
+          "Check the next time and the date your schedule ends. Reopen Somna online before then and after changing time zones. Turning reminders off works on this device immediately. Reconnect to finish removing the server schedule.",
         ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {
