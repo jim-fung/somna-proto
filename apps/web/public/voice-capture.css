@@ -204,3 +204,45 @@
   .is-taking .vc-live p { max-height: 2.9em; }
   .is-taking:has(.vc-live, .vc-hold) .vc-sub { display: none; }
 }
+
+/* Keep Stop in reach even when tags wrap below a short viewport. */
+.is-taking .vc-stage { display: contents; }
+.is-taking { align-items: center; gap: .5rem; text-align: center; }
+.is-taking .vc-orb-row {
+  position: sticky;
+  top: calc(10px + env(safe-area-inset-top));
+  z-index: 3;
+}
+.is-taking .vc-tags { width: 100%; text-align: start; }
+.is-taking .vc-orb { max-width: 112px; max-height: 112px; }
+.vc-hold { min-width: min(100%, 13rem); }
+@media (max-width: 380px) {
+  .vc-page { padding-inline: 14px; overflow-wrap: anywhere; }
+  .vc-page .vc-orb { max-width: 100px; max-height: 100px; }
+  .vc-page .vc-orb .icon { max-width: 52px; max-height: 52px; }
+  .is-taking .vc-tags .mn-chip { min-width: 0; }
+}
+@media (max-height: 480px) {
+  .is-taking { gap: .25rem; padding-bottom: 20px; }
+  .is-taking .vc-orb { width: 60px; height: 60px; }
+  .is-taking .vc-orb .icon { max-width: 32px; max-height: 32px; }
+  .is-taking .vc-sub { display: none; }
+  .app-card:has(.is-taking) .tabbar { position: static; }
+}
+.mn-sheet:has(.live-stop) {
+  padding: 12px;
+  max-height: 96dvh;
+  border-radius: 20px 20px 0 0;
+  scroll-padding-top: 6rem;
+}
+.mn-sheet:has(.live-stop) .mn-sheet-title { font-size: 1rem; padding-right: 52px; }
+.mn-sheet:has(.live-stop) .mn-sheet-close { width: 44px; height: 44px; top: 5px; right: 6px; }
+.mn-sheet:has(.live-stop) .mn-sheet-body { margin-top: 12px; }
+.mn-sheet .live-stop {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-inline: 8px;
+  font-size: min(1rem, 27px);
+  box-shadow: 0 -12px var(--surface);
+}

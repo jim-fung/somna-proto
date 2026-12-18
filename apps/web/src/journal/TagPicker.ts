@@ -120,10 +120,10 @@ export const TagPicker = Html.component({
       Sheet(h, {
         open: model.open,
         title: "Add a tag",
-        description: "People, places and symbols, or one of your own.",
+        description: h.props.recording ? undefined : "People, places and symbols, or one of your own.",
         onRequestClose: () => TagPickerMessage.RequestedCloseSheet(),
         children: [
-          h.props.recording && Button(h, { variant: "primary", class: "mn-wide", onPress: TagPickerMessage.Stop() })
+          h.props.recording && Button(h, { variant: "primary", class: "mn-wide live-stop", onPress: TagPickerMessage.Stop() })
             .children("Stop recording"),
           TextField(h, {
             key: "search",

@@ -25,6 +25,24 @@ import { SettingsPage } from "./pages/SettingsPage.ts"
 import { AppRoute } from "./routes.ts"
 import { PreferencesProvider, preferencesLayers } from "./settings/Preferences.ts"
 
+// A soft keyboard can resize only the visual viewport. Keep the active
+// control visible without moving focus or changing the text selection.
+const fieldVisibility = () => Subscription.make("editing-viewport",
+  Stream.fromEventListener(window.visualViewport ?? window, "resize").pipe(
+    Stream.tap(() => Effect.sync(() => {
+      const field = document.activeElement
+      if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) return
+      const viewport = window.visualViewport
+      if (viewport && viewport.scale !== 1) return
+      const rect = field.getBoundingClientRect()
+      const top = viewport?.offsetTop ?? 0
+      if (rect.top < top || rect.bottom > top + (viewport?.height ?? innerHeight)) {
+        field.scrollIntoView({ block: "center", behavior: "instant" })
+      }
+    })),
+    Stream.drain
+  ))
+
 const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ChangedAppearance: { dark: Schema.Boolean },
@@ -195,6 +213,7 @@ export const App = Html.component({
     Resumed: ($) => ({ ...$.model, hidden: false, resumes: $.model.hidden ? $.model.resumes + 1 : $.model.resumes })
   },
   subscriptions: ({ model }) => [
+    fieldVisibility(),
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route })),
     HtmlSubscription.onMediaQuery("(prefers-color-scheme: dark)", (dark) => AppMessage.ChangedAppearance({ dark })),
     Subscription.make(

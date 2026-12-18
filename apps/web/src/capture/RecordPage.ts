@@ -458,7 +458,7 @@ export const RecordPage = Html.component({
             ? "The microphone stays off. Hold the button, slide up, then let go."
             : model.notice || (h.reads.preferences.prefs.holdToRecord ? "Release to keep and sync. Slide up for hands-free." : "Speak, then stop. A few words are enough.")
         ),
-        h.div.class("vc-timer").attrs({ role: "timer", "aria-label": `Recording time ${formatDuration(model.elapsedMs)}` }).children(
+        h.div.class("vc-timer").attrs({ role: "timer", "aria-live": "off", "aria-label": "Recording time" }).children(
           formatDuration(model.elapsedMs)
         ),
         h.progress.class("vc-progress").attrs({
@@ -508,7 +508,7 @@ export const RecordPage = Html.component({
             ? "Stop"
             : "Saving…"
         ),
-        h.p.class("vc-status").attr("role", "status").children(
+        h.p.class("vc-status").attrs({ role: "status", "aria-atomic": "true" }).children(
           phase._tag === "Recording"
             ? model.failedChunks === 0
               ? model.confirmedChunks ? "Draft saved on this device" : "Starting local recording…"

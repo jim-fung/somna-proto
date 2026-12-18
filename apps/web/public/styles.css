@@ -1463,3 +1463,47 @@ body.static { padding: 0 1rem calc(2rem + env(safe-area-inset-bottom)); }
     overflow: visible;
   }
 }
+
+/* A reading preference stays with the open dream, including the editable draft. */
+.reading-size {
+  align-self: stretch;
+  text-align: right;
+  position: sticky;
+  top: env(safe-area-inset-top);
+  z-index: 4;
+  padding: .25rem 1rem;
+  margin-bottom: .5rem;
+  background: var(--surface);
+}
+.page-dream.is-enlarged :is(.reading-text, .reading-title, .vr-journal p, .mn-textarea, .version-words) {
+  font-size: calc(2 * var(--text-lg));
+  line-height: 1.5;
+}
+.page-dream :is(.reading, .editor, .comparison, .mn-btn) {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+.page-dream :is(.reading, .mn-input) { scroll-margin-block: 4rem 6rem; }
+.page-dream .mn-textarea { min-height: min(7rem, 34dvh); max-height: 52dvh; }
+.page-dream .composer-actions { flex-wrap: wrap; scroll-margin-block: 4rem 6rem; }
+.page-dream .composer-actions .mn-btn { flex-basis: 9rem; flex-grow: 1; }
+@media (max-height: 480px) {
+  .app-card:has(.editor, .comparison, .composer, .page-review) .tabbar,
+  .page-dream .reading-size { position: static; }
+  .page-dream :is(.reading, .mn-input) { scroll-margin-block: 8px; }
+}
+@media (max-width: 380px) {
+  .topbar { padding-inline: 12px; gap: 6px; }
+  .brand { min-width: 0; gap: 6px; }
+  .brand-mark, .brand .mark { max-width: 30px; }
+  .tabbar { padding-inline: 0; }
+  .tab { min-width: 0; padding-inline: 2px; }
+  .tab-label { overflow-wrap: anywhere; text-align: center; }
+  .tab-capture-btn { max-width: 52px; max-height: 52px; margin-top: -12px; }
+  .page-head, .page-body, .vc-page { padding-inline: 14px; }
+  .mn-chip, .mn-btn { padding-inline: .55em; overflow-wrap: anywhere; max-width: 100%; }
+  .mn-input { min-width: 0; padding-inline: .5em; }
+  .page-dream .comparison .composer-actions .mn-btn-primary { min-width: 0; }
+  .page-dream .composer-actions .mn-btn { flex-basis: 100%; }
+}

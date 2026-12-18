@@ -1,11 +1,11 @@
 import { Labels } from "../tags/Labels.ts"
 import { Effect, Queue, Schema, Stream } from "effect"
-import { Head, Subscription, UiSchema } from "effect/ui"
+import { Command, Component, Head, Subscription, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { ArrowLeft, ChevronRight, Mic, AudioLines } from "lucide"
 import { voice } from "../../../../packages/database/browser/voice.ts"
 import { VoiceItem } from "../../../../packages/domain/src/voice.ts"
-import { Icon, Notice, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
+import { Button, Icon, Notice, Spinner, Theme } from "../../../../packages/ui/src/index.ts"
 import { formatStamp } from "../domain/Dream.ts"
 import { transport } from "../sync/Transport.ts"
 import { onReplicaChange } from "../sync/Session.ts"
@@ -118,13 +118,41 @@ export const Recordings = Html.component({
   }
 })
 
-const Playback = UiSchema.TaggedEnum({ Ready: { url: Schema.String }, Failed: {} })
+const Playback = UiSchema.TaggedEnum({
+  Ready: { url: Schema.String }, Failed: {},
+  Progress: { at: Schema.Number, length: Schema.Number }, Seek: { seconds: Schema.Number }
+})
+
+class SeekAudio extends Command.Service<SeekAudio>()("somna/review/Seek", {
+  args: { url: Schema.String, seconds: Schema.Number }
+}) {
+  static readonly layer = this.toLayer(Effect.succeed(({ url, seconds }) => Effect.sync(() => {
+    const player = Array.from(document.querySelectorAll("audio")).find(a => a.currentSrc === url)
+    if (player && Number.isFinite(player.duration)) {
+      player.currentTime = Math.max(0, Math.min(player.duration, player.currentTime + seconds))
+    }
+  })))
+}
 
 // Chrome can omit the WebM duration when recording to chunks. Asking the paused
 // player to seek beyond the end makes it find the final timestamp. No autoplay.
-function playbackSource(blob: Blob) {
+function playbackSource(blob: Blob, progress: (at: number, length: number) => void) {
   const url = URL.createObjectURL(blob)
   const events = new AbortController()
+  let last = -1
+  const report = (event: Event) => {
+    const player = event.target
+    if (!(player instanceof HTMLAudioElement) || player.currentSrc !== url ||
+      !Number.isFinite(player.duration) || player.currentTime > player.duration) return
+    const at = Math.floor(player.currentTime)
+    if (last !== at || event.type === "durationchange") {
+      last = at
+      progress(at, player.duration)
+    }
+  }
+  for (const type of ["durationchange", "loadedmetadata", "timeupdate", "seeked"]) {
+    document.addEventListener(type, report, { capture: true, signal: events.signal })
+  }
   const metadata = (event: Event) => {
     const audio = event.target
     if (!(audio instanceof HTMLAudioElement) || audio.currentSrc !== url ||
@@ -154,12 +182,14 @@ function playbackSource(blob: Blob) {
 export const Player = Html.component({
   name: "ReviewPlayer",
   props: Schema.Struct({ ownerId: Schema.String, id: Schema.String, transient: Schema.optionalKey(Schema.Boolean) }),
-  model: Schema.Struct({ url: Schema.NullOr(Schema.String), failed: Schema.Boolean }),
+  model: Schema.Struct({ url: Schema.NullOr(Schema.String), failed: Schema.Boolean, at: Schema.Number, length: Schema.Number }),
   message: Playback,
   restore: false
 }).make({
-  init: () => ({ url: null, failed: false }),
+  init: () => ({ url: null, failed: false, at: 0, length: 0 }),
   update: {
+    Progress: ($, { at, length }) => $.evolve({ at, length }),
+    Seek: ($, { seconds }) => $.model.url ? $.run(SeekAudio.make({ url: $.model.url, seconds })) : $.model,
     Ready: ($, { url }) => $.evolve({ url }),
     Failed: ($) => $.evolve({ failed: true, url: null })
   },
@@ -177,7 +207,7 @@ export const Player = Html.component({
           return
         }
         const { url } = yield* Effect.acquireRelease(
-          Effect.sync(() => playbackSource(blob)),
+          Effect.sync(() => playbackSource(blob, (at, length) => Queue.offerUnsafe(queue, Playback.Progress({ at, length })))),
           (source) => Effect.sync(source.close)
         )
         Queue.offerUnsafe(queue, Playback.Ready({ url }))
@@ -188,7 +218,15 @@ export const Player = Html.component({
     ? h.p.class("vr-note").attr("role", "alert").children("This recording could not be played here. You can still keep notes and tags.")
     : model.url === null
     ? h.p.class("status-row").children(Spinner(h), "Opening audio…")
-    : h.audio.class("vr-audio").attrs({
+    : h.div.class("vr-player").children(
+      h.audio.class("vr-audio").attrs({
         src: model.url, controls: "", preload: "metadata", controlslist: "nodownload", "aria-label": "Play this recording"
-      }).on("error", Playback.Failed())
-})
+      }).on("error", Playback.Failed()),
+      model.length > 0 && h.div.class("vr-seek").children(
+        Button(h, { size: "sm", onPress: Playback.Seek({ seconds: -10 }) }).children("Back 10 s"),
+        h.span.attrs({ role: "timer", "aria-live": "off" }).children(
+          duration(model.at * 1000), " of ", duration(model.length * 1000)),
+        Button(h, { size: "sm", onPress: Playback.Seek({ seconds: 10 }) }).children("Forward 10 s")
+      )
+    )
+}).pipe(Component.provide(SeekAudio.layer))

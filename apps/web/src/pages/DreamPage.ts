@@ -3,7 +3,7 @@ import { ArrowLeft, Check, Pencil, Trash2 } from "lucide"
 import { Effect, Layer, Option, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Head, Router, UiSchema } from "effect/ui"
-import { Html } from "effect/ui/html"
+import { Html, HtmlCommand } from "effect/ui/html"
 import { Button, Icon, Notice, Sheet, Spinner, TextArea, TextField, Theme } from "../../../../packages/ui/src/index.ts"
 import {
   DREAM_LIMITS,
@@ -27,6 +27,9 @@ import { Questions } from "../trainer/Questions.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { actOnTrash, trashAction } from "../privacy/Shared.ts"
 
+const editBody = Html.ref("DreamBody", "textarea")
+const readArticle = Html.ref("DreamArticle", "article")
+const focusReading = () => HtmlCommand.focus(readArticle, () => Component.noop)
 const Navigation = Router.navigable(AppRoute)
 
 const Mode = UiSchema.TaggedEnum({ Reading: {}, Editing: {}, Comparing: {} })
@@ -54,6 +57,7 @@ const Save = UiSchema.TaggedEnum({
 })
 
 export const DreamPageMessage = UiSchema.TaggedEnum({
+  ToggleSize: {},
   ClickedEdit: {},
   ClickedCancel: {},
   UpdatedTitle: { title: Schema.String },
@@ -161,6 +165,7 @@ class TrashDream extends Command.Service<TrashDream>()("somna/dream/Trash", {
 }
 
 const DreamPageModel = Schema.Struct({
+  enlarged: Schema.Boolean,
   mode: Mode,
   title: Schema.String,
   body: Schema.String,
@@ -241,6 +246,7 @@ const saveArgs = (
 })
 
 const blank: DreamPageModel = {
+  enlarged: false,
   mode: Mode.Reading(),
   title: "",
   body: "",
@@ -261,7 +267,7 @@ const blank: DreamPageModel = {
 }
 
 /** Back to reading the committed dream, with nothing of the draft left. */
-const readingModel = (model: DreamPageModel): DreamPageModel => ({ ...blank, attempt: model.attempt, justSaved: model.justSaved })
+const readingModel = (model: DreamPageModel): DreamPageModel => ({ ...blank, enlarged: model.enlarged, attempt: model.attempt, justSaved: model.justSaved })
 
 /** Whether the person's words differ from the version editing began with. */
 const dirty = (model: DreamPageModel): boolean =>
@@ -305,12 +311,13 @@ export const DreamPage = Html.component({
 }).make({
   init: () => blank,
   update: {
+    ToggleSize: $ => $.evolve({ enlarged: !$.model.enlarged }),
     // Editing begins from the version on screen. Its revision, title, dream and tags are kept as the base.
     ClickedEdit: ($) => {
       const dream = current($.queries.dream)
       if (dream === null || inFlight($.model.save)) return $.model
       const { title, body } = parseDream(dream.text)
-      return {
+      return $.set({
         ...$.model,
         mode: Mode.Editing(),
         title,
@@ -324,9 +331,9 @@ export const DreamPage = Html.component({
         input: null,
         discardOpen: false,
         justSaved: false
-      }
+      }).run(HtmlCommand.focus(editBody, () => Component.noop))
     },
-    ClickedCancel: ($) => (dirty($.model) ? $.evolve({ discardOpen: true }) : readingModel($.model)),
+    ClickedCancel: ($) => (dirty($.model) ? $.evolve({ discardOpen: true }) : $.set(readingModel($.model)).run(focusReading())),
     // A new edit starts a new intent from a save that certainly did not commit.
     UpdatedTitle: ($, { title }) => (inFlight($.model.save) ? $.model : { ...$.model, title, save: null, input: null }),
     UpdatedBody: ($, { body }) => (inFlight($.model.save) ? $.model : { ...$.model, body, save: null, input: null }),
@@ -355,7 +362,7 @@ export const DreamPage = Html.component({
         ? $.model
         : $.evolve({ save: Save.Checking() }).run(CheckEdit.make({ ownerId: $.props.ownerId, operationId: input.operationId }))
     },
-    SucceededSave: ($) => readingModel({ ...$.model, justSaved: true }),
+    SucceededSave: ($) => $.set(readingModel({ ...$.model, justSaved: true })).run(focusReading()),
     RejectedSave: ($, { code, input }) => {
       if (code !== "conflict") return $.evolve({ save: Save.Rejected({ code }), input })
       // Wait for a version newer than the rejected save, including a rejected combination.
@@ -414,9 +421,12 @@ export const DreamPage = Html.component({
       )
     },
     AttemptedLeave: ($, { attempt }) => $.evolve({ discardOpen: true, leaving: attempt }),
-    ConfirmedDiscard: ($) => $.model.leaving === null ? readingModel($.model) :
+    ConfirmedDiscard: ($) => $.model.leaving === null ? $.set(readingModel($.model)).run(focusReading()) :
       $.set(readingModel($.model)).run(Router.Retry.make({ attempt: $.model.leaving }).pipe(Command.asNoop)),
-    CancelledDiscard: ($) => $.evolve({ discardOpen: false, leaving: null }),
+    CancelledDiscard: ($) => {
+      const next = $.evolve({ discardOpen: false, leaving: null })
+      return $.model.mode._tag === "Editing" ? next.run(HtmlCommand.focus(editBody, () => Component.noop)) : next
+    },
     ClickedRetryLoad: ($) => $.evolve({ attempt: (attempt) => attempt + 1 }),
     ClickedTrash: ($) => ($.model.mode._tag === "Reading" && !$.model.trashing ? $.evolve({ trashOpen: true }) : $.model),
     ConfirmedTrash: ($) =>
@@ -437,9 +447,14 @@ export const DreamPage = Html.component({
   ],
   head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Dream")],
   view: (h, model) =>
-    h.div.class("page page-dream").children(
+    h.div.class("page page-dream", model.enlarged && "is-enlarged").children(
       h.header.class("page-head").children(
         h.a.class("back-link").attr("href", AppRoute.Logbook.href()).children(Icon(h, ArrowLeft), "Logbook")
+      ),
+      h.div.class("reading-size").children(
+        h.button.class("mn-btn mn-btn-tonal mn-btn-sm").attrs({
+          type: "button", "aria-pressed": model.enlarged ? "true" : "false"
+        }).on("click", DreamPageMessage.ToggleSize()).children(model.enlarged ? "Regular text" : "Enlarge text")
       ),
       h.div.class("page-body").children(
         AsyncResult.match(h.queries.dream, {
@@ -490,7 +505,9 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
   const edited = new Date(dream.createdAt).toDateString() === new Date(dream.updatedAt).toDateString()
     ? formatTime(dream.updatedAt)
     : formatStamp(dream.updatedAt)
-  return h.article.class("reading").children(
+  return h.article.ref(readArticle).class("reading").attrs({
+    tabindex: "-1", "aria-label": model.justSaved ? "Saved dream" : "Dream entry"
+  }).children(
     h.p.class("eyebrow").children(
       formatStamp(dream.createdAt),
       dream.revision > 1 ? ` · edited ${edited}` : ""
@@ -595,6 +612,7 @@ const editor = (
       key: "body",
       label: "Dream",
       value: model.body,
+      textareaRef: editBody,
       error: composeDream(model.title, model.body).length > DREAM_LIMITS.textMaxLength
         ? "The title and dream together are too long to keep."
         : null,
