@@ -26,6 +26,7 @@ import { Versions } from "../sync/Views.ts"
 import { Questions } from "../trainer/Questions.ts"
 import { PreferencesProvider } from "../settings/Preferences.ts"
 import { actOnTrash, trashAction } from "../privacy/Shared.ts"
+import { Reflection } from "../notes/Reflection.ts"
 import { canKeep, KeepWords } from "../privacy/KeepWords.ts"
 
 const editBody = Html.ref("DreamBody", "textarea")
@@ -547,6 +548,8 @@ const reading = (h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel,
       children: ["Couldn't move this dream. Check the Logbook and try again."]
     }),
     Questions(h, { key: "questions:" + dream.id, props: { ownerId, dream } }),
+    // Optional and collapsed. It reads and writes notes beside the dream, never the dream.
+    Reflection(h, { key: "reflection:" + ownerId + ":" + dream.id, props: { ownerId, dreamId: dream.id } }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {
       open: model.trashOpen,
