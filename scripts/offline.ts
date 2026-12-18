@@ -391,7 +391,13 @@ self.addEventListener("fetch", event => {
 });
 `
 await mkdir(dist, { recursive: true })
-await writeFile(join(dist, "sw.js"), serviceWorker)
+// Keep push handling in the same service worker and scope as offline startup.
+const reminders = await Bun.build({
+  entrypoints: [join(root, "apps/web/src/install/daytime-worker.ts")],
+  target: "browser", format: "iife", minify: true
+})
+if (!reminders.success || reminders.outputs.length !== 1) fail("could not bundle daytime reminders")
+await writeFile(join(dist, "sw.js"), serviceWorker + "\n;" + await reminders.outputs[0].text())
 
 let total = 0
 for (const file of await listFiles(dist)) total += (await stat(file)).size
