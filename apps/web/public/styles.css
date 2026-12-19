@@ -1084,6 +1084,12 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .page-logbook > .page-body > .explore-entry + .explore-entry { margin-top: var(--space-3); }
 .page-logbook > .page-body > .explore-entry:first-of-type { margin-top: 1.5rem; }
 
+/* Motif art in the two explore sections: banner, dimming at night, story thumbnail */
+.motif-art { display: block; width: 100%; height: auto; aspect-ratio: 352 / 96; margin: 0; border-radius: var(--radius-md); }
+.motif-art-midnight { opacity: .92; }
+.motif-thumb { display: block; width: 2.6rem; height: 2.6rem; border-radius: .6rem; flex: none; }
+.entry-meta .quiet-link { font-size: inherit; text-decoration: underline; text-underline-offset: .15em; }
+
 /* --- 17. Dream page: reading view + editor ------------------------------------ */
 
 .page-dream .eyebrow { margin-bottom: .9rem; }
