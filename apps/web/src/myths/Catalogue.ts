@@ -140,14 +140,14 @@ const STORY_ENTRIES = {
   },
   "crossing-from-tulan": {
     title: "The Crossing from Tulan",
-    place: "K'iche' Maya, Guatemala, as recorded in the Popol Vuh",
-    sub: "Out of Tulan, over a sea that opens",
+    place: "K’iche’ Maya · Popol Wuj (Popol Vuh), Guatemala",
+    sub: "Stones, sand and a crossing",
     motifs: ["water", "fire"],
-    copy: "The first ancestors receive their gods at Tulan, the place of seven caves, where cold, hunger and a confusion of tongues wear them down. They set out under Tohil, who gives them fire, cross many mountains, and pass through a sea that opens for them. At a mountain they call Hacavitz they rest, and there, at last, they see the sun rise.",
-    prompt: "In your dream, were you setting out, arriving, or still on the way?",
-    short: "Cold and confusion drive the ancestors out of Tulan. The sea opens before them, and they find their first sun on a mountain.",
-    ref: "Popol Vuh, the migration of the ancestors from Tulan (K'iche' text, Part 3 in modern editions). English rendering followed: Lewis Spence, The Popol Vuh: The Mythic and Heroic Sagas of the Kichés of Central America (London: David Nutt, 1908), pp. 25–26.",
-    url: "https://archive.org/download/popolvuhmythica00spengoog/popolvuhmythica00spengoog_djvu.txt"
+    copy: "At Tulan, when rain and hail put out the fires, Tohil gives the ancestors fire again. Later the account pauses over a crossing. How did they get across the sea? The water parted, it says, and they walked on stones in the sand. The names they gave the place remember the stones and the sand.",
+    prompt: "If there was a place in your dream, what do you remember about it?",
+    short: "The ancestors cross on stones in the sand as the water divides. The telling leaves a question about how they made it across.",
+    ref: "Popol Wuj, K’iche’ Maya sacred history. Allen J. Christenson, Popol Vuh, Mesoweb edition (2007), pp. 195–199 and 206. Compare Luis Enrique Sam Colop’s annotated Spanish translation, PDF p. 150, note 243.",
+    url: "https://www.mesoweb.com/publications/Christenson/PopolVuh.pdf#page=206"
   },
   "servant-on-the-raft": {
     title: "The Shipwrecked Servant",
