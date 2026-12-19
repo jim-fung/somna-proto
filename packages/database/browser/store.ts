@@ -300,6 +300,20 @@ export const MIGRATIONS: readonly Migration[] = [
     // Older shells cannot distinguish explicit choices from stale defaults.
     sql: "INSERT INTO meta (key, value) VALUES ('approval_origin_version', '2')",
   },
+  {
+    id: 13,
+    name: "note-drafts",
+    sql: `
+      CREATE TABLE note_drafts (
+        owner_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        dream_id TEXT NOT NULL,
+        draft TEXT NOT NULL,
+        PRIMARY KEY (owner_id, id)
+      );
+      CREATE INDEX note_drafts_dream ON note_drafts (owner_id, dream_id);
+    `,
+  },
 ]
 
 interface EntryColumns {
@@ -756,6 +770,7 @@ const OWNER_TABLES = [
   "replica_settings",
   "training_items",
   "training_meta",
+  "note_drafts",
 ] as const
 
 /** Bind confirmation to the encrypted field versions, original media

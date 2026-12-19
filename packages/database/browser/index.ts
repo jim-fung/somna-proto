@@ -6,8 +6,9 @@
 import type { Dream, SaveInput } from "../../domain/src/dream.ts"
 import { JournalError, isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 import { CALL_TIMEOUT_MS, release, request } from "./connection.ts"
+import type { NoteDraft, NoteDraftRow } from "./protocol.ts"
 
-export { DreamTime, DREAM_PAGE_SIZE, type Chronology } from "./protocol.ts"
+export { DreamTime, DREAM_PAGE_SIZE, type Chronology, NoteDraftRow, type NoteDraft } from "./protocol.ts"
 export type { Dream, SaveInput }
 export { JournalError, isJournalErrorCode }
 export type { JournalErrorCode }
@@ -47,5 +48,21 @@ export const journal = Object.freeze({
   },
   close: async (): Promise<void> => {
     await release()
+  },
+})
+
+/**
+ * Unsaved note drafts of the explore sections, on this phone only. A rejected
+ * promise means the draft was not confirmed; the caller keeps the words in
+ * memory either way. Nothing here is queued or sent anywhere.
+ */
+export const drafts = Object.freeze({
+  list: async (ownerId: string, dreamId: string): Promise<ReadonlyArray<NoteDraftRow>> =>
+    (await request({ type: "draft-list", ownerId, dreamId })) as ReadonlyArray<NoteDraftRow>,
+  put: async (ownerId: string, dreamId: string, key: string, draft: NoteDraft): Promise<void> => {
+    await request({ type: "draft-put", ownerId, dreamId, key, draft })
+  },
+  clear: async (ownerId: string, dreamId: string, key: string): Promise<void> => {
+    await request({ type: "draft-clear", ownerId, dreamId, key })
   },
 })

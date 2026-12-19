@@ -4,6 +4,7 @@ import { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.
 import { ApprovalDecision, ChangePage, Digest, DownloadStep, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
+import { NOTE_LIMITS, NoteKey, WakingFeeling, WAKING_FEELINGS } from "../../domain/src/notes.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 
 export const PROTOCOL = 5
@@ -27,6 +28,25 @@ const VoiceTags = Schema.Array(VoiceTag).pipe(Schema.check(Schema.isMaxLength(DR
 const VoiceMime = Schema.declare(
   (value): value is string => typeof value === "string" && value.startsWith("audio/") && value.length <= 128,
 )
+
+/** One stored note draft: the slot it belongs to, its words, and the stamp it began on. */
+export const NoteDraftRow = Schema.Struct({
+  key: NoteKey,
+  text: Schema.String.pipe(Schema.check(Schema.isMaxLength(NOTE_LIMITS.textMaxLength))),
+  feelings: Schema.Array(WakingFeeling).pipe(Schema.check(Schema.isMaxLength(WAKING_FEELINGS.length))),
+  // The stamp exactly as the section froze it, whatever fields its rule carries.
+  // It is read back by the section's own schema, never by this one.
+  base: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+})
+export type NoteDraftRow = typeof NoteDraftRow.Type
+
+/** What a draft write carries; the key travels beside it and is kept inside the sealed payload. */
+export const NoteDraft = Schema.Struct({
+  text: NoteDraftRow.fields.text,
+  feelings: NoteDraftRow.fields.feelings,
+  base: NoteDraftRow.fields.base,
+})
+export type NoteDraft = typeof NoteDraft.Type
 
 export const VoiceStartSchema = Schema.Struct({
   id: RecordingId,
@@ -138,6 +158,22 @@ export const JournalRequestSchema = Schema.Union([
     records: Schema.Array(TrainingRecord),
     operationId: Schema.optionalKey(OperationId),
   }),
+  Schema.Struct({ ...Header, type: Schema.Literal("draft-list"), ownerId: OwnerIdSchema, dreamId: RecordingId }),
+  Schema.Struct({
+    ...Header,
+    type: Schema.Literal("draft-put"),
+    ownerId: OwnerIdSchema,
+    dreamId: RecordingId,
+    key: NoteKey,
+    draft: NoteDraft,
+  }),
+  Schema.Struct({
+    ...Header,
+    type: Schema.Literal("draft-clear"),
+    ownerId: OwnerIdSchema,
+    dreamId: RecordingId,
+    key: NoteKey,
+  }),
 ])
 
 export type JournalRequest = typeof JournalRequestSchema.Type
@@ -178,6 +214,9 @@ const Result = {
   "training-state": Schema.Struct({ records: Schema.Array(TrainingRecord), pending: Schema.Array(TrainingEdit) }),
   "training-write": Schema.Undefined,
   "training-receive": Schema.Boolean,
+  "draft-list": Schema.Array(NoteDraftRow),
+  "draft-put": Schema.Undefined,
+  "draft-clear": Schema.Undefined,
 } satisfies Record<JournalCommand["type"], Schema.Top>
 
 const Reply = {

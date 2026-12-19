@@ -18,7 +18,8 @@ import type { VoiceApproval, VoiceItem, VoicePatch, VoiceStart } from "../../dom
 import { JournalError } from "./errors.ts"
 import { clockUncertain, retentionNow } from "./retentionClock.ts"
 import { checkpointContent, isUnlocked, unlockContent } from "./content.ts"
-import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type Chronology, type JournalRequest, type JournalResponse } from "./protocol.ts"
+import { JournalRequestSchema, JournalResponseSchema, PROTOCOL, VoicePatchSchema, matches, reply, type Chronology, type JournalRequest, type JournalResponse, type NoteDraft, type NoteDraftRow } from "./protocol.ts"
+import * as drafts from "./draftStore.ts"
 import * as replica from "./replicaStore.ts"
 import * as store from "./store.ts"
 import * as training from "./trainingStore.ts"
@@ -80,6 +81,13 @@ interface TrainingApi {
   readonly state: (ownerId: string) => Attempt<{ records: ReadonlyArray<TrainingRecord>; pending: ReadonlyArray<TrainingEdit> }>
   readonly write: (ownerId: string, items: ReadonlyArray<TrainingItem>, resolve: boolean) => JournalVoid
   readonly receive: (ownerId: string, records: ReadonlyArray<TrainingRecord>, operationId: string | undefined) => Attempt<boolean>
+}
+
+/** Unsaved note drafts of the explore sections. Local only, never queued or sent. */
+interface DraftApi {
+  readonly list: (ownerId: string, dreamId: string) => Attempt<ReadonlyArray<NoteDraftRow>>
+  readonly put: (ownerId: string, dreamId: string, key: string, draft: NoteDraft) => JournalVoid
+  readonly clear: (ownerId: string, dreamId: string, key: string) => JournalVoid
 }
 
 type Runtime = ManagedRuntime.ManagedRuntime<JournalStore, JournalError>
@@ -155,6 +163,7 @@ class JournalStore extends Context.Service<
     readonly voice: VoiceApi
     readonly replica: ReplicaApi
     readonly training: TrainingApi
+    readonly drafts: DraftApi
   }
 >()("somna/database-browser/JournalStore") {
   static readonly layer = Layer.effect(
@@ -243,6 +252,11 @@ class JournalStore extends Context.Service<
           state: (ownerId) => attempt(() => training.state(db, ownerId)),
           write: (ownerId, items, resolve) => attempt(() => training.write(db, epoch, ownerId, items, resolve)).pipe(Effect.asVoid),
           receive: (ownerId, records, operationId) => attempt(() => training.receive(db, epoch, ownerId, records, operationId)),
+        },
+        drafts: {
+          list: (ownerId, dreamId) => attempt(() => drafts.list(db, ownerId, dreamId)),
+          put: (ownerId, dreamId, key, draft) => attempt(() => drafts.put(db, epoch, ownerId, dreamId, key, draft)).pipe(Effect.asVoid),
+          clear: (ownerId, dreamId, key) => attempt(() => drafts.clear(db, epoch, ownerId, dreamId, key)).pipe(Effect.asVoid),
         },
       })
     }),
@@ -352,6 +366,12 @@ const perform = (request: Exclude<JournalRequest, { type: "close" }>): Effect.Ef
         return yield* journal.training.write(request.ownerId, request.items, request.resolve === true)
       case "training-receive":
         return yield* journal.training.receive(request.ownerId, request.records, request.operationId)
+      case "draft-list":
+        return yield* journal.drafts.list(request.ownerId, request.dreamId)
+      case "draft-put":
+        return yield* journal.drafts.put(request.ownerId, request.dreamId, request.key, request.draft)
+      case "draft-clear":
+        return yield* journal.drafts.clear(request.ownerId, request.dreamId, request.key)
     }
   })
 

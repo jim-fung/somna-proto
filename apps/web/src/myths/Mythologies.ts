@@ -23,15 +23,17 @@
  * returning to a dream after editing or comparing it never reopens this
  * section with a stale token.
  */
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Layer, Queue, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import { ArrowLeft, Check, ChevronRight, ExternalLink, Pencil, Trash2 } from "lucide"
 import { Button, ExploreBanner, Icon, MotifGlyph, MotifThumb, Notice, Sheet, Spinner, TextArea, Theme } from "../../../../packages/ui/src/index.ts"
 import { DreamNote, NOTE_LIMITS, NoteKey, prepareNote } from "../../../../packages/domain/src/notes.ts"
+import { NoteDraftRow } from "../../../../packages/database/browser/index.ts"
 import { JournalTag, paragraphs } from "../domain/Dream.ts"
 import { ListDreamNotes } from "../notes/Reflection.ts"
+import { forgetDraft, onDraftWrite, readDrafts, rememberDraft } from "../notes/Drafts.ts"
 import {
   NoteConflict, NoteWriteResult, removeNote, resolveNote, writeNote, SavedNote, type DreamNotes, type NoteStamp
 } from "../notes/Notes.ts"
@@ -43,7 +45,11 @@ import {
 // ---- What is read, and what is kept on screen -------------------------------------------------
 
 type Notes = AsyncResult.AsyncResult<DreamNotes, unknown>
-type At = { readonly model: Model; readonly queries: { readonly notes: Notes } }
+type At = {
+  readonly model: Model
+  readonly queries: { readonly notes: Notes }
+  readonly props: { readonly ownerId: string; readonly dreamId: string }
+}
 
 /**
  * A note as it was read: the revision and time a later write is built on. Null
@@ -81,6 +87,8 @@ const Model = Schema.Struct({
   /** A story; choosing what to compare it with; the two readings; or the connection to what is open. */
   page: Schema.Literals(["reading", "compare", "pair", "connection"]),
   conns: Conns,
+  /** Connections already saved, removed or dropped in this visit: a restore never comes back over them. */
+  spent: Schema.Record(Schema.String, Schema.Boolean),
   busy: Schema.Boolean,
   writing: Schema.NullOr(NoteKey),
   /** The subject whose save was refused because its connection had moved on. */
@@ -89,6 +97,8 @@ const Model = Schema.Struct({
   /** The connection the pending removal is built on: frozen when the question was asked. */
   removing: Stamp,
   word: Word,
+  /** Whether the last draft write or clear reached this phone. */
+  draftKept: Schema.Boolean,
   attempt: Schema.Number
 })
 type Model = typeof Model.Type
@@ -99,6 +109,8 @@ const Message = UiSchema.TaggedEnum({
   Arrived: {},
   /** The other section asked for this one: open it and bring it into view. */
   Called: {},
+  /** Drafts this phone kept from an earlier visit, once the notes could be read. */
+  Restored: { drafts: Schema.Array(NoteDraftRow) },
   PickedMotif: { motif: Motif },
   OpenedStory: { story: StoryId },
   /** From My notes straight into that connection's editor, for a story or a pair. */
@@ -131,7 +143,9 @@ const Message = UiSchema.TaggedEnum({
   /** Re-bases the refused draft on the connection as it is shown now, keeping the words. */
   ClickedKeepDraft: {},
   ClickedRetryLoad: {},
-  ClickedDismiss: {}
+  ClickedDismiss: {},
+  /** Whether the last draft write or clear reached this phone. */
+  DraftKept: { wrote: Schema.Boolean }
 })
 type Message = typeof Message.Type
 
@@ -154,12 +168,14 @@ const init = (): Model => ({
   first: null,
   page: "reading",
   conns: {},
+  spent: {},
   busy: false,
   writing: null,
   stale: null,
   removeOpen: null,
   removing: null,
   word: Word.None(),
+  draftKept: true,
   attempt: 0
 })
 
@@ -178,6 +194,10 @@ const conflictIn = (value: DreamNotes | null, key: NoteKey): NoteConflict | unde
   value?.conflicts.find((conflict) => conflict.key === key)
 const stampOf = (saved: SavedNote | undefined): Stamp =>
   saved === undefined ? null : { version: saved.version, updatedAt: saved.updatedAt }
+
+/** A stamp as it was stored, read by this entry's own rule; anything else comes back as no connection. */
+const storedStamp = (base: Record<string, unknown> | null): Stamp =>
+  Schema.is(Stamp)(base) ? base : null
 
 /**
  * The two readings in the order the person is reading them: the one the
@@ -263,7 +283,9 @@ const redraft = ($: At, key: NoteKey, text: string): Model => {
   const { model } = $
   if (model.busy || model.subject !== key || model.page !== "connection" || loaded($.queries.notes) === null) return model
   const conn = connAt(model, key)
-  return { ...model, conns: { ...model.conns, [key]: { touched: true, text, base: conn.touched ? conn.base : stampAt($, key) } } }
+  const next = { ...model, conns: { ...model.conns, [key]: { touched: true, text, base: conn.touched ? conn.base : stampAt($, key) } } }
+  rememberDraft($.props.ownerId, $.props.dreamId, key, { text, feelings: [] }, next.conns[key].base)
+  return next
 }
 
 // ---- Views ------------------------------------------------------------------------------------
@@ -315,6 +337,11 @@ const notices = (h: H, model: Model) => {
       key !== null && tooLong(connAt(model, key).text)
         ? `Use up to ${NOTE_LIMITS.textMaxLength} characters.`
         : "Write something to keep a connection.",
+      dismiss(h)
+    ] }),
+    // The draft reaches this phone a moment later; when that fails, it is said, but nothing stops.
+    !model.draftKept && Notice(h, { tone: "offline", children: [
+      "A draft couldn't be written to storage just now. It stays in this app, and saving and removing still work.",
       dismiss(h)
     ] })
   ]
@@ -561,15 +588,46 @@ export const Mythologies = Html.component({
   // is chosen once, at mount: later tag changes do not move it.
   init: ($) => ({ ...init(), open: $.props.openAt, filter: startFilter($.props.dreamTags) }),
   // Only when the Logbook asked for this section. A normal link, and every later save, leaves the view where it is.
-  subscriptions: ({ props }) => [
+  // Stored drafts come back once the notes could be read, since restoring builds on them.
+  subscriptions: ({ props, queries }) => [
     props.openAt && Subscription.make("arrive", Stream.make(Message.Arrived())),
     // The other section asked for this one. The key is the prop, so a new value
     // restarts the subscription and it emits once; on mount with "" it emits nothing.
-    Subscription.make("called", props.called, () => props.called === "" ? Stream.empty : Stream.make(Message.Called()))
+    Subscription.make("called", props.called, () => props.called === "" ? Stream.empty : Stream.make(Message.Called())),
+    Subscription.make("drafts", AsyncResult.isSuccess(queries.notes) ? props.ownerId : "", () =>
+      AsyncResult.isSuccess(queries.notes)
+        ? Stream.map(
+          Stream.fromEffect(Effect.promise(() => readDrafts(props.ownerId, props.dreamId))),
+          (stored) => Message.Restored({ drafts: stored }),
+        )
+        : Stream.empty),
+    // A draft write or clear that failed is told here, in this entry's words.
+    Subscription.make("draft-write", "", () =>
+      Stream.callback<typeof Message.Type>(Effect.fnUntraced(function*(queue) {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => onDraftWrite((wrote) => Queue.offerUnsafe(queue, Message.DraftKept({ wrote })))),
+          (stop) => Effect.sync(stop),
+        )
+        yield* Effect.never
+      }))),
   ],
   update: {
     Toggled: ($) => ({ ...$.model, open: !$.model.open, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
     Arrived: ($) => $.set($.model).run(HtmlCommand.scrollIntoView(panel, () => Component.noop, { block: "start" })),
+    // Stored drafts come back under their own key, whichever story the
+    // comparison began from, and only where nothing has happened yet: what the
+    // person typed, saved, removed or dropped in this visit stays as it is.
+    // A stale base is restored as it stands, on a connection waiting to be
+    // sent too: saving such a draft is then refused as stale, and nothing is
+    // written over.
+    Restored: ($, { drafts: stored }) => {
+      let model = $.model
+      for (const draft of stored) {
+        if (subjectOf(draft.key) === undefined || connAt(model, draft.key).touched || model.spent[draft.key]) continue
+        model = { ...model, conns: { ...model.conns, [draft.key]: { touched: true, text: draft.text, base: storedStamp(draft.base) } } }
+      }
+      return model
+    },
     // The other section asked for this one: back to the browse view with the entry open. Every draft and the chosen image stay.
     Called: ($) => $.model.busy ? $.model
       : $.set({ ...$.model, open: true, subject: null, first: null, page: "reading", removeOpen: null, removing: null })
@@ -653,10 +711,14 @@ export const Mythologies = Html.component({
       if (key === null) return rest
       if (outcome === null) return { ...rest, word: Word.Failed() }
       // Saved as written, or cleared: the draft is gone and the connection is what is saved.
-      const done = (word: typeof Word.Type) => ({
-        ...rest, word, stale: null, page: word._tag === "Removed" ? (isPair(key) ? "pair" as const : "reading" as const) : model.page,
-        conns: { ...model.conns, [key]: blank() }
-      })
+      const done = (word: typeof Word.Type) => {
+        forgetDraft($.props.ownerId, $.props.dreamId, key)
+        return {
+          ...rest, word, stale: null, page: word._tag === "Removed" ? (isPair(key) ? "pair" as const : "reading" as const) : model.page,
+          spent: { ...model.spent, [key]: true },
+          conns: { ...model.conns, [key]: blank() }
+        }
+      }
       switch (outcome.status) {
         case "saved": return done(Word.Saved())
         case "cleared": return done(Word.Removed())
@@ -678,11 +740,15 @@ export const Mythologies = Html.component({
     },
     // False: the conflict had changed since it was shown. It is read again before anything is chosen.
     // True: the kept side is this phone's connection now, so a draft still open for it is built,
-    // from here on, on exactly that side — its words stay, and it can be saved.
+    // from here on, on exactly that side — its words stay, it can be saved, and the copy this
+    // phone keeps for a restart is built on that side too.
     Resolved: ($, { ok, key, stamp }) => {
       const { model } = $
       if (!ok) return { ...model, busy: false, word: Word.Failed() }
       const conn = connAt(model, key)
+      if (conn.touched) {
+        rememberDraft($.props.ownerId, $.props.dreamId, key, { text: conn.text, feelings: [] }, stamp)
+      }
       return {
         ...model,
         busy: false,
@@ -695,23 +761,33 @@ export const Mythologies = Html.component({
     ClickedUseSaved: ($) => {
       const { model } = $
       const key = model.stale
-      return key === null || model.busy ? model
-        : { ...model, stale: null, word: Word.None(), conns: { ...model.conns, [key]: blank() } }
+      if (key === null || model.busy) return model
+      forgetDraft($.props.ownerId, $.props.dreamId, key)
+      return {
+        ...model, stale: null, word: Word.None(), spent: { ...model.spent, [key]: true },
+        conns: { ...model.conns, [key]: blank() }
+      }
     },
     // Keeps the refused draft, built from here on the connection as it is shown now. Only ever
     // onto the version on screen, and only when the person asks; the next save is their own act.
+    // The copy this phone keeps for a restart follows.
     ClickedKeepDraft: ($) => {
       const { model } = $
       const key = model.stale
-      return key === null || model.busy ? model
-        : {
-          ...model,
-          conns: { ...model.conns, [key]: { ...connAt(model, key), base: stampAt($, key) } },
-          stale: null, word: Word.None()
-        }
+      if (key === null || model.busy) return model
+      const conn = connAt(model, key)
+      const base = stampAt($, key)
+      rememberDraft($.props.ownerId, $.props.dreamId, key, { text: conn.text, feelings: [] }, base)
+      return {
+        ...model,
+        conns: { ...model.conns, [key]: { ...conn, base } },
+        stale: null, word: Word.None()
+      }
     },
     ClickedRetryLoad: ($) => ({ ...$.model, attempt: $.model.attempt + 1 }),
-    ClickedDismiss: ($) => ({ ...$.model, word: Word.None() })
+    ClickedDismiss: ($) => ({ ...$.model, word: Word.None(), draftKept: true }),
+    // Said in the entry: a draft that did not reach this phone is kept in memory alone.
+    DraftKept: ($, { wrote }) => ({ ...$.model, draftKept: wrote })
   },
   view: (h, model) => {
     const { open, filter, subject } = model

@@ -72,10 +72,12 @@ export async function forgetContent(owner: string) {
 
 // Empty strings remain empty so deadline sweeps can clear suggestions without
 // a decryption pass. Nonempty fields are bound to owner, table, row and column.
-export const seal = async (owner: string, table: Table, id: string, field: string, value: string) =>
+// The table is a plain name here, so a store beside these columns can bind its
+// own rows without taking part in the legacy rewrite above.
+export const seal = async (owner: string, table: string, id: string, field: string, value: string) =>
   value === "" ? "" : encrypt(keyFor(owner), owner, JSON.stringify([table, id, field]), value)
 
-export const unseal = async (owner: string, table: Table, id: string, field: string, value: string) =>
+export const unseal = async (owner: string, table: string, id: string, field: string, value: string) =>
   value === "" ? "" : decrypt(keyFor(owner), owner, JSON.stringify([table, id, field]), value)
 
 export async function readFields<R extends object>(owner: string, table: Table, id: string, row: R): Promise<R> {
