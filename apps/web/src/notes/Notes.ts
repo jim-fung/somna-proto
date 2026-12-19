@@ -240,8 +240,18 @@ export const noteReviews = (records: ReadonlyArray<TrainingRecord>): ReadonlyArr
 
 // ---- Writing ----------------------------------------------------------------------------------
 
-/** What the editor last saw of a note. A save built on anything else is stale. `undefined` means no note existed. */
-export type NoteStamp = { readonly version: number; readonly updatedAt: number } | undefined
+/**
+ * What the editor last saw of a note. A save built on anything else is stale.
+ * `undefined` means no note existed. `chosen` names the side the person picked
+ * in a conflict, and is set only when a draft was re-based on that choice: its
+ * save may follow the choice's acknowledgement, one revision, while this phone
+ * still holds exactly those words.
+ */
+export type NoteStamp = {
+  readonly version: number
+  readonly updatedAt: number
+  readonly chosen?: DreamNote
+} | undefined
 
 export const NoteWriteResult = Schema.Union([
   Schema.Struct({ status: Schema.Literal("saved"), note: SavedNote }),
@@ -262,13 +272,38 @@ const commit = async (ownerId: string, item: TrainingItem, resolve = false): Pro
   changedLocally(ownerId, "training")
 }
 
-/** The note's item as this phone holds it, or undefined when there is none to show. */
-const held = async (ownerId: string, id: string): Promise<TrainingRecord | undefined> =>
-  (await trainingState(ownerId)).records.find((entry) => entry.item.id === id)
+/** The note's item as this phone holds it, and whether a choice made here is still waiting to be sent. */
+const held = async (ownerId: string, id: string): Promise<{ record: TrainingRecord | undefined; resolving: boolean }> => {
+  const state = await trainingState(ownerId)
+  return {
+    record: state.records.find((entry) => entry.item.id === id),
+    resolving: state.pending.some((edit) => edit.item.id === id && edit.resolve)
+  }
+}
 
-/** Whether the note moved on since `base` was read, or is waiting for a choice. */
-const isStale = (record: TrainingRecord | undefined, base: NoteStamp): boolean =>
-  record?.conflict !== undefined || base?.version !== record?.version || base?.updatedAt !== record?.item.updatedAt
+/** Whether the stored item is still, word for word, the note the person chose. */
+const holdsChosen = async (record: TrainingRecord, chosen: DreamNote): Promise<boolean> => {
+  const note = await decodeNote(record.item)
+  return note !== null && note !== "unreadable" && note.id === chosen.id && note.key === chosen.key &&
+    note.dreamId === chosen.dreamId && note.createdAt === chosen.createdAt && note.updatedAt === chosen.updatedAt &&
+    note.text === chosen.text && note.feelings.join() === chosen.feelings.join()
+}
+
+/**
+ * Whether the note moved on since `base` was read, or is waiting for a choice.
+ * An ordinary save rests on the exact revision and time it was read at. A save
+ * on the note a person chose in a conflict may follow that choice's
+ * acknowledgement — one revision at most, and only while this phone still
+ * holds the chosen words. Any other revision, any other write, is stale.
+ */
+const isStale = async (record: TrainingRecord | undefined, base: NoteStamp): Promise<boolean> => {
+  if (record?.conflict !== undefined) return true
+  if (base === undefined) return record !== undefined
+  if (record === undefined) return true
+  const chosen = base.chosen
+  if (chosen === undefined) return base.version !== record.version || base.updatedAt !== record.item.updatedAt
+  return (record.version !== base.version && record.version !== base.version + 1) || !(await holdsChosen(record, chosen))
+}
 
 /** Whether both answers the server holds are clears: nothing of this note is left to keep. */
 const bothCleared = (record: TrainingRecord): boolean =>
@@ -300,16 +335,19 @@ export const writeNote = async (
   const content = prepareNote(input)
   if (content === null) return invalid
   const id = await noteId(dreamId, content.key)
-  const record = await held(ownerId, id)
+  const { record, resolving } = await held(ownerId, id)
   const settled = record !== undefined && bothCleared(record)
-  if (!settled && isStale(record, base)) return stale(record, dreamId)
+  if (!settled && await isStale(record, base)) return stale(record, dreamId)
   const before = record === undefined ? undefined : await decodeNote(record.item)
   if (before === "unreadable") return invalid
   // A note keeps the time it was first written, whatever is changed later.
   const createdAt = before == null ? record?.item.at ?? now : before.createdAt
   const note: DreamNote = { id, dreamId, createdAt, updatedAt: now, ...content }
   if (!Schema.is(DreamNote)(note)) return invalid
-  await commit(ownerId, noteItem(note), settled)
+  // A save while the person's own choice is still queued stands in for it: the
+  // words are written on the side they kept, so the server takes this as the
+  // choice instead of an edit that a waiting conflict would refuse.
+  await commit(ownerId, noteItem(note), settled || resolving)
   return saved(note, record?.version ?? 0)
 }
 
@@ -327,11 +365,11 @@ export const removeNote = async (
   now: number,
 ): Promise<NoteWriteResult> => {
   const id = await noteId(dreamId, key)
-  const record = await held(ownerId, id)
+  const { record, resolving } = await held(ownerId, id)
   if (record === undefined || (record.item.deleted === true && record.conflict === undefined)) return invalid
   if (bothCleared(record)) return { status: "cleared" }
-  if (isStale(record, base)) return stale(record, dreamId)
-  await commit(ownerId, tombstone(record.item, now))
+  if (await isStale(record, base)) return stale(record, dreamId)
+  await commit(ownerId, tombstone(record.item, now), resolving)
   return { status: "cleared" }
 }
 
@@ -348,7 +386,7 @@ const sameSides = (shown: NoteConflict, now: NoteConflict): boolean =>
  */
 export const resolveNote = async (ownerId: string, conflict: NoteConflict, side: "current" | "proposed"): Promise<boolean> => {
   if (conflict.unreadable) return false
-  const record = await held(ownerId, conflict.id)
+  const { record } = await held(ownerId, conflict.id)
   if (record?.conflict === undefined || !sameSides(conflict, await conflictOf(record, conflict.dreamId))) return false
   const chosen = side === "current" ? record.item : record.conflict
   await commit(ownerId, chosen.deleted === true ? tombstone(chosen, chosen.updatedAt) : chosen, true)

@@ -45,8 +45,16 @@ import {
 type Notes = AsyncResult.AsyncResult<DreamNotes, unknown>
 type At = { readonly model: Model; readonly queries: { readonly notes: Notes } }
 
-/** A note as it was read: the revision and time a later write is built on. Null when no note existed. */
-const Stamp = Schema.NullOr(Schema.Struct({ version: Schema.Number, updatedAt: Schema.Number }))
+/**
+ * A note as it was read: the revision and time a later write is built on. Null
+ * when no note existed. `chosen` is the side the person picked in a conflict,
+ * set only when a draft was re-based on that choice.
+ */
+const Stamp = Schema.NullOr(Schema.Struct({
+  version: Schema.Number,
+  updatedAt: Schema.Number,
+  chosen: Schema.optionalKey(DreamNote)
+}))
 type Stamp = typeof Stamp.Type
 const stampArg = (base: Stamp): NoteStamp => base === null ? undefined : base
 
@@ -117,8 +125,11 @@ const Message = UiSchema.TaggedEnum({
   Wrote: { outcome: Schema.NullOr(NoteWriteResult) },
   ClickedKeepCurrent: { key: Schema.String },
   ClickedKeepOther: { key: Schema.String },
-  Resolved: { ok: Schema.Boolean },
+  /** `stamp` is the side as it was shown; null when the choice clears the note. */
+  Resolved: { ok: Schema.Boolean, key: Schema.String, stamp: Stamp },
   ClickedUseSaved: {},
+  /** Re-bases the refused draft on the connection as it is shown now, keeping the words. */
+  ClickedKeepDraft: {},
   ClickedRetryLoad: {},
   ClickedDismiss: {}
 })
@@ -222,6 +233,12 @@ export class RemoveConnection extends Command.Service<RemoveConnection>()("somna
       (outcome) => Message.Wrote({ outcome }))))
 }
 
+/** The stamp of the side the person kept, exactly as it was shown, marked as chosen. Null when the choice clears the note. */
+const chosenStamp = (conflict: NoteConflict, side: "current" | "proposed"): Stamp => {
+  const note = side === "current" ? conflict.current : conflict.proposed
+  return note === null ? null : { version: conflict.version, updatedAt: note.updatedAt, chosen: note }
+}
+
 /** Settles a conflict with the side as displayed: the connection the server keeps, or the one it kept aside. */
 export class ResolveConnection extends Command.Service<ResolveConnection>()("somna/myths/notes/Resolve", {
   args: { ownerId: Schema.String, conflict: NoteConflict, side: Schema.Literals(["current", "proposed"]) },
@@ -234,7 +251,7 @@ export class ResolveConnection extends Command.Service<ResolveConnection>()("som
         onSuccess: (ok: boolean) => ok,
         onFailure: () => false
       }),
-      (ok) => Message.Resolved({ ok }))))
+      (ok) => Message.Resolved({ ok, key: conflict.key, stamp: chosenStamp(conflict, side) }))))
 }
 
 /**
@@ -287,9 +304,11 @@ const notices = (h: H, model: Model) => {
     word === "Failed" && Notice(h, { tone: "error", alert: true, children: [
       "Couldn't save. Your words are still here. Try again.", dismiss(h)
     ] }),
-    // Nothing was written over. A draft stays until the person decides what to do with it.
+    // Nothing was written over. A draft stays until the person decides what to do with it:
+    // kept on the connection as shown now, or dropped for the saved one.
     word === "Stale" && Notice(h, { tone: "offline", children: [
       "This connection changed on another device. Nothing was written over, and any draft of yours is still here.",
+      Button(h, { size: "sm", variant: "quiet", disabled: locked, onPress: Message.ClickedKeepDraft() }).children("Keep my draft"),
       Button(h, { size: "sm", variant: "quiet", disabled: locked, onPress: Message.ClickedUseSaved() }).children("Use the saved connection")
     ] }),
     word === "Invalid" && Notice(h, { tone: "error", alert: true, children: [
@@ -658,13 +677,38 @@ export const Mythologies = Html.component({
         : $.set({ ...$.model, busy: true, word: Word.None() }).run(ResolveConnection.make({ ownerId: $.props.ownerId, conflict, side: "proposed" }))
     },
     // False: the conflict had changed since it was shown. It is read again before anything is chosen.
-    Resolved: ($, { ok }) => ({ ...$.model, busy: false, word: ok ? Word.Resolved() : Word.Failed() }),
+    // True: the kept side is this phone's connection now, so a draft still open for it is built,
+    // from here on, on exactly that side — its words stay, and it can be saved.
+    Resolved: ($, { ok, key, stamp }) => {
+      const { model } = $
+      if (!ok) return { ...model, busy: false, word: Word.Failed() }
+      const conn = connAt(model, key)
+      return {
+        ...model,
+        busy: false,
+        word: Word.Resolved(),
+        conns: conn.touched ? { ...model.conns, [key]: { ...conn, base: stamp } } : model.conns,
+        stale: model.stale === key ? null : model.stale
+      }
+    },
     // Drops the stale draft, whichever subject is open now.
     ClickedUseSaved: ($) => {
       const { model } = $
       const key = model.stale
       return key === null || model.busy ? model
         : { ...model, stale: null, word: Word.None(), conns: { ...model.conns, [key]: blank() } }
+    },
+    // Keeps the refused draft, built from here on the connection as it is shown now. Only ever
+    // onto the version on screen, and only when the person asks; the next save is their own act.
+    ClickedKeepDraft: ($) => {
+      const { model } = $
+      const key = model.stale
+      return key === null || model.busy ? model
+        : {
+          ...model,
+          conns: { ...model.conns, [key]: { ...connAt(model, key), base: stampAt($, key) } },
+          stale: null, word: Word.None()
+        }
     },
     ClickedRetryLoad: ($) => ({ ...$.model, attempt: $.model.attempt + 1 }),
     ClickedDismiss: ($) => ({ ...$.model, word: Word.None() })
