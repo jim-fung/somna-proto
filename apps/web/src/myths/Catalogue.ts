@@ -74,13 +74,13 @@ export type Story = typeof Story.Type
 const STORY_ENTRIES = {
   "shipwrecked-sailor": {
     title: "The Shipwrecked Sailor",
-    place: "Ancient Egypt",
-    sub: "A stranger on an island",
+    place: "Middle Kingdom Egypt · A sailor’s tale",
+    sub: "A question on the island",
     motifs: ["boat", "shore"],
-    copy: "A sailor survives a wreck when a wave carries him to an island. Alone at first, he later meets an enormous serpent who welcomes him as a guest.",
-    prompt: "What sort of welcome, if any, does your dream bring to mind?",
-    short: "A wreck leaves a sailor on an island. An unexpected host offers shelter.",
-    ref: "Papyrus Hermitage 1115, lines 38–44. See also the introduction to Pereira and Rocha da Silva’s 2023 Portuguese edition, pp. 6–7.",
+    copy: "A wave washes a sailor onto an island. When the ground shakes, he thinks another wave is coming. Instead, a great serpent approaches. It demands to know who brought him there and threatens him if he won’t answer. Once it hears his story, it tells him a ship from home will come.",
+    prompt: "Did anything in your dream turn out differently from how it first appeared?",
+    short: "A sailor mistakes the sound of a serpent for another wave. The creature that frightens him later brings news of home.",
+    ref: "Papyrus Hermitage 1115, lines 38–44, 56–73 and 108–121. O Conto do Náufrago (2023), pp. 18–19, 22–24 and 30–31. Portuguese translation and notes by Ronaldo Gurgel Pereira, introduction by Thais Rocha da Silva and Pereira.",
     url: "https://research.unl.pt/ws/portalfiles/portal/75853005/2023_Conto_do_Naufrago.pdf#page=18"
   },
   odyssey: {
