@@ -773,8 +773,9 @@ const OWNER_TABLES = [
   "note_drafts",
 ] as const
 
-/** Bind confirmation to the encrypted field versions, original media
- * and queued work. Only counts and a digest leave the database worker. */
+/** Bind confirmation to the encrypted field versions, original media,
+ * queued work and the phone's note drafts. Only counts and a digest
+ * leave the database worker. */
 export async function clearPreview(db: Executor, ownerId: string) {
   const changes = await db.all(
     `SELECT q.id, q.operation_id, e.wipe_pending FROM replica_outbox q
@@ -790,6 +791,9 @@ export async function clearPreview(db: Executor, ownerId: string) {
      WHERE r.owner_id = ? AND (r.state = 'draft' OR (r.chunks > 0 AND
        (COALESCE(e.ready, 0) = 0 OR l.audio_expired = 1)))
      ORDER BY r.id`, ownerId)
+  // Sealed as stored, so words changed since the preview break the token.
+  const noteDrafts: Array<{ id: string; draft: string }> = await db.all(
+    "SELECT id, draft FROM note_drafts WHERE owner_id = ? ORDER BY id", ownerId)
   // An unrelated outbox edit cannot replace an expired cloud copy.
   const localFields: Array<{ id: string; transcript: string; tone: string }> = await db.all(
     `SELECT l.dream_id AS id, v.expires_at, v.transcript, v.tone FROM dream_voice_life l
@@ -804,13 +808,13 @@ export async function clearPreview(db: Executor, ownerId: string) {
   }
   const pending = new Set(changes.map(row => row.id))
   for (const row of audio) if (row.state === "kept" && row.audio_expired !== 1) pending.add(row.id)
-  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, changes, training, audio, localFields]))
+  const bytes = new TextEncoder().encode(JSON.stringify([ownerId, changes, training, audio, localFields, noteDrafts]))
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
   return {
     token: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
     pending: pending.size + training.length,
     wipes: changes.filter(row => row.wipe_pending === 1).length,
-    drafts: audio.filter(row => row.state === "draft").length,
+    drafts: audio.filter(row => row.state === "draft").length + noteDrafts.length,
     originals: audio.filter(row => row.state === "kept" && row.original !== 0 && row.audio_expired !== 1).length,
     expiredOriginals: audio.filter(row => row.state === "kept" && row.original !== 0 && row.audio_expired === 1).length,
     downloads: audio.filter(row => row.state === "kept" && row.original === 0).length,
