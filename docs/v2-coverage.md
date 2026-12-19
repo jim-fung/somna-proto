@@ -1,12 +1,12 @@
 # Somna V2 coverage · 19 December 2026
 
-**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. Testing on phones and editorial review of the 14 stories remain open.**
+**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. All 14 stories have been revised. Eleven are available. Three await cultural review. Phone trials and final publication decisions remain open.**
 
 | Area | Verified locally | Still open |
 | --- | --- | --- |
 | [Notes](../apps/web/src/notes/Notes.ts) | Saving after a conflict, encrypted draft recovery, purge and clear preview | Sync and conflict handling between two physical devices |
 | [Self-reflection](../apps/web/src/notes/Reflection.ts) | Personal and Jungian prompts, feelings, handoff to the library | Installed app suspension and restart |
-| [World Mythologies](../apps/web/src/myths/Mythologies.ts) | Offline browsing, story and pair notes, source link privacy | Product owners’ review of wording, sources and cultural framing |
+| [World Mythologies](../apps/web/src/myths/Mythologies.ts) | Offline browsing, story and pair notes, source link privacy | Cultural consultation, permissions review and product owner sign-off |
 | [Logbook](../apps/web/src/pages/LogbookPage.ts) | Conflict links, loading, failure, search and paging | Navigation on a phone |
 | [Motif art](../packages/ui/src/MotifArt.ts) | Three themes, narrow layout, enlarged text, virtual screen reader | Native screen readers and phone text scaling |
 
@@ -41,7 +41,7 @@ Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic acc
 
 **Self-reflection and the Jungian lens.** Six prompts in two layers: waking feelings, day residue and associations first, then an optional Jungian lens — shadow, archetypes and ancestry — opened only on request. The waking prompt offers four feelings (Calm, Uneasy, Curious, Awe) to choose alongside words. Every prompt keeps its own draft and its own base stamp, frozen when the draft began, so a save built on a note that has moved on is refused rather than written over, and the person's draft survives. A conflict on a reflection prompt is settled where it was written; a conflict on a story connection is left to World Mythologies. A button hands over to the sibling section, which the dream page opens.
 
-**World Mythologies.** A catalogue kept on the phone, so browsing and reading work offline: 14 curated stories under 6 images (boat, shore, birds, water, flying, fire). A story is retold in the app's own words with its citation, and its link to the passage online opens only when the reader asks, carrying nothing but the address. A story can be read alone or compared with another story that shares an image — and when none does, every other story is offered; either the single story or the pair can carry one personal connection per dream, written under a canonical key, so a comparison begun from either story is the same note. The question comes from the story or the pair and assumes nothing about the dream; nothing here interprets it.
+**World Mythologies.** The app stores the readings and citations locally. Choose an image to browse. A comparison offers other available stories with an image in common. If none share one, the reader can choose any other available story. These are navigation choices. They do not imply shared beliefs or assign a meaning to the dream. The selected image appears on browse rows. Comparison choices show a shared image where possible. One note belongs to each story or unordered pair per dream.
 
 **Logbook marker.** The Logbook lists both sections as entries that open on a saved dream the reader chooses; the address carries only the opaque dream id and the section word, never note content. An entry whose dream holds a note with two versions shows one line saying so, with a link to the section — Self-reflection for a prompt, World Mythologies for a story or a pair — where the choice is made.
 
@@ -51,32 +51,54 @@ Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic acc
 
 ## Library
 
-The catalogue holds 14 stories under 6 images. The retellings are this app's own words, written from the translations named below; each source link was fetched with a web tool when its entry was written and again by an independent checker; no person has reviewed the entries, and none of it was done in a browser. The wording, the sources and the cultural framing of every entry have not yet been reviewed by the product owners. Two entries name modern works rather than public-domain editions — The Epic of Gilgamesh (Maureen Gallery Kovacs's translation) and The Shipwrecked Sailor (a 2023 Portuguese edition) — and how they are relied on is part of that review.
+### Editorial pass on 19 December 2026
 
-| Story | People or tradition | Source |
-| --- | --- | --- |
-| The Shipwrecked Sailor | Ancient Egypt | Papyrus Hermitage 1115, lines 38–44; see also the introduction to Pereira and Rocha da Silva's 2023 Portuguese edition. |
-| The Odyssey | Ancient Greece | Homer, Odyssey, Book 13, lines 93–125; English translation by A. T. Murray, Perseus Digital Library. |
-| The Epic of Gilgamesh | Ancient Mesopotamia | Tablet XI, flood account; English translation by Maureen Gallery Kovacs. |
-| Manu and the Fish | Vedic India, as recorded in the Śatapatha Brāhmaṇa | Kanda I, Adhyāya 8, Brāhmaṇa 1, paragraphs 1–6; English translation by Julius Eggeling, Sacred Books of the East, vol. 12, Part 1 (Oxford, 1885). |
-| The Mahājanaka Jātaka | Buddhist (Pāli tradition), India, as recorded in the Jātaka collection | The Jātaka, or Stories of the Buddha's Former Births, vol. VI, ed. E. B. Cowell, translated by E. B. Cowell and W. H. D. Rouse (Cambridge University Press, 1907), No. 539. |
-| The Flight from Yomi | Japan, as recorded in the Kojiki (712) | Part II, "The Land of Hades"; English translation by Basil Hall Chamberlain, 1882. |
-| The Crossing from Tulan | K'iche' Maya, Guatemala, as recorded in the Popol Vuh | The migration of the ancestors from Tulan (K'iche' text, Part 3 in modern editions); English rendering followed: Lewis Spence, The Popol Vuh (London: David Nutt, 1908). |
-| The Shipwrecked Servant | Han Chinese, China, as recorded by E. T. C. Werner | Werner, Myths and Legends of China (London: George G. Harrap & Co., 1922), Chapter VII; the tale is Werner's own retelling, and he names no Chinese source for it. |
-| Daedalus and Icarus | Greek myth, as retold by the Roman poet Ovid, Imperial Rome | Ovid, Metamorphoses, Book 8, lines 183–235; Brookes More, Ed. (Boston, 1922), Perseus Digital Library. |
-| The Voyage of Bran | Medieval Irish, Ireland, as recorded in the Book of the Dun Cow (c. 1100) | Kuno Meyer (ed. and trans.), The Voyage of Bran Son of Febal to the Land of the Living, vol. 1, Grimm Library no. 4 (London: David Nutt, 1895). |
-| Māui Fishes Up the Land | Māori, New Zealand, as recorded by Sir George Grey in Polynesian Mythology (1855) | Grey, Polynesian Mythology and Ancient Traditional History of the New Zealand Race (London: John Murray, 1855), "The Legend of Maui". |
-| The Water-Bird | Yoruba, Nigeria, as recorded by M. I. Ogumefu | Ogumefu, Yoruba Legends (London: The Sheldon Press, 1929), chapter XIII, "The Water-Bird". |
-| Sedna and the Fulmar | Inuit, Cumberland Sound and Davis Strait, Baffin Island (Nunavut, Canada), as recorded by Franz Boas in 1888 | Boas, "The Central Eskimo", in Sixth Annual Report of the Bureau of Ethnology, Washington, 1888, pp. 583–585. |
-| Hræsvelgr | Norse, Iceland, as recorded in the Prose Edda (thirteenth century) | Snorri Sturluson, The Prose Edda, Gylfaginning, section XVIII; English translation by Arthur Gilchrist Brodeur, The American-Scandinavian Foundation, New York, 1916. |
+The [catalogue](../apps/web/src/myths/Catalogue.ts) keeps all 14 original IDs, titles and motif assignments. The [reader](../apps/web/src/myths/Mythologies.ts) offers 11 stories for new connections. The three held entries are still in the distributed catalogue, so the hold controls what the interface displays. If a rights or community decision requires removing prose from the bundle, keep the IDs, titles and note access independently of that prose.
 
-The stories from living oral traditions — Māori, Yoruba, K'iche' Maya and the Inuit accounts — carry recorded, outsider versions of material whose tellers and communities are alive today. They deserve the closest reading in the review.
+Titles below link to the cited editions. Somna uses its own English wording for full readings and comparisons. A citation identifies the version used. It does not imply endorsement.
+
+| Reading | In reader | Source and locator | Editorial decision |
+| --- | --- | --- | --- |
+| [The Shipwrecked Sailor](https://research.unl.pt/ws/portalfiles/portal/75853005/2023_Conto_do_Naufrago.pdf#page=18) | Available | Papyrus Hermitage 1115, lines 38–44, 56–73 and 108–121. O Conto do Náufrago (2023), pp. 18–19, 22–24 and 30–31. Portuguese translation and notes by Ronaldo Gurgel Pereira, introduction by Thais Rocha da Silva and Pereira. | Contrast the first threat and later reassurance. Include the encounter beyond the wreck. |
+| [The Odyssey](https://beta.perseus.tufts.edu/urn:cts:greekLit:tlg0012.tlg002.perseus-eng3:13.93/) | Available | Homer, Odyssey, Book 13, lines 93–125, especially 113–125. English translation by A. T. Murray. Perseus Digital Library. | Separate the sleeping passenger on the sand from the gifts at the tree. |
+| [The Epic of Gilgamesh](https://www.sjsu.edu/people/cynthia.rostankowski/courses/HUM177AF17/Lecture%2001%20Epic%20of%20Gilgamesh%20-%20Tablet%20XI.pdf#page=3) | Available | Epic of Gilgamesh, Tablet XI, flood account. Utanapishtim tells Gilgamesh his story. English translation by Maureen Gallery Kovacs, electronic edition by Wolf Carnahan (1998), PDF p. 3. | Identify Utanapishtim as the narrator of the flood episode. |
+| [Manu and the Fish](https://www.wisdomlib.org/hinduism/book/satapatha-brahmana-english/d/doc63144.html) | Available | Śatapatha Brāhmaṇa 1.8.1.1–6. Julius Eggeling, trans., Sacred Books of the East, vol. XII, Part I (Oxford, 1882). The fish in this passage of the Vedic ritual text goes unnamed. | Place growth before the move to sea. Correct Part I to 1882. |
+| [The Mahājanaka Jātaka](https://vellumandveil.com/buddhism/the-jataka-6/no-539) | Available | Mahājanaka-Jātaka, no. 539, The Jātaka, vol. VI, pp. 22–24. E. B. Cowell and W. H. D. Rouse (1907). This episode ends before the question of who will rule Mithilā is settled. | Keep Maṇimekhalā’s question about effort and the prince’s answer. End in the mango grove. |
+| [The Flight from Yomi](https://en.wikisource.org/wiki/Kojiki_%28Chamberlain%2C_1882%29/Section_9) | Available | Kojiki (Records of Ancient Matters), §IX, “The Land of Hades”, translated by Basil Hall Chamberlain (1882). The heading uses Chamberlain’s term for Yomi. | Restore Izanami’s request and the exchange across the boulder. |
+| [The Crossing from Tulan](https://www.mesoweb.com/publications/Christenson/PopolVuh.pdf#page=206) | Held | Popol Wuj, K’iche’ Maya sacred history. Allen J. Christenson, Popol Vuh, Mesoweb edition (2007), pp. 195–199 and 206. Compare Luis Enrique Sam Colop’s annotated Spanish translation, PDF p. 150, note 243. | Use a direct translation and preserve uncertainty about the crossing. |
+| [The Shipwrecked Servant](https://www.gutenberg.org/cache/epub/15250/pg15250-images.html#d0e3526) | Available | E. T. C. Werner, Myths and Legends of China (1922), ch. VII, “The Shipwrecked Servant” and “A Battle and its Results”, pp. 214–216. Werner names no source for this particular episode. His Lan Ts’ai-ho and Ts’ao Kuo-chiu appear here as Lan Caihe and Cao Guojiu. | Follow the messenger and battle in Werner’s telling. |
+| [Daedalus and Icarus](https://www.perseus.tufts.edu/hopper/text?doc=Perseus%3Atext%3A1999.02.0028%3Abook%3D8%3Acard%3D183) | Available | Ovid, Metamorphoses 8.183–235 (Latin line numbers). English translation by Brookes More (1922). Perseus Digital Library. | Keep both hazards and the boy’s delight in flight. |
+| [The Voyage of Bran](https://iso.ucc.ie/Immram-brain/Immram-brain-text.html#Section_32) | Available | Immram Brain, edited and translated by Kuno Meyer, The Voyage of Bran Son of Febal, vol. 1 (1895), §§7, 30–34. The woman’s song and the meeting at sea come from different parts of the tale. | Use Meyer’s edition. The surviving Dun Cow fragment starts at §62. |
+| [Māui Fishes Up the Land](https://archive.org/details/polynesianmythol00grey/page/39/mode/1up) | Held | One telling published in English by George Grey in Polynesian Mythology (1855), “The Legend of Maui”, pp. 39–45. Māori accounts of the land and the canoe vary by region. | Restore the offering and the movement of the fish. |
+| [The Water-Bird](https://vellumandveil.com/african-traditions/yl/xiii-the-water-bird) | Available | M. I. Ogumefu, Yoruba Legends (1929), ch. XIII, “The Water-Bird”, pp. 20–21. This English collection names no individual teller here. Its preface judges stories by a Christian standard. | Keep the water-rat’s advice and the joke about standing on one leg. |
+| [Sedna and the Fulmar](https://www.gutenberg.org/files/42084/42084-h/42084-h.htm#social_religion_sedna) | Held | Franz Boas, “Sedna and the Fulmar” (1888), pp. 583–585, first prose account. Boas credits the Oqomiut and Akudnirmiut, in his spelling. This excerpt stops at the return to shore. The song that follows tells a different ending. | Name Sedna and her request. End the episode on land. Remove the suggestion that she chose to let go. |
+| [Hræsvelgr](https://en.wikisource.org/wiki/Page:The_Prose_Edda_%281916_translation_by_Arthur_Gilchrist_Brodeur%29.pdf/64) | Available | Snorri Sturluson, Prose Edda, Gylfaginning XVIII, translated by Arthur Gilchrist Brodeur (1916), p. 32. Hárr answers Gangleri in prose and then quotes a verse. | Keep the question about wind and Hárr’s answer. |
+
+### What remains open
+
+Invite compensated reviewers familiar with each specific tradition. Share the draft wording, short comparison, source, image labels, prompt and content notice without journal material. Ask whether the passage belongs in a dream journal at all and whether pairing it by image changes its meaning. Record the version, date, feedback, disagreements, requested attribution, scope of permission and product owner decision before changing a hold. No external review or permission has been recorded here.
+
+- **K’iche’ Maya.** Check naming, place names, the relation between the fire and crossing scenes and the use of sacred history in a personal comparison. Consult [Sam Colop’s annotated translation, note 243](https://popol-mayab.org/wp-content/uploads/2018/10/popol-wuj-kaxlan-tzij.pdf#page=150) and [the Newberry manuscript guide](https://www.newberry.org/collection/research-guide/popol-vuh). [Spence describes his secondary sources](https://www.gutenberg.org/cache/epub/56550/pg56550-images.html#pb9).
+- **Māori.** Check the regional scope, the offering and the relationship to Te Ika-a-Māui. Distinguish [other tellings and local associations](https://teara.govt.nz/en/whenua-how-the-land-was-shaped/page-2) from Grey’s English version. [Te Rangikāheke’s contribution to Grey’s collections](https://teara.govt.nz/en/biographies/1t66/te-rangikaheke-wiremu-maihi) alone cannot establish the teller of this passage.
+- **Inuit.** Ask about regional naming, the choice of episode, family violence and whether to include a comparison. The first prose account appears in Boas, *The Central Eskimo* (1888). Keep [Peter Irniq’s account of Nuliajuk](https://www.historymuseum.ca/wp-content/uploads/2020/06/Nuliajuk-EN.pdf) distinct.
+- **Yorùbá.** Check voice, animal names and humour. Discuss the [collection’s preface](https://sacred-texts.com/book/yoruba-legends/preface) alongside [Oyinkan Alade-Belo on oral performance](https://yorubatales.com/about/). Revisit inclusion if feedback calls for a pause.
+
+**Publication record.** The sailor’s [journal page](https://revistas.usp.br/revhistoria/pt_BR/article/view/203376) displays both CC BY-NC 4.0 and CC BY 4.0 language. The [Kovacs translation](https://iucat.iu.edu/catalog/4158489) is a modern edition. These sources are linked, with attribution. Their files are not packaged with Somna. Clarify reuse terms before reproducing translated wording or bundling a source. No permission is inferred from online availability.
+
+**Future additions.** Seven of the 11 available stories currently use Boat. Seek a wider range of landscapes, relationships and experiences for the next collection. Assign new IDs only. For changes to an existing story, preserve its ID and both directions of every comparison.
+
+### Checks after the editorial changes
+
+- Typecheck and production build passed after each story. All original IDs and 91 possible unordered keys still resolve in both directions. The review holds leave 40 distinct reachable pairs, including the fallback choices for the sole available Fire story.
+- A separate synthetic journal created on `d5728e3` retained a saved Sedna connection, a Māui draft and a Sedna–Odyssey draft through the browser update. Each remained accessible offline under **My notes**. Reopening the dream and reading showed no held text.
+- On `ee700e7`, headless Chrome Canary checked all 11 available readings and 40 possible comparisons offline. Content disclosures opened by keyboard, protected the passages before opening and showed notices again when revisiting. Source details remained independently available. The filter images, comparison images and enlarged layout were checked at 320 CSS pixels and 200% root text size.
+- Three previous Sacred Texts destinations returned HTTP 403 to Canary. Their replacement chapters opened in Canary. An isolated run intercepted all 11 public source clicks and confirmed the expected GET destination, with no request body, opener or referrer. Link behaviour on a physical phone remains unverified.
 
 ## Conditions before wider use
 
 The [V1 conditions](v1-coverage.md) still apply. V2 also needs the following checks.
 
-1. **Review the library.** Have the product owners review the wording, the sources and the cultural framing of every story, especially those from living oral traditions named above, and settle how the two modern citations are used. Adding or changing a story's wording never changes its id, so stored notes survive a review.
+1. **Review the library.** Complete the consultations and publication decisions above. Confirm the final wording with the product owners, then recheck both reading lengths, disclosures and saved connections.
 2. **Try the installed app on iPhone and Android.** Exercise writing, removing, revisiting, offline reading and source links. Check recovery after backgrounding, closing and reopening the app.
 3. **Repeat conflicts on separate phones.** Edit the same note offline on each phone, reconnect, follow the marker and settle the conflict. Repeat with one side deleted and verify the outcome on both phones.
 4. **Check native accessibility.** Confirm VoiceOver and TalkBack announce the saved state and skip decorative art. Check titles, contrast and controls at large system text sizes.
