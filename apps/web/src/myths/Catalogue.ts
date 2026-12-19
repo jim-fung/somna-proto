@@ -195,14 +195,14 @@ const STORY_ENTRIES = {
   },
   "water-bird": {
     title: "The Water-Bird",
-    place: "Yoruba, Nigeria, as recorded by M. I. Ogumefu",
-    sub: "Hiding one leg from the crabs",
+    place: "Yorùbá folktale · Nigeria · Ogumefu’s English collection",
+    sub: "Why the bird stands on one leg",
     motifs: ["birds", "water"],
-    copy: "A water-bird swallows the king of the crabs, and the crab tribe swears revenge: the bird's legs are pink, so it can always be found, and those legs will be taken. A water-rat overhears the plot and shares a trick — hold one leg tucked away. When the crabs pass, they see only a tall, one-legged stranger, and leave him alone.",
-    prompt: "Was there anything in your dream you kept out of sight, and who, if anyone, noticed it?",
-    short: "A bird hides half of itself to survive its enemies. The crabs look at a one-legged stranger and walk on.",
-    ref: "M. I. Ogumefu, Yoruba Legends (London: The Sheldon Press, 1929), chapter XIII, \"The Water-Bird\", pp. 20–21.",
-    url: "https://sacred-texts.com/book/yoruba-legends/xiii-the-water-bird"
+    copy: "Why does the water-bird stand on one leg? It swallowed the king of the crabs. The crabs plan to seize the bird by its pink legs. A water-rat overhears and suggests a trick. The bird tucks one leg away. The crabs look up at a very tall bird with one leg and walk right past.",
+    prompt: "Did anything in your dream make you look twice?",
+    short: "The crabs know their enemy by its pink legs. On a water-rat’s advice the bird tucks one away, and the crabs pass it by.",
+    ref: "M. I. Ogumefu, Yoruba Legends (1929), ch. XIII, “The Water-Bird”, pp. 20–21. This English collection names no individual teller here. Its preface judges stories by a Christian standard.",
+    url: "https://vellumandveil.com/african-traditions/yl/xiii-the-water-bird"
   },
   "sedna-and-the-fulmar": {
     title: "Sedna and the Fulmar",
