@@ -1,6 +1,6 @@
 # Somna V2 coverage · 19 December 2026
 
-**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. All 14 stories have been revised. Eleven are available. Three await cultural review. Phone trials and final publication decisions remain open.**
+**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. The library has 15 stories, including 12 available to readers. Three await cultural review. Phone trials and final publication decisions remain open.**
 
 | Area | Verified locally | Still open |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic acc
 
 ### Editorial pass on 19 December 2026
 
-The [catalogue](../apps/web/src/myths/Catalogue.ts) keeps all 14 original IDs, titles and motif assignments. The [reader](../apps/web/src/myths/Mythologies.ts) offers 11 stories for new connections. The three held entries are still in the distributed catalogue, so the hold controls what the interface displays. If a rights or community decision requires removing prose from the bundle, keep the IDs, titles and note access independently of that prose.
+The [catalogue](../apps/web/src/myths/Catalogue.ts) keeps all 14 original IDs, titles and motif assignments. The [reader](../apps/web/src/myths/Mythologies.ts) offers 12 stories for new connections. The three held entries are still in the distributed catalogue, so the hold controls what the interface displays. If a rights or community decision requires removing prose from the bundle, keep the IDs, titles and note access independently of that prose.
 
 Titles below link to the cited editions. Somna uses its own English wording for full readings and comparisons. A citation identifies the version used. It does not imply endorsement.
 
@@ -75,6 +75,7 @@ Titles below link to the cited editions. Somna uses its own English wording for 
 | [The Water-Bird](https://vellumandveil.com/african-traditions/yl/xiii-the-water-bird) | Available | M. I. Ogumefu, Yoruba Legends (1929), ch. XIII, “The Water-Bird”, pp. 20–21. This English collection names no individual teller here. Its preface judges stories by a Christian standard. | Keep the water-rat’s advice and the joke about standing on one leg. |
 | [Sedna and the Fulmar](https://www.gutenberg.org/files/42084/42084-h/42084-h.htm#social_religion_sedna) | Held | Franz Boas, “Sedna and the Fulmar” (1888), pp. 583–585, first prose account. Boas credits the Oqomiut and Akudnirmiut, in his spelling. This excerpt stops at the return to shore. The song that follows tells a different ending. | Name Sedna and her request. End the episode on land. Remove the suggestion that she chose to let go. |
 | [Hræsvelgr](https://en.wikisource.org/wiki/Page:The_Prose_Edda_%281916_translation_by_Arthur_Gilchrist_Brodeur%29.pdf/64) | Available | Snorri Sturluson, Prose Edda, Gylfaginning XVIII, translated by Arthur Gilchrist Brodeur (1916), p. 32. Hárr answers Gangleri in prose and then quotes a verse. | Keep the question about wind and Hárr’s answer. |
+| [Prometheus and the Fire](https://beta.perseus.tufts.edu/urn:cts:greekLit:tlg0020.tlg002.perseus-eng2:42/) | Available | Hesiod, Works and Days 47–52. Hugh G. Evelyn-White (1914), Perseus passage beginning at line 42. | Keep the two acts of concealment distinct. Zeus hides fire from people. Prometheus carries it back inside a fennel stalk. |
 
 ### What remains open
 
@@ -87,14 +88,22 @@ Invite compensated reviewers familiar with each specific tradition. Share the dr
 
 **Publication record.** The sailor’s [journal page](https://revistas.usp.br/revhistoria/pt_BR/article/view/203376) displays both CC BY-NC 4.0 and CC BY 4.0 language. The [Kovacs translation](https://iucat.iu.edu/catalog/4158489) is a modern edition. These sources are linked, with attribution. Their files are not packaged with Somna. Clarify reuse terms before reproducing translated wording or bundling a source. No permission is inferred from online availability.
 
-**Future additions.** Seven of the 11 available stories currently use Boat. Seek a wider range of landscapes, relationships and experiences for the next collection. Assign new IDs only. For changes to an existing story, preserve its ID and both directions of every comparison.
+**Future additions.** Seven of the 12 available stories currently use Boat. Seek a wider range of landscapes, relationships and experiences for the next collection. Assign new IDs only. For changes to an existing story, preserve its ID and both directions of every comparison.
 
-### Checks after the editorial changes
+### Checks on the original 14 stories
 
-- Typecheck and production build passed after each story. All original IDs and 91 possible unordered keys still resolve in both directions. The review holds leave 40 distinct reachable pairs, including the fallback choices for the sole available Fire story.
+- Typecheck and production build passed after each story. All original IDs and 91 possible unordered keys still resolve in both directions. At that point the review holds left 40 distinct reachable pairs, including the fallback choices for the sole available Fire story.
 - A separate synthetic journal created on `d5728e3` retained a saved Sedna connection, a Māui draft and a Sedna–Odyssey draft through the browser update. Each remained accessible offline under **My notes**. Reopening the dream and reading showed no held text.
 - On `ee700e7`, headless Chrome Canary checked all 11 available readings and 40 possible comparisons offline. Content disclosures opened by keyboard, protected the passages before opening and showed notices again when revisiting. Source details remained independently available. The filter images, comparison images and enlarged layout were checked at 320 CSS pixels and 200% root text size.
 - Three previous Sacred Texts destinations returned HTTP 403 to Canary. Their replacement chapters opened in Canary. An isolated run intercepted all 11 public source clicks and confirmed the expected GET destination, with no request body, opener or referrer. Link behaviour on a physical phone remains unverified.
+
+### Adding a second Fire reading
+
+*Prometheus and the Fire* joins *The Flight from Yomi*. Every filter now offers at least two readings. Compare offers 31 distinct pairs with a shared image. The ten previous fallback choices from Yomi no longer appear in Compare. Existing notes and unfinished pair drafts remain accessible under **My notes**.
+
+- All 14 original entries were unchanged. All 105 unordered pair keys, including the original 91, resolved in both directions.
+- In headless Chrome Canary, a synthetic journal upgraded from `6caabb8` reopened a saved Yomi–Gilgamesh note and an unfinished Yomi–Odyssey draft offline. Starting the new Fire comparison in reverse order reopened the same draft. Saving it produced one entry.
+- At 320 CSS pixels and 200% root text, the new reading, list and comparison fit without horizontal overflow. The Perseus page opened separately in Canary. An intercepted source click sent only the citation URL in a GET with no body or referrer. The new tab had no opener.
 
 ## Conditions before wider use
 

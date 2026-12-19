@@ -42,7 +42,8 @@ export const STORY_IDS = [
   "maui-fishes-up-the-land",
   "water-bird",
   "sedna-and-the-fulmar",
-  "hraesvelg"
+  "hraesvelg",
+  "prometheus-and-the-fire"
 ] as const
 export const StoryId = Schema.Literals(STORY_IDS)
 export type StoryId = typeof StoryId.Type
@@ -241,6 +242,18 @@ const STORY_ENTRIES = {
     ref: "Snorri Sturluson, Prose Edda, Gylfaginning XVIII, translated by Arthur Gilchrist Brodeur (1916), p. 32. Hárr answers Gangleri in prose and then quotes a verse.",
     sourceLabel: "Open the scan and transcription at p. 32",
     url: "https://en.wikisource.org/wiki/Page:The_Prose_Edda_%281916_translation_by_Arthur_Gilchrist_Brodeur%29.pdf/64"
+  },
+  "prometheus-and-the-fire": {
+    title: "Prometheus and the Fire",
+    place: "Ancient Greece · Hesiod’s Works and Days",
+    sub: "Fire in a fennel stalk",
+    motifs: ["fire"],
+    copy: "Angry at being tricked by Prometheus, Zeus hides fire from people. Prometheus steals it back for them. He carries the fire inside a hollow stalk of fennel, unseen by Zeus.",
+    prompt: "If something disappeared or came back in your dream, what do you remember about that moment?",
+    short: "Zeus hides fire from people. Prometheus steals it back and carries it in a fennel stalk.",
+    ref: "Hesiod, Works and Days, lines 47–52. English translation by Hugh G. Evelyn-White (1914). Perseus Digital Library, passage beginning at line 42.",
+    sourceLabel: "Read the passage",
+    url: "https://beta.perseus.tufts.edu/urn:cts:greekLit:tlg0020.tlg002.perseus-eng2:42/"
   }
 } satisfies Record<StoryId, Omit<Story, "id">>
 

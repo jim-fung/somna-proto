@@ -382,7 +382,8 @@ const examples = (h: H, motif: Motif, value: DreamNotes | null, locked: boolean)
 
 /**
  * Saved connections, each reopening its own editor. Personal reflections are listed where they are written.
- * A draft of a held story is listed too, as a draft: it has no reading to be reached from.
+ * Include drafts for held stories and pairs. A new story can replace a fallback list in Compare,
+ * leaving My notes as the only way to reopen a previous pair.
  */
 const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
   const excerpt = (text: string): string => text.length > 80 ? text.slice(0, 80) + "…" : text
@@ -392,11 +393,13 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
       ? []
       : [{ note, key: note.key, title: titleOf(subject), text: note.text, held: heldSubject(subject), draft: false }]
   })
+  // Only where no connection is saved: that connection is listed once, as saved.
   const drafted = Object.entries(model.conns).flatMap(([key, conn]) => {
     const subject = subjectOf(key)
-    return subject === undefined || !heldSubject(subject) || !conn.touched || conn.text.trim() === "" || savedIn(value, key) !== undefined
+    return subject === undefined || (subject.kind !== "pair" && !heldSubject(subject)) || !conn.touched ||
+        conn.text.trim() === "" || savedIn(value, key) !== undefined
       ? []
-      : [{ key, title: titleOf(subject), text: conn.text, held: true, draft: true }]
+      : [{ key, title: titleOf(subject), text: conn.text, held: heldSubject(subject), draft: true }]
   })
   const items = [...own, ...drafted]
   // Nothing at all for a dream with only personal reflections.
@@ -405,7 +408,7 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
     h.h3.children("My notes"),
     h.div.class("tr-actions").children(...items.map(({ key, title, text, held, draft }) => Button(h, {
       variant: "quiet", size: "sm", disabled: locked, onPress: Message.OpenedConnection({ key })
-    }).children(`${title}${held ? (draft ? " (draft, under review)" : " (under review)") : ""}: ${excerpt(text)}`))),
+    }).children(`${title}${held ? (draft ? " (draft, under review)" : " (under review)") : draft ? " (draft)" : ""}: ${excerpt(text)}`))),
     // Said once for every held item above.
     items.some((item) => item.held) && h.p.class("tr-note").children(HELD_NOTE),
     own.some(({ note }) => note.pending) && h.small.children("Waiting to sync")
