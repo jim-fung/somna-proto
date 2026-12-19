@@ -243,7 +243,9 @@ export const App = Html.component({
     const sleep = model.openedAt !== null && inSleepHours(prefs.prefs.sleep, model.openedAt)
     const capture = model.route._tag === "Capture" || model.route._tag === "Record" || (model.route._tag === "Home" && sleep)
     const theme = resolveTheme({
-      override: prefs.prefs.theme,
+      // Record is Midnight through prep, recording and stop, whatever the hour or the
+      // appearance setting, so the screen never changes around a recording.
+      override: model.route._tag === "Record" ? "midnight" : prefs.prefs.theme,
       systemDark: model.dark,
       minutesOfDay: (capture ? model.openedAt : model.minutes) ?? -1,
       sleep: prefs.prefs.sleep
