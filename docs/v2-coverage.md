@@ -57,6 +57,8 @@ The [catalogue](../apps/web/src/myths/Catalogue.ts) keeps all 14 original IDs, t
 
 Titles below link to the cited editions. Somna uses its own English wording for full readings and comparisons. A citation identifies the version used. It does not imply endorsement.
 
+**Reading length.** Aim for two to four short sentences. Use more when needed to preserve accuracy, a character’s agency, the sequence of events or cultural context. Keep the two-line comparison brief and faithful to the same passage.
+
 | Reading | In reader | Source and locator | Editorial decision |
 | --- | --- | --- | --- |
 | [The Shipwrecked Sailor](https://research.unl.pt/ws/portalfiles/portal/75853005/2023_Conto_do_Naufrago.pdf#page=18) | Available | Papyrus Hermitage 1115, lines 38–44, 56–73 and 108–121. O Conto do Náufrago (2023), pp. 18–19, 22–24 and 30–31. Portuguese translation and notes by Ronaldo Gurgel Pereira, introduction by Thais Rocha da Silva and Pereira. | Contrast the first threat and later reassurance. Include the encounter beyond the wreck. |
