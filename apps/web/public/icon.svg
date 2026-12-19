@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Somna · Reflection -->
+  <rect width="100" height="100" rx="23" fill="#111322"/>
+  <g transform="translate(19 19) scale(0.62)">
+    <path d="M50 6A31.5 31.5 0 1 0 79 44A27.4 27.4 0 0 1 50 6Z" fill="#f3be97"/>
+    <path d="M69 7C71 18 74 21 85 23 74 25 71 28 69 39 67 28 64 25 53 23 64 21 67 18 69 7Z" fill="#fff9e7"/>
+    <path d="M9 73C22 79 36 80 50 76S76 69 91 74M28 89Q39 92 51 88T74 86" stroke="#f3be97" fill="none" stroke-width="5.6" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -1,0 +1,143 @@
+import { Smartphone } from "lucide"
+import { Schema } from "effect"
+import { Head, UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { Button, ChoiceGroup, Icon, Theme } from "../../../../packages/ui/src/index.ts"
+import { TagLibrary } from "../tags/Library.ts"
+import { localStatus, ProbeJournal } from "../journal/Status.ts"
+import { AppRoute } from "../routes.ts"
+import { SessionState } from "../account/Access.ts"
+import { Account } from "../account/Auth.ts"
+import { AccountPanel } from "../account/AccountPanel.ts"
+import { OfflineStatus } from "../install/OfflineStatus.ts"
+import { SyncPanel } from "../sync/Views.ts"
+import { Retention } from "../privacy/Retention.ts"
+import { Trash } from "../privacy/Trash.ts"
+import { PreferencesMessage, PreferencesProvider, type ThemeOverride } from "../settings/Preferences.ts"
+
+const SettingsMessage = UiSchema.TaggedEnum({
+  PickedTheme: { value: Schema.String },
+  Gesture: { hold: Schema.Boolean },
+  ChangedStart: { start: Schema.String },
+  ChangedUntil: { end: Schema.String },
+  SavedHours: {},
+})
+
+const themes: ReadonlyArray<{ readonly value: ThemeOverride; readonly label: string }> = [
+  { value: "auto", label: "Automatic" },
+  { value: "midnight", label: "Midnight" },
+  { value: "daylight", label: "Daylight" },
+  { value: "indigo", label: "Indigo" }
+]
+
+const isClock = (value: string): boolean => /^\d{2}:\d{2}$/.test(value)
+
+/** Appearance, sleep hours and pinned tags. The account, its devices and this phone's data sit in AccountPanel. */
+export const SettingsPage = Html.component({
+  name: "SettingsPage",
+  props: Schema.Struct({
+    ownerId: Schema.String,
+    account: Schema.NullOr(Account),
+    session: SessionState,
+    theme: Theme
+  }),
+  model: Schema.Struct({
+    start: Schema.NullOr(Schema.String),
+    end: Schema.NullOr(Schema.String),
+  }),
+  message: SettingsMessage,
+  reads: { preferences: PreferencesProvider },
+  restore: false,
+  queries: { ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) } }
+}).make({
+  init: () => ({ start: null, end: null }),
+  update: {
+    PickedTheme: ($, { value }) =>
+      $.send(PreferencesProvider, PreferencesMessage.ChangedTheme({ override: value as ThemeOverride })),
+    Gesture: ($, { hold }) => $.send(PreferencesProvider, PreferencesMessage.ChangedGesture({ hold })),
+    ChangedStart: ($, { start }) => $.evolve({ start }),
+    ChangedUntil: ($, { end }) => $.evolve({ end }),
+    SavedHours: ($) => {
+      const start = $.model.start ?? $.reads.preferences.prefs.sleep.start
+      const end = $.model.end ?? $.reads.preferences.prefs.sleep.end
+      return start === end ? $.model : $.send(PreferencesProvider, PreferencesMessage.ChangedSleep({ sleep: { start, end } }))
+    },
+  },
+  head: ({ props }) => [Head.title(props.theme === "midnight" ? "Somna" : "Settings")],
+  view: (h, model) => {
+    const prefs = h.reads.preferences.prefs
+    const status = localStatus(h.props.session._tag, h.queries.ready)
+    const start = model.start ?? prefs.sleep.start
+    const end = model.end ?? prefs.sleep.end
+    return h.div.class("page page-settings").children(
+      h.header.class("page-head").children(h.h1.class("page-title").children("Settings")),
+      h.div.class("page-body").children(
+        h.section.class("settings-group").children(
+          h.h2.class("settings-title").children("Appearance"),
+          h.p.class("settings-help").children(
+            "Automatic dims the screen to Midnight during your sleep hours and follows your system the rest of the time."
+          ),
+          ChoiceGroup(h, {
+            key: "theme",
+            value: prefs.theme,
+            items: themes.map((theme) => ({ value: theme.value, label: theme.label })),
+            label: "Appearance",
+            onPicked: (value) => SettingsMessage.PickedTheme({ value })
+          })
+        ),
+        h.section.class("settings-group").children(
+          h.h2.class("settings-title").children("Sleep hours"),
+          h.p.class("settings-help").children(
+            "Between these hours Somna opens dim, on Capture, and keeps the screen quiet."
+          ),
+          h.div.class("settings-pair").children(
+            h.label.class("mn-field").children(
+              h.span.class("mn-label").children("From"),
+              h.input.class("mn-input").attr("type", "time").value(start).on("input", ({ value }) =>
+                SettingsMessage.ChangedStart({ start: value })
+              )
+            ),
+            h.label.class("mn-field").children(
+              h.span.class("mn-label").children("Until"),
+              h.input.class("mn-input").attr("type", "time").value(end).on("input", ({ value }) =>
+                SettingsMessage.ChangedUntil({ end: value })
+              )
+            )
+          ),
+          (model.start !== null || model.end !== null) &&
+            h.div.class("settings-row").children(
+              start === end || !isClock(start) || !isClock(end)
+                ? h.p.class("mn-notice mn-notice-error").attr("role", "alert").children("Choose two different times.")
+                : Button(h, { variant: "tonal", onPress: SettingsMessage.SavedHours() }).children("Save hours")
+            )
+        ),
+        h.section.class("settings-group").children(
+          h.h2.class("settings-title").children("Recording gesture"),
+          ChoiceGroup(h, { key: "gesture", label: "Recording gesture", value: prefs.holdToRecord ? "hold" : "tap",
+            items: [{ value: "tap", label: "Tap to start" }, { value: "hold", label: "Hold to record" }],
+            onPicked: value => SettingsMessage.Gesture({ hold: value === "hold" }) }),
+          h.p.class("settings-help").children(prefs.holdToRecord
+            ? "Release to keep and sync the recording. Slide up to go hands-free. Tap recording stays available."
+            : "Tap again to stop. Review the local draft before deciding whether to keep it.")
+        ),
+        TagLibrary(h, { key: "tags", props: { ownerId: h.props.ownerId } }),
+        h.section.class("settings-group").children(
+          h.h2.class("settings-title").children("This phone"),
+          h.p.class("status-row", status.offline && "is-offline").children(h.span.class("dot"), status.text),
+          h.p.class("settings-help").children(
+            "Dreams and kept recordings sync to your account. Clearing site data can erase local drafts and changes that haven’t synced."
+          ),
+          h.a.class("mn-btn mn-btn-ghost mn-btn-md").attr("href", AppRoute.Help.href()).children(Icon(h, Smartphone), "Install help")
+        ),
+        SyncPanel(h, { key: "sync", props: { ownerId: h.props.ownerId } }),
+        OfflineStatus(h, { props: { ownerId: h.props.ownerId } }),
+        Retention(h, { key: "retention", props: { ownerId: h.props.ownerId } }),
+        Trash(h, { key: "trash", props: { ownerId: h.props.ownerId } }),
+        AccountPanel(h, {
+          key: "account",
+          props: { ownerId: h.props.ownerId, email: h.props.account === null ? null : h.props.account.email }
+        })
+      )
+    )
+  }
+})

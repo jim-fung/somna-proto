@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Somna</title>
+  <meta name="description" content="A quiet dream journal with offline capture and sync across your devices.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7ecdd" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121043" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="no-referrer">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Somna">
+  <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/source-serif-4-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/patterns.css">
+  <link rel="stylesheet" href="/trainer.css">
+  <link rel="stylesheet" href="/exercises.css">
+  <link rel="stylesheet" href="/sessions.css">
+  <link rel="stylesheet" href="/timing.css">
+  <link rel="stylesheet" href="/voice-capture.css">
+  <link rel="stylesheet" href="/sync.css">
+  <link rel="stylesheet" href="/review.css">
+  <link rel="stylesheet" href="/privacy.css">
+  <link rel="stylesheet" href="/account.css">
+  <!-- Picks the palette before the first paint, so 03:12 never flashes bright. -->
+  <script src="/theme-boot.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+  <section id="privacy-shield" class="shield" aria-label="Checking this phone" aria-live="polite">
+    <strong class="shield-word">Somna</strong>
+    <p>Checking this phone…</p>
+    <details>
+      <summary>Why this check?</summary>
+      <p>Somna hides the journal while it checks whether this phone still has access. You can keep using an authorized phone offline. A confirmed device lock requires a new sign-in.</p>
+    </details>
+  </section>
+  <noscript>
+    <div class="noscript">Somna needs JavaScript to open your journal.</div>
+  </noscript>
+  <script type="module" src="/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,152 @@
+/*
+ * Somna · account screens. Classes are prefixed ac-.
+ * Colours come from the palette tokens in styles.css; buttons, fields and
+ * sheets are the Moonlight classes. Wired from index.html.
+ */
+
+/* --- Sign-in, sign-up, verification and reset ------------------------------ */
+
+/* Quiet choices under a form: resend, wrong address, forgot password. */
+.ac-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-1) var(--space-4);
+}
+
+/* The six-digit code: wide apart, centred, digits only. */
+.ac-code .mn-input {
+  padding-left: calc(.95rem + .5em);
+  font-family: var(--font-ui);
+  font-size: 1.6rem;
+  font-weight: 500;
+  letter-spacing: .5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.ac-code .mn-input::placeholder {
+  letter-spacing: .5em;
+  color: var(--ink-3);
+}
+
+/* --- Settings: the account list ------------------------------------------- */
+
+.ac-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.ac-list .ac-row.mn-btn {
+  width: 100%;
+  justify-content: flex-start;
+  padding: .8rem 1rem;
+  border-radius: var(--radius-md);
+  font-weight: 500;
+  text-align: left;
+}
+.ac-row-label { color: var(--ink); }
+.ac-row-label.is-danger { color: var(--danger); }
+.ac-row-hint {
+  margin-left: auto;
+  padding-left: var(--space-3);
+  font-weight: 400;
+  font-size: var(--text-sm);
+  text-align: right;
+  color: var(--ink-3);
+}
+.ac-sep {
+  height: 1px;
+  margin: var(--space-1) 0;
+  background: var(--line);
+}
+
+/* --- Sheets ---------------------------------------------------------------- */
+
+.ac-form,
+.ac-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ac-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* A question that must be answered before a device is locked. */
+.ac-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.ac-devices {
+  list-style: none;
+  margin: 0; padding: 0;
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+}
+.ac-device {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+.ac-device-text {
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+  min-width: 0;
+}
+.ac-device-name {
+  font-weight: 600; color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ac-device-meta {
+  font-size: var(--text-xs); line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.ac-device-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* What can't be taken back. */
+.ac-warn {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm); line-height: 1.5;
+  color: var(--danger);
+}
+
+.ac-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  font-size: var(--text-md); line-height: 1.5;
+  color: var(--ink);
+  cursor: pointer;
+}
+.ac-check input {
+  flex: none;
+  width: 1.25rem; height: 1.25rem;
+  margin: .1rem 0 0;
+  accent-color: var(--accent);
+}
+
+@media (prefers-contrast: more) {
+  .ac-confirm, .ac-device, .ac-warn { border-width: 2px; }
+}

@@ -111,3 +111,26 @@ dist
 
 # TernJS port file
 .tern-port
+
+# Somna project rules
+# dependencies
+bun.lockb
+
+# environment and secrets
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local state: embedded Turso databases, WAL/SHM files and the generated dev auth secret
+.somna/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
+# editors and OS
+.DS_Store
+.vscode/
+.idea/

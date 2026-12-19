@@ -1,0 +1,5 @@
+{
+  "name": "@somna/api",
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,24 @@
+.tr-stack, .tr-card, .tr-copy, .tr-entry { display: flex; flex-direction: column; min-width: 0; gap: .85rem; overflow-wrap: anywhere; }
+.tr-card, .tr-invitation, .tr-lesson { border-radius: var(--radius-lg); padding: 1.05rem; background: var(--surface-2); color: var(--ink); border: 1px solid var(--line); }
+.tr-invitation { background: var(--accent-soft); display: flex; flex-wrap: wrap; font-size: .9rem; justify-content: space-between; gap: .6rem; text-decoration: none; }
+.tr-lesson { display: grid; grid-template-columns: auto 1fr auto; width: 100%; align-items: center; gap: .8rem; font: inherit; text-align: left; cursor: pointer; }
+.tr-lesson:hover, .tr-invitation:hover { border-color: var(--accent); }
+.tr-lesson > span:last-child { color: var(--accent); font-size: 1.5rem; }
+.tr-num { display: grid; place-items: center; width: 2.45rem; height: 2.45rem; color: var(--accent); background: var(--accent-soft); font-family: var(--font-read); font-variant-numeric: tabular-nums; border-radius: 50%; }
+.tr-copy { gap: .25rem; }
+.tr-title, .tr-card h3, .tr-copy strong { font-family: var(--font-read); font-size: 1.23rem; font-weight: 600; line-height: 1.2; margin: 0; }
+.tr-title { font-size: var(--text-xl); }
+.tr-card p, .tr-stack p { margin: 0; }
+.tr-intro { font-family: var(--font-read); font-size: 1.17rem; line-height: 1.6; }
+.tr-note, .tr-copy > span, .tr-card summary { font-size: .88rem; line-height: 1.55; color: var(--ink-2); }
+.tr-card summary { cursor: pointer; padding: .5rem 0; }
+.tr-eyebrow, .tr-copy small { color: var(--accent); font-size: .8rem; font-weight: 600; }
+.tr-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.tr-stack .mn-btn { white-space: normal; min-width: 0; }
+.tr-stack .mn-choice-group { flex-wrap: wrap; }
+.tr-entry { border-top: 1px solid var(--line); padding-block: .85rem; }
+.tr-entry .mn-btn { align-self: flex-start; }
+.tr-stack label, .tr-stack input { min-width: 0; max-width: 100%; }
+@media (max-width: 360px) {
+  .tr-card, .tr-lesson { padding: .9rem; }
+}

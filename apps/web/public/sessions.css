@@ -1,0 +1,145 @@
+/*
+ * Somna · sleep sessions. Classes are prefixed ss-.
+ * Colours come from the palette tokens in styles.css; buttons and fields use
+ * the Moonlight classes. Wired by the app shell.
+ */
+
+.ss {
+  display: flex; flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ss-help {
+  margin: 0;
+  font-size: var(--text-sm); color: var(--ink-2);
+}
+
+/* --- Sessions, earliest first ------------------------------------------------ */
+
+.ss-list, .ss-members, .ss-preview-list {
+  list-style: none; margin: 0; padding: 0;
+}
+
+.ss-list {
+  display: flex; flex-direction: column;
+  gap: var(--space-3);
+}
+
+.ss-session {
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.ss-session-head {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+}
+.ss-when {
+  font-family: var(--font-read); font-weight: 600;
+  font-size: var(--text-md); color: var(--ink);
+}
+.ss-badge {
+  font-size: var(--text-xs); font-weight: 600; color: var(--ink-2);
+  padding: .1rem .5rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface);
+}
+.ss-length {
+  margin-left: auto;
+  font-size: var(--text-sm); color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-members {
+  display: flex; flex-direction: column;
+  gap: var(--space-1);
+}
+.ss-member {
+  display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+.ss-member:first-child { border-top: 0; }
+.ss-member-text {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  font-size: var(--text-md); color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ss-time {
+  font-size: var(--text-sm); color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A dream's title leads to its entry. */
+.ss-link {
+  color: var(--link);
+  text-decoration: underline; text-decoration-thickness: 1px;
+  text-underline-offset: .15em;
+}
+.ss-link:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.ss-actions {
+  display: flex; flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* --- Correction tools and the list outside every session ---------------------- */
+
+.ss-tool, .ss-loose {
+  display: flex; flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.ss-tool-title {
+  margin: 0;
+  font-family: var(--font-read); font-weight: 600;
+  font-size: var(--text-md); color: var(--ink);
+}
+
+/* One column on a phone; the label and the help text span the full width. */
+.ss-fields {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.ss-fields .mn-input { width: 100%; min-width: 0; }
+
+@media (min-width: 30rem) {
+  .ss-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ss-fields .mn-field-area, .ss-fields .ss-help, .ss-fields .mn-choice { grid-column: 1 / -1; }
+}
+
+/* --- The review shown before a save ------------------------------------------ */
+
+.ss-preview {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.ss-preview-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm); font-weight: 600; color: var(--ink-2);
+}
+.ss-preview-list {
+  display: flex; flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-md); color: var(--ink);
+}
+.ss-preview-list li {
+  position: relative; padding-left: 1rem;
+}
+.ss-preview-list li::before {
+  content: ""; position: absolute; left: 0; top: .6em;
+  width: .35rem; height: .35rem; border-radius: 50%;
+  background: var(--accent);
+}
