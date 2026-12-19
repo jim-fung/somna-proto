@@ -162,13 +162,13 @@ const STORY_ENTRIES = {
   },
   "daedalus-icarus": {
     title: "Daedalus and Icarus",
-    place: "Greek myth, as retold by the Roman poet Ovid, Imperial Rome",
-    sub: "Wings of feather and wax",
+    place: "Greek story · Ovid’s Roman retelling",
+    sub: "Between the sea and the sun",
     motifs: ["flying"],
-    copy: "Trapped on an island by King Minos, the craftsman Daedalus can see no way out by land or sea, so he makes two pairs of wings from feathers and wax. He and his young son Icarus fly away together. Warned to keep a middle course, Icarus climbs instead, until the sun softens the wax and he falls into the sea.",
-    prompt: "In your dream, was there anything holding you up, and how sure were you of it?",
-    short: "Father and son escape on waxed feathers. The son climbs too high; the wax softens, and he falls.",
-    ref: "Ovid, Metamorphoses, Book 8, lines 183–235 (section \"Daedalus et Icarus\"). Brookes More, Ed. Ovid. Metamorphoses. Boston. Cornhill Publishing Co. 1922. Perseus Digital Library.",
+    copy: "On Crete, Daedalus binds feathers with thread and wax. His hands tremble as he fits wings to his son. He warns Icarus that the sea can weigh the wings down and the sun can melt the wax. For a while the boy follows. Then the joy of flying draws him higher. The wax softens and he falls into the sea.",
+    prompt: "If you remember moving in your dream, how did it feel?",
+    short: "Daedalus shows his son a path between the waves and the sun. Delighted by flight, Icarus climbs until the wax gives way.",
+    ref: "Ovid, Metamorphoses 8.183–235 (Latin line numbers). English translation by Brookes More (1922). Perseus Digital Library.",
     url: "https://www.perseus.tufts.edu/hopper/text?doc=Perseus%3Atext%3A1999.02.0028%3Abook%3D8%3Acard%3D183"
   },
   "voyage-of-bran": {
