@@ -173,14 +173,14 @@ const STORY_ENTRIES = {
   },
   "voyage-of-bran": {
     title: "The Voyage of Bran",
-    place: "Medieval Irish, Ireland, as recorded in the Book of the Dun Cow (c. 1100)",
-    sub: "A chariot rider on the waves",
+    place: "Medieval Ireland · Immram Brain",
+    sub: "A chariot on the waves",
     motifs: ["boat", "birds"],
-    copy: "Bran puts to sea with twenty-seven companions, nine in each of three crews. After two days and nights a chariot comes driving toward them over the water, and its rider names himself Manannán, son of Ler. The waves Bran rows through are, from the chariot, a level plain in flower. The song that had first called him to sea promised an island where birds sing in a blossoming tree.",
+    copy: "A woman sings to Bran of birds in a tree full of blossom and calls him to sea. He sails with three companies of nine. Two days and two nights later, a chariot approaches across the waves. Its rider, Manannán, sings to Bran. Where Bran sees the sea, Manannán sees a plain in flower.",
     prompt: "Was there anything in your dream that might have looked different to someone else?",
-    short: "A chariot rides the waves to meet Bran's boat. To the rider, the sea is a plain in flower.",
-    ref: "Kuno Meyer (ed. and trans.), The Voyage of Bran Son of Febal to the Land of the Living: An Old Irish Saga, vol. 1, Grimm Library no. 4 (London: David Nutt, 1895), sections 32–33, pp. 16–17; the bird quatrain is section 7, p. 6.",
-    url: "https://archive.org/details/voyageofbransono01meye/page/n39/mode/1up"
+    short: "Bran rows across the sea. To Manannán, approaching in his chariot, the same stretch is a flowering plain.",
+    ref: "Immram Brain, edited and translated by Kuno Meyer, The Voyage of Bran Son of Febal, vol. 1 (1895), §§7, 30–34. The woman’s song and the meeting at sea come from different parts of the tale.",
+    url: "https://iso.ucc.ie/Immram-brain/Immram-brain-text.html#Section_32"
   },
   "maui-fishes-up-the-land": {
     title: "Māui Fishes Up the Land",
