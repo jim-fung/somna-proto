@@ -92,6 +92,12 @@ export const HelpPage = Html.component({
           "If you opt in, Somna sends upcoming times and your browser subscription to the server. Your browser’s push service can see when Somna sends a message. The notification says “Time for a pause.”",
           "Check the next time and the date your schedule ends. Reopen Somna online before then and after changing time zones. Turning reminders off works on this device immediately. Reconnect to finish removing the server schedule.",
         ])(h),
+        steps("Exploring a dream", [
+          "Open a saved dream. Below it, Self-reflection and World Mythologies are optional. Nothing in Somna tells you what a dream means.",
+          "Self-reflection asks about waking feelings, traces of yesterday and your own associations. Answer in your own words or skip. The Jungian lens is a second, optional layer.",
+          "World Mythologies offers short retellings of stories from different traditions. They are kept on this phone. A source link opens another website in a new tab, only when you tap it.",
+          "Notes belong to the dream. They sync with it, encrypted, and are removed with it. If a note has two versions, the Logbook marks the dream so you can choose which to keep."
+        ])(h),
         h.p.class("auth-fine").children("Somna V1 preview"),
         Sheet(h, {
           open: model.install,
