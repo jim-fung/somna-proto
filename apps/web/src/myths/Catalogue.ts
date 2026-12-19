@@ -206,13 +206,13 @@ const STORY_ENTRIES = {
   },
   "sedna-and-the-fulmar": {
     title: "Sedna and the Fulmar",
-    place: "Inuit, Cumberland Sound and Davis Strait, Baffin Island (Nunavut, Canada), as recorded by Franz Boas in 1888",
-    sub: "The girl whose fingers became the whales and seals",
+    place: "Inuit · Baffin Island · One account published by Franz Boas",
+    sub: "Sedna asks to go home",
     motifs: ["boat", "birds"],
-    copy: "A girl follows a fulmar bird over the sea and finds his home far poorer than promised. Her father takes her back by boat, but the fulmars raise a storm and her father casts her overboard. As she clings to the boat's edge, her father cuts away her fingers, and each swims off as a whale or a seal. She and her father end below the sea, where she rules.",
-    prompt: "In your dream, were you holding on to something, or letting it go?",
-    short: "A girl is cast from a boat in a storm; her cut-away fingers swim off as whales and seals.",
-    ref: "Franz Boas, \"The Central Eskimo\", in Sixth Annual Report of the Bureau of Ethnology to the Secretary of the Smithsonian Institution, 1884–'85, Washington, 1888, section \"Sedna and the Fulmar\", pp. 583–585. Reproduced as Project Gutenberg ebook #42084.",
+    copy: "Sedna asks her father to take her home after the fulmar who married her breaks his promises. Her father kills the fulmar, and the other birds raise a storm as they follow the boat. He throws Sedna into the sea and cuts her fingers as she clings to the boat. From the pieces come whales and seals. Sedna gets back aboard and reaches land.",
+    prompt: "What, if anything, would you like to remember from your dream?",
+    short: "Sedna asks to go home. In the storm her father turns against her. In this telling she survives the crossing.",
+    ref: "Franz Boas, “Sedna and the Fulmar” (1888), pp. 583–585, first prose account. Boas credits the Oqomiut and Akudnirmiut, in his spelling. This excerpt stops at the return to shore. The song that follows tells a different ending.",
     url: "https://www.gutenberg.org/files/42084/42084-h/42084-h.htm#social_religion_sedna"
   },
   "hraesvelg": {
