@@ -258,6 +258,24 @@ export const isHeld = (story: StoryId): boolean => HELD.has(story)
 /** The stories the browse offers: every story not held for review, in catalogue order. */
 export const BROWSABLE_STORIES: ReadonlyArray<Story> = STORIES.filter((story) => !isHeld(story.id))
 
+/**
+ * What a retelling contains that a reader may want to know before it is
+ * shown. Only the stories that need one are listed, and their retelling
+ * waits behind a closed disclosure. A held story's note is here too, ready
+ * for the day it is released.
+ */
+const CONTENT_NOTES: Partial<Record<StoryId, string>> = {
+  "shipwrecked-sailor": "Shipwreck and a threat",
+  gilgamesh: "Flood",
+  "manu-and-the-fish": "Flood",
+  "seven-days-at-sea": "Shipwreck",
+  "izanagi-yomi": "Death and pursuit",
+  "servant-on-the-raft": "Storm and battle",
+  "daedalus-icarus": "A fall into the sea",
+  "sedna-and-the-fulmar": "Family violence and injury"
+}
+export const contentNote = (story: StoryId): string | undefined => CONTENT_NOTES[story]
+
 /** The one question a comparison asks about the dream. Nothing answers it but the reader. */
 export const PAIR_QUESTION =
   "What stands out in each story? Does either bring anything from your dream to mind?"

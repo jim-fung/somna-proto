@@ -38,8 +38,8 @@ import {
   NoteConflict, NoteWriteResult, removeNote, resolveNote, writeNote, SavedNote, type DreamNotes, type NoteStamp
 } from "../notes/Notes.ts"
 import {
-  BROWSABLE_STORIES, isHeld, MOTIFS, MOTIF_IDS, Motif, PAIR_QUESTION, sharedMotifsOf, storiesOf, storiesSharing, storiesWith,
-  Story, StoryId, subjectKey, subjectOf, Subject, titleOf
+  BROWSABLE_STORIES, contentNote, isHeld, MOTIFS, MOTIF_IDS, Motif, PAIR_QUESTION, sharedMotifsOf, storiesOf, storiesSharing,
+  storiesWith, Story, StoryId, subjectKey, subjectOf, Subject, titleOf
 } from "./Catalogue.ts"
 
 // ---- What is read, and what is kept on screen -------------------------------------------------
@@ -417,11 +417,19 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
  * retelling as shown here: the whole one when the story is read alone, the
  * short one when it stands beside another.
  */
-const passage = (h: H, story: Story, words: string) =>
-  h.div.class("tr-entry").children(
+const passage = (h: H, story: Story, words: string) => {
+  const note = contentNote(story.id)
+  return h.div.class("tr-entry").children(
     h.p.class("tr-note").children(story.place),
     h.h4.children(story.title),
-    h.p.children(words),
+    // A story with a content note keeps its retelling behind a closed disclosure until the
+    // reader opens it. Keyed by story, so an open one never carries over to another story.
+    note === undefined
+      ? h.p.children(words)
+      : h.details.key(story.id).children(
+        h.summary.children(`Content note · ${note}. Show or hide the retelling.`),
+        h.p.children(words)
+      ),
     // Its own source, kept apart from the retelling: where it came from is one thing, what it says is another.
     h.details.children(
       h.summary.children(`Source & context · ${story.title}`),
@@ -429,9 +437,10 @@ const passage = (h: H, story: Story, words: string) =>
       h.p.class("tr-note").children("This is one telling. Other versions may differ."),
       // Opens online, in a new tab, only when pressed. The link carries nothing but the address.
       h.a.attrs({ href: story.url, target: "_blank", rel: "noopener noreferrer" })
-        .children(Icon(h, ExternalLink), `${story.sourceLabel}: ${story.title} (opens in a new tab)`)
+        .children(Icon(h, ExternalLink), `${story.sourceLabel} · ${story.title} (opens in a new tab)`)
     )
   )
+}
 
 const titleOfKey = (key: string | null): string => {
   const subject = key === null ? undefined : subjectOf(key)
@@ -547,6 +556,8 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
   const pairReadings = subject.kind === "pair"
   // A story held for review keeps its wording back: not its retelling, and not its question.
   const held = stories.filter((story) => isHeld(story.id))
+  // Each kind of content among the retellings shown here, said once, before any of them opens.
+  const notes = [...new Set(stories.flatMap((story) => isHeld(story.id) ? [] : contentNote(story.id) ?? []))]
   const lead = stories[0]
   // With a story held, the pair's question would ask about wording that is not shown, so the
   // label only names the connection the person already has.
@@ -568,7 +579,7 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
       // Said here, where the retelling would be: what is withheld and what is not.
       held.length > 0 && Notice(h, { tone: "info", children: [HELD_NOTE] }),
       h.details.children(
-        h.summary.children("Revisit the dream and reading"),
+        h.summary.children(`Revisit the dream and reading${notes.length > 0 ? ` · ${notes.join(" · ")}` : ""}`),
         parts.length === 0
           ? h.p.class("tr-note").children("This dream has no written text on this phone.")
           : h.blockquote.children(parts.map((part) => h.p.children(part))),
