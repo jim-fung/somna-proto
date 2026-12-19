@@ -38,8 +38,8 @@ import {
   NoteConflict, NoteWriteResult, removeNote, resolveNote, writeNote, SavedNote, type DreamNotes, type NoteStamp
 } from "../notes/Notes.ts"
 import {
-  MOTIFS, MOTIF_IDS, Motif, PAIR_QUESTION, sharedMotifsOf, storiesOf, storiesSharing, storiesWith, Story, STORIES, StoryId,
-  subjectKey, subjectOf, Subject, titleOf
+  BROWSABLE_STORIES, isHeld, MOTIFS, MOTIF_IDS, Motif, PAIR_QUESTION, sharedMotifsOf, storiesOf, storiesSharing, storiesWith,
+  Story, StoryId, subjectKey, subjectOf, Subject, titleOf
 } from "./Catalogue.ts"
 
 // ---- What is read, and what is kept on screen -------------------------------------------------
@@ -186,6 +186,18 @@ const keyOfStory = (story: StoryId): NoteKey => subjectKey({ kind: "story", stor
 /** The subject a key stands for. Every key the model holds is one of the catalogue's. */
 const subjectAt = (key: NoteKey | null): Subject | undefined => key === null ? undefined : subjectOf(key)
 const isPair = (key: NoteKey | null): boolean => subjectAt(key)?.kind === "pair"
+
+/**
+ * A subject that involves a story held for review. Its reading is not shown,
+ * so its connection is reached from My notes and leads back to the examples.
+ */
+const heldSubject = (subject: Subject | undefined): boolean =>
+  subject !== undefined && storiesOf(subject).some((story) => isHeld(story.id))
+const heldKey = (key: NoteKey | null): boolean => heldSubject(subjectAt(key))
+
+/** What is said about stories held for review: the story is away from the browse, the person's words are not. */
+const heldNote = (stories: ReadonlyArray<Story>): string =>
+  `Under review: ${stories.map((story) => `“${story.title}”`).join(" and ")} ${stories.length === 1 ? "is" : "are"} not offered in the browse for now, and the retelling isn't shown. Your own words stay and can be saved, changed or removed.`
 
 /** A subject's own notes only. Other connections, reflections and conflicts are not its to show or settle. */
 const savedIn = (value: DreamNotes | null, key: string | null): SavedNote | undefined =>
@@ -368,19 +380,36 @@ const examples = (h: H, motif: Motif, value: DreamNotes | null, locked: boolean)
   )
 }
 
-/** Saved connections, each reopening its own editor. Personal reflections are listed where they are written. */
-const myNotes = (h: H, value: DreamNotes, locked: boolean) => {
+/**
+ * Saved connections, each reopening its own editor. Personal reflections are listed where they are written.
+ * A draft of a held story is listed too, as a draft: it has no reading to be reached from.
+ */
+const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
+  const excerpt = (text: string): string => text.length > 80 ? text.slice(0, 80) + "…" : text
   const own = value.notes.flatMap((note) => {
     const subject = subjectOf(note.key)
-    return subject === undefined ? [] : [{ note, key: note.key, title: titleOf(subject) }]
+    return subject === undefined
+      ? []
+      : [{ note, key: note.key, title: titleOf(subject), text: note.text, held: heldSubject(subject), draft: false }]
   })
+  const drafted = Object.entries(model.conns).flatMap(([key, conn]) => {
+    const subject = subjectOf(key)
+    return subject === undefined || !heldSubject(subject) || !conn.touched || conn.text.trim() === "" || savedIn(value, key) !== undefined
+      ? []
+      : [{ key, title: titleOf(subject), text: conn.text, held: true, draft: true }]
+  })
+  const items = [...own, ...drafted]
+  const underReview = items.flatMap(({ key }) => storiesOf(subjectAt(key)!))
+    .filter((story, at, all) => isHeld(story.id) && all.findIndex((other) => other.id === story.id) === at)
   // Nothing at all for a dream with only personal reflections.
-  if (own.length === 0) return null
+  if (items.length === 0) return null
   return h.section.class("tr-entry").attr("aria-label", "My notes").children(
     h.h3.children("My notes"),
-    h.div.class("tr-actions").children(...own.map(({ note, key, title }) => Button(h, {
+    h.div.class("tr-actions").children(...items.map(({ key, title, text, held, draft }) => Button(h, {
       variant: "quiet", size: "sm", disabled: locked, onPress: Message.OpenedConnection({ key })
-    }).children(`${title}: ${note.text.length > 80 ? note.text.slice(0, 80) + "…" : note.text}`))),
+    }).children(`${title}${held ? (draft ? " (draft, under review)" : " (under review)") : ""}: ${excerpt(text)}`))),
+    // Said once for every held item above.
+    underReview.length > 0 && h.p.class("tr-note").children(heldNote(underReview)),
     own.some(({ note }) => note.pending) && h.small.children("Waiting to sync")
   )
 }
@@ -441,9 +470,9 @@ const reading = (h: H, key: NoteKey, value: DreamNotes | null, locked: boolean, 
 const compare = (h: H, key: NoteKey, value: DreamNotes | null, locked: boolean, theme: Theme) => {
   const story = storiesOf(subjectAt(key)!)[0]
   if (story === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
-  // The stories it shares an image with, or every other story when it shares none.
+  // The browsable stories it shares an image with, or every other browsable story when it shares none.
   const sharing = storiesSharing(story)
-  const others = sharing.length > 0 ? sharing : STORIES.filter((other) => other.id !== story.id)
+  const others = sharing.length > 0 ? sharing : BROWSABLE_STORIES.filter((other) => other.id !== story.id)
   return [
     h.section.class("tr-entry").attr("aria-label", "Compare stories").children(
       ExploreBanner(h, "library", theme),
@@ -475,7 +504,8 @@ const pair = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, locked
   const saved = savedIn(value, key)
   return [
     h.section.class("tr-entry").attr("aria-label", "Two stories").children(
-      h.p.class("tr-note").children(`Shared image · ${shared}`),
+      // Said only when the two do share an image: a comparison made without one has no empty label.
+      shared !== "" && h.p.class("tr-note").children(`Shared image · ${shared}`),
       h.h3.children("Two stories"),
       h.p.class("tr-note").children(
         "Each story stays in its own place and time. Where they meet and what that means for your dream is yours to say."
@@ -515,22 +545,34 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
   const parts = dreamParts(dreamText)
   const stories = readingsOf(model, key)
   const pairReadings = subject.kind === "pair"
-  const question = pairReadings ? PAIR_QUESTION : stories[0]?.prompt ?? ""
+  // A story held for review keeps its wording back: not its retelling, and not its question.
+  const held = stories.filter((story) => isHeld(story.id))
+  const lead = stories[0]
+  const question = pairReadings
+    ? PAIR_QUESTION
+    : lead === undefined ? "" : isHeld(lead.id) ? `Your connection to “${lead.title}”` : lead.prompt
   return [
     h.section.class("tr-entry").attr("aria-label", "My connection").children(
       h.p.class("tr-note").children(titleIn(model, key)),
       h.h3.children("My connection"),
-      // Always here, also when a conflict has taken the editor's place.
+      // Always here, also when a conflict has taken the editor's place. A held story's
+      // reading is not shown, so its connection leads back to the examples.
       h.div.class("tr-actions").children(
-        Button(h, { variant: "ghost", size: "sm", disabled: locked, onPress: Message.ClickedBack() })
-          .children(Icon(h, ArrowLeft), pairReadings ? "Back to the two readings" : "Back to the reading")
+        Button(h, {
+          variant: "ghost", size: "sm", disabled: locked, onPress: held.length > 0 ? Message.BackToExamples() : Message.ClickedBack()
+        }).children(Icon(h, ArrowLeft), held.length > 0 ? "Back to examples"
+          : pairReadings ? "Back to the two readings" : "Back to the reading")
       ),
+      // Said here, where the retelling would be: what is withheld and what is not.
+      held.length > 0 && Notice(h, { tone: "info", children: [heldNote(held)] }),
       h.details.children(
         h.summary.children("Revisit the dream and reading"),
         parts.length === 0
           ? h.p.class("tr-note").children("This dream has no written text on this phone.")
           : h.blockquote.children(parts.map((part) => h.p.children(part))),
-        stories.map((story) => h.p.class("tr-note").children(`${story.title} · ${story.copy}`))
+        stories.map((story) => isHeld(story.id)
+          ? h.p.class("tr-note").children(`“${story.title}” is under review, so its retelling is not shown here.`)
+          : h.p.class("tr-note").children(`${story.title} · ${story.copy}`))
       ),
       // The question is the only prompt. It assumes nothing about the dream, and nothing interprets it.
       conflict === undefined && h.form.class("tr-stack").on("submit", Message.RequestedSave()).children(
@@ -641,9 +683,12 @@ export const Mythologies = Html.component({
     ReturnedToDream: ($) => ({ ...$.model, open: false, subject: null, first: null, page: "reading", removeOpen: null, removing: null }),
     ClickedConnect: ($) => $.model.subject === null || $.model.busy ? $.model : { ...$.model, page: "connection" },
     // Back to where the connection was opened from: the two readings for a pair, the reading for a story.
+    // A held story's reading is not shown, so its connection leads back to the examples.
     ClickedBack: ($) => {
       const { model } = $
-      return model.busy ? $.model : { ...model, page: isPair(model.subject) ? "pair" : "reading", removeOpen: null, removing: null }
+      if (model.busy) return $.model
+      if (heldKey(model.subject)) return { ...model, subject: null, first: null, page: "reading", removeOpen: null, removing: null }
+      return { ...model, page: isPair(model.subject) ? "pair" : "reading", removeOpen: null, removing: null }
     },
     ClickedCompare: ($) => $.model.subject === null || $.model.busy || isPair($.model.subject)
       ? $.model : { ...$.model, page: "compare", removeOpen: null, removing: null },
@@ -655,7 +700,8 @@ export const Mythologies = Html.component({
       const { model } = $
       const from = subjectAt(model.subject)
       const key = from !== undefined && from.kind === "story" ? subjectKey({ kind: "pair", story: from.story, other: story }) : null
-      return model.busy || model.page !== "compare" || key === null || from?.kind !== "story" || from.story === story
+      // A story held for review is never one half of a new comparison.
+      return model.busy || model.page !== "compare" || key === null || from?.kind !== "story" || from.story === story || isHeld(story)
         ? model : { ...model, subject: key, first: from.story, page: "pair", removeOpen: null, removing: null }
     },
     // Choosing again keeps the story the comparison began from, so it can be
@@ -713,8 +759,12 @@ export const Mythologies = Html.component({
       // Saved as written, or cleared: the draft is gone and the connection is what is saved.
       const done = (word: typeof Word.Type) => {
         forgetDraft($.props.ownerId, $.props.dreamId, key)
+        // A removed connection gives way to what it was about. A held story's reading is not shown, so that is the examples.
+        const held = heldKey(key)
         return {
-          ...rest, word, stale: null, page: word._tag === "Removed" ? (isPair(key) ? "pair" as const : "reading" as const) : model.page,
+          ...rest, word, stale: null,
+          subject: word._tag === "Removed" && held ? null : model.subject,
+          page: word._tag !== "Removed" ? model.page : held || !isPair(key) ? "reading" as const : "pair" as const,
           spent: { ...model.spent, [key]: true },
           conns: { ...model.conns, [key]: blank() }
         }
@@ -826,7 +876,8 @@ export const Mythologies = Html.component({
         // stories, their sources and the way around them go on.
         ...(notes === undefined ? [] : [notes]),
         subject !== null
-          ? model.page === "connection" && writable
+          // A held story's reading is not shown: its connection is the only page it has.
+          ? (model.page === "connection" && writable) || heldKey(subject)
             ? connection(h, model, subject, value, h.props.dreamText)
             : model.page === "compare"
               ? compare(h, subject, value, locked, h.props.theme)
@@ -845,7 +896,7 @@ export const Mythologies = Html.component({
             examples(h, filter, value, locked || !writable),
             // Only this entry's own notes and conflicts. Personal reflections are not this entry's.
             ...(value === null ? [] : [
-              myNotes(h, value, locked),
+              myNotes(h, model, value, locked),
               // Conflicts on a connection wait here. Nothing is settled by itself.
               ...value.conflicts.filter((conflict) => subjectOf(conflict.key) !== undefined)
                 .map((conflict) => conflictView(h, titleOfKey(conflict.key), conflict, locked))

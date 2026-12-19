@@ -230,6 +230,18 @@ const STORY_ENTRIES = {
 
 export const STORIES: ReadonlyArray<Story> = STORY_IDS.map((id) => ({ id, ...STORY_ENTRIES[id] }))
 
+/**
+ * Stories held from the browse while their retelling is reviewed. They keep
+ * their ids and entries, so every note and draft keyed by them stays where it
+ * is. Until a story is released it is not offered, counted or compared.
+ */
+const HELD_IDS = ["crossing-from-tulan", "maui-fishes-up-the-land", "sedna-and-the-fulmar"] as const satisfies ReadonlyArray<StoryId>
+const HELD: ReadonlySet<StoryId> = new Set(HELD_IDS)
+export const isHeld = (story: StoryId): boolean => HELD.has(story)
+
+/** The stories the browse offers: every story not held for review, in catalogue order. */
+export const BROWSABLE_STORIES: ReadonlyArray<Story> = STORIES.filter((story) => !isHeld(story.id))
+
 /** The one question a comparison asks about the dream. Nothing answers it but the reader. */
 export const PAIR_QUESTION =
   "What feels familiar across the two stories? Where does your dream take a different turn?"
@@ -271,10 +283,10 @@ export const titleOf = (subject: Subject): string => storiesOf(subject).map((sto
 export const sharedMotifsOf = (subject: Subject): ReadonlyArray<Motif> =>
   MOTIFS.map((motif) => motif.id).filter((id) => storiesOf(subject).every((story) => story.motifs.includes(id)))
 
-/** The stories that carry an image, in catalogue order. */
+/** The browsable stories that carry an image, in catalogue order. A held story is not counted. */
 export const storiesWith = (motif: Motif): ReadonlyArray<Story> =>
-  STORIES.filter((story) => story.motifs.includes(motif))
+  BROWSABLE_STORIES.filter((story) => story.motifs.includes(motif))
 
-/** The other stories with at least one image in common, in catalogue order. */
+/** The other browsable stories with at least one image in common, in catalogue order. Never a held story. */
 export const storiesSharing = (story: Story): ReadonlyArray<Story> =>
-  STORIES.filter((other) => other.id !== story.id && other.motifs.some((motif) => story.motifs.includes(motif)))
+  BROWSABLE_STORIES.filter((other) => other.id !== story.id && other.motifs.some((motif) => story.motifs.includes(motif)))
