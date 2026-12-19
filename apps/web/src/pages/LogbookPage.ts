@@ -10,10 +10,12 @@ import { Dream, formatStamp, formatTime, groupByDay, headingOf, parseDream } fro
 import { Keeps, PendingKeep } from "../journal/Keeps.ts"
 import { JournalPage } from "../journal/Queries.ts"
 import { failureText, localStatus, ProbeJournal } from "../journal/Status.ts"
+import { noteReviews } from "../notes/Notes.ts"
 import { AppRoute } from "../routes.ts"
 import { Recordings } from "../review/Recordings.ts"
 import { syncStates } from "../sync/Shared.ts"
 import { SyncBadge } from "../sync/Views.ts"
+import { ListTraining } from "../trainer/Data.ts"
 
 const RemovalSummary = Schema.Struct({ total: Schema.Number, waiting: Schema.Number, unconfirmed: Schema.Number })
 
@@ -53,7 +55,7 @@ const AudioRemovals = Html.component({
 /** The two ways to explore a saved dream. Each opens on that dream's page, so nothing is written here. */
 const SECTIONS = [
   { section: "reflection", title: "Self-reflection", note: "Personal notes, with an optional Jungian lens" },
-  { section: "mythology", title: "World Mythologies", note: "Three curated stories to browse and compare" }
+  { section: "mythology", title: "World Mythologies", note: "Curated stories to browse and compare" }
 ] as const
 
 const LogbookMessage = UiSchema.TaggedEnum({
@@ -144,7 +146,8 @@ export const LogbookPage = Html.component({
         ownerId: props.ownerId, pendingIds: props.pendingIds, attempt: model.attempt, words: model.words, day: model.day, page: model.page
       })
     },
-    ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) }
+    ready: { query: ProbeJournal, args: ({ props }) => ({ ownerId: props.ownerId }) },
+    training: { query: ListTraining, args: ({ props, model }) => ({ ownerId: props.ownerId, attempt: model.attempt }) }
   }
 }).make({
   init: () => ({ attempt: 0, ...blank, explore: null }),
@@ -162,8 +165,13 @@ export const LogbookPage = Html.component({
     const { pending, saved } = h.reads.keeps
     const status = localStatus(h.props.session._tag, h.queries.ready)
     const result = AsyncResult.isSuccess(h.queries.dreams) ? h.queries.dreams.value : null
+    const reviews = AsyncResult.isSuccess(h.queries.training) ? noteReviews(h.queries.training.value) : []
     const entry = (dream: Dream) => {
       const excerpt = excerptOf(dream)
+      // A note with two answers is settled on the dream's page, in the section where the choice is
+      // made. One marker per section: two notes that settle in the same place open the same view.
+      const sections = [...new Set(reviews.filter((review) => review.dreamId === dream.id)
+        .map((review) => review.section))]
       return h.article.class("entry").children(
         h.a.class("entry-link").attr("href", AppRoute.Dream.href({ params: { id: dream.id } })).children(
           h.p.class("entry-meta").children(formatTime(dream.createdAt), saved?.id === dream.id && " · Saved on this device"),
@@ -171,7 +179,15 @@ export const LogbookPage = Html.component({
           excerpt !== null && h.p.class("entry-text").children(excerpt)
         ),
         (dream.text.trim() !== "" || !!dream.voice) && dream.tags.length > 0 &&
-          h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag)))
+          h.div.class("entry-tags").children(dream.tags.map((tag) => h.span.class("mn-tag").children(tag))),
+        ...sections.map((section) =>
+          h.p.class("entry-meta").children(
+            h.a.class("quiet-link").attr("href", sectionHref(dream.id, section))
+              .children(section === "reflection"
+                ? "A note on this dream has two versions. Choose which to keep in Self-reflection."
+                : "A note on this dream has two versions. Choose which to keep in World Mythologies.")
+          )
+        )
       )
     }
     return h.div.class("page page-logbook").children(

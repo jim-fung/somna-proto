@@ -198,6 +198,46 @@ export const loadDreamNotes = async (ownerId: string, dreamId: string): Promise<
   return dreamNotes(state.records, dreamId, state.pending)
 }
 
+/** A dream with a note that has two answers, and the section where the choice is made. */
+export const NoteReview = Schema.Struct({ dreamId: Schema.String, section: Schema.Literals(["reflection", "mythology"]) })
+export type NoteReview = typeof NoteReview.Type
+
+/** The key, as the header in the first value of a side names it. */
+const KeyHeader = Schema.Struct({ k: Schema.String })
+
+/** The key a side's header carries, or undefined when it has none to read. */
+const headerKey = (item: TrainingItem): string | undefined => {
+  let header: unknown
+  try {
+    header = JSON.parse((item.values ?? [])[0] ?? "")
+  } catch {
+    return undefined
+  }
+  return Schema.is(KeyHeader)(header) ? header.k : undefined
+}
+
+/**
+ * Dreams with a note waiting for a choice, and where it is settled:
+ * Self-reflection for a topic, World Mythologies for a story or a pair.
+ * The dream is whichever side names it (a cleared side carries none). Only
+ * which dream and what kind of note is read here; nothing is decoded. A
+ * record with no dream or no readable key on either side is left out: no
+ * entry can settle it. A key whose story is no longer in the catalogue still
+ * points to World Mythologies, because story ids are only ever added, never
+ * removed.
+ */
+export const noteReviews = (records: ReadonlyArray<TrainingRecord>): ReadonlyArray<NoteReview> => {
+  const reviews: Array<NoteReview> = []
+  for (const record of records) {
+    if (record.conflict === undefined || !(isNoteItem(record.item) || isNoteItem(record.conflict))) continue
+    const dreamId = record.item.dreamId ?? record.conflict.dreamId
+    const key = headerKey(record.item) ?? headerKey(record.conflict)
+    if (dreamId === undefined || key === undefined) continue
+    reviews.push({ dreamId, section: key.startsWith("topic:") ? "reflection" : "mythology" })
+  }
+  return reviews
+}
+
 // ---- Writing ----------------------------------------------------------------------------------
 
 /** What the editor last saw of a note. A save built on anything else is stale. `undefined` means no note existed. */
@@ -230,6 +270,10 @@ const held = async (ownerId: string, id: string): Promise<TrainingRecord | undef
 const isStale = (record: TrainingRecord | undefined, base: NoteStamp): boolean =>
   record?.conflict !== undefined || base?.version !== record?.version || base?.updatedAt !== record?.item.updatedAt
 
+/** Whether both answers the server holds are clears: nothing of this note is left to keep. */
+const bothCleared = (record: TrainingRecord): boolean =>
+  record.conflict !== undefined && record.item.deleted === true && record.conflict.deleted === true
+
 /** `stale`, with the conflict the note now waits on when it waits on one. */
 const stale = async (record: TrainingRecord | undefined, dreamId: string): Promise<NoteWriteResult> =>
   ({ status: "stale", conflict: record?.conflict === undefined ? null : await conflictOf(record, dreamId) })
@@ -238,7 +282,13 @@ const stale = async (record: TrainingRecord | undefined, dreamId: string): Promi
  * Creates or updates one note. `base` is the stamp of the note as read, or
  * undefined for a new note. Nothing is stored for an invalid note, for a save
  * built on a note that has since moved on or waits on a conflict, or over
- * one this adapter cannot read. A conflict is settled by `resolveNote` alone.
+ * one this adapter cannot read. A conflict is settled by `resolveNote` alone,
+ * but one kind needs no choice: when two devices cleared the same note
+ * offline, the server keeps both clears beside each other, and neither side
+ * names a dream or holds words, so no section can show it and no side can be
+ * chosen. Such a record has nothing left to lose, so a save over it is the
+ * person's own choice: it is queued with `resolve`, and the server drops the
+ * two clears and keeps the new words.
  */
 export const writeNote = async (
   ownerId: string,
@@ -251,20 +301,23 @@ export const writeNote = async (
   if (content === null) return invalid
   const id = await noteId(dreamId, content.key)
   const record = await held(ownerId, id)
-  if (isStale(record, base)) return stale(record, dreamId)
+  const settled = record !== undefined && bothCleared(record)
+  if (!settled && isStale(record, base)) return stale(record, dreamId)
   const before = record === undefined ? undefined : await decodeNote(record.item)
   if (before === "unreadable") return invalid
   // A note keeps the time it was first written, whatever is changed later.
   const createdAt = before == null ? record?.item.at ?? now : before.createdAt
   const note: DreamNote = { id, dreamId, createdAt, updatedAt: now, ...content }
   if (!Schema.is(DreamNote)(note)) return invalid
-  await commit(ownerId, noteItem(note))
+  await commit(ownerId, noteItem(note), settled)
   return saved(note, record?.version ?? 0)
 }
 
 /**
  * Clears one note. Only a tombstone is stored and queued; it carries no
- * content. A note in conflict is not cleared here: it waits for a choice.
+ * content. A note in conflict is not cleared here: it waits for a choice,
+ * unless both of the server's sides are already clears, in which case there
+ * is nothing left to clear and the note answers cleared.
  */
 export const removeNote = async (
   ownerId: string,
@@ -276,6 +329,7 @@ export const removeNote = async (
   const id = await noteId(dreamId, key)
   const record = await held(ownerId, id)
   if (record === undefined || (record.item.deleted === true && record.conflict === undefined)) return invalid
+  if (bothCleared(record)) return { status: "cleared" }
   if (isStale(record, base)) return stale(record, dreamId)
   await commit(ownerId, tombstone(record.item, now))
   return { status: "cleared" }

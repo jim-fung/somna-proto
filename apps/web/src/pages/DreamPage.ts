@@ -96,7 +96,9 @@ export const DreamPageMessage = UiSchema.TaggedEnum({
   ConfirmedTrash: {},
   CancelledTrash: {},
   Trashed: {},
-  TrashFailed: {}
+  TrashFailed: {},
+  /** The self-reflection entry asked for World Mythologies. */
+  OpenedMythologies: {}
 })
 
 class SaveEdit extends Command.Service<SaveEdit>()("somna/dream/Save", {
@@ -192,7 +194,9 @@ const DreamPageModel = Schema.Struct({
   justSaved: Schema.Boolean,
   trashOpen: Schema.Boolean,
   trashing: Schema.Boolean,
-  trashFailed: Schema.Boolean
+  trashFailed: Schema.Boolean,
+  /** How many times the reflection asked for World Mythologies. */
+  called: Schema.Number
 })
 type DreamPageModel = typeof DreamPageModel.Type
 
@@ -270,7 +274,8 @@ const blank: DreamPageModel = {
   justSaved: false,
   trashOpen: false,
   trashing: false,
-  trashFailed: false
+  trashFailed: false,
+  called: 0
 }
 
 /** Back to reading the committed dream, with nothing of the draft left. */
@@ -449,7 +454,9 @@ export const DreamPage = Html.component({
     // Gone from the journal: back to the Logbook.
     Trashed: ($) => $.set({ ...readingModel($.model), trashFailed: false }).run(Navigation.Logbook.push().pipe(Command.asNoop)),
     TrashFailed: ($) => $.evolve({ trashing: false, trashFailed: true }),
-    CancelledTrash: ($) => $.evolve({ trashOpen: false })
+    CancelledTrash: ($) => $.evolve({ trashOpen: false }),
+    // The new count re-fires World Mythologies' arrival subscription: the section opens and scrolls.
+    OpenedMythologies: ($) => $.evolve({ called: (called) => called + 1 })
   },
   // While the person's words differ from the version editing began with, leaving needs a decision.
   subscriptions: ({ model }) => [
@@ -490,7 +497,7 @@ export const DreamPage = Html.component({
                 ? editor(h, model, dream, h.reads.preferences.prefs.pins, h.props.ownerId)
                 : model.mode._tag === "Comparing" && model.base !== null
                   ? comparison(h, model, dream, model.base, h.reads.preferences.prefs.pins, h.props.ownerId)
-                  : reading(h, model, dream, h.props.ownerId, h.props.section)
+                  : reading(h, model, dream, h.props.ownerId, h.props.section, h.props.theme)
         })
       ),
       model.mode._tag !== "Reading" && Sheet(h, {
@@ -511,7 +518,8 @@ export const DreamPage = Html.component({
 )
 
 const reading = (
-  h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string, section: DreamPageSection | null
+  h: Html.H<typeof DreamPageMessage.Type>, model: DreamPageModel, dream: Dream, ownerId: string, section: DreamPageSection | null,
+  theme: Theme
 ) => {
   const { title, body } = parseDream(dream.text)
   const text = paragraphs(title === "" ? dream.text : body)
@@ -564,11 +572,12 @@ const reading = (
     h.p.class("eyebrow").children("Explore this dream · Optional"),
     Reflection(h, {
       key: "reflection:" + ownerId + ":" + dream.id + ":" + (section === "reflection"),
-      props: { ownerId, dreamId: dream.id, openAt: section === "reflection" }
+      props: { ownerId, dreamId: dream.id, openAt: section === "reflection", theme },
+      onEmit: { OpenedMythologies: () => DreamPageMessage.OpenedMythologies() }
     }),
     Mythologies(h, {
       key: "myths:" + ownerId + ":" + dream.id + ":" + (section === "mythology"),
-      props: { ownerId, dreamId: dream.id, dreamText: dream.text, openAt: section === "mythology" }
+      props: { ownerId, dreamId: dream.id, dreamText: dream.text, dreamTags: dream.tags, openAt: section === "mythology", theme, called: model.called === 0 ? "" : String(model.called) }
     }),
     Versions(h, { key: dream.id, props: { ownerId, id: dream.id } }),
     Sheet(h, {

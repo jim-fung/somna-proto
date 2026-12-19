@@ -18,7 +18,7 @@ import { AsyncResult } from "effect/reactivity"
 import { Command, Component, Query, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import { Check, ChevronRight, Trash2 } from "lucide"
-import { Button, Icon, Notice, Sheet, Spinner, TagGroup, TextArea } from "../../../../packages/ui/src/index.ts"
+import { Button, ExploreBanner, Icon, Notice, Sheet, Spinner, TagGroup, TextArea, Theme } from "../../../../packages/ui/src/index.ts"
 import { DreamNote, NOTE_LIMITS, prepareNote, WAKING_FEELINGS, type NoteKey } from "../../../../packages/domain/src/notes.ts"
 import { JournalTag } from "../domain/Dream.ts"
 import {
@@ -131,6 +131,9 @@ type Model = typeof Model.Type
 
 const panel = Html.ref("Reflection", "section")
 
+/** What this entry tells DreamPage: the sibling section is opened by their common parent. */
+export const ReflectionEvents = UiSchema.TaggedEnum({ OpenedMythologies: {} })
+
 const Message = UiSchema.TaggedEnum({
   /** Opens or closes the entry. */
   Toggled: {},
@@ -143,6 +146,7 @@ const Message = UiSchema.TaggedEnum({
   ClickedSkip: {},
   ClickedLens: {},
   ClickedPersonal: {},
+  ClickedMythologies: {},
   RequestedSave: {},
   ClickedRemove: {},
   CancelledRemove: {},
@@ -378,7 +382,9 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
     word === "Invalid" && Notice(h, { tone: "error", alert: true, children: [
       topic !== null && tooLong(model.drafts[topic])
         ? `Use up to ${NOTE_LIMITS.textMaxLength} characters.`
-        : "Write something, or choose at least one feeling on waking.",
+        : topic === "waking"
+          ? "Write something, or choose at least one feeling."
+          : "Write something in your own words.",
       dismiss(h)
     ] }),
     // A note that changed on another device is never replaced quietly: both sides wait for a choice.
@@ -425,21 +431,26 @@ const inside = (h: H, model: Model, value: DreamNotes) => {
           "Optional, and yours to judge. These are open questions, not a diagnosis or a fixed meaning."
         ),
         tabs(h, "lens", topic, value, locked),
-        ...answer(h, model, topic, value, openConflict, locked)
+        ...answer(h, model, topic, value, openConflict, locked),
+        // World Mythologies is the sibling section; DreamPage opens it.
+        Button(h, { variant: "tonal", size: "sm", disabled: locked, onPress: Message.ClickedMythologies() })
+          .children("Browse World Mythologies")
       ]
   )
 }
 
 /** The prompts of one layer as pressed buttons. */
 const tabs = (h: H, layer: Stratum, topic: Topic | null, value: DreamNotes, locked: boolean) =>
-  h.div.class("tr-actions").attr("role", "group").attr("aria-label", layer === "personal" ? "Reflection prompt" : "Perspective").children(
-    promptsOf(layer).map((prompt) => h.button.attrs({
-      type: "button", "aria-pressed": topic === prompt.topic ? "true" : "false"
-    }).class("mn-btn", "mn-btn-sm", topic === prompt.topic ? "mn-btn-tonal" : "mn-btn-ghost")
-      .disabled(locked).on("click", Message.ClickedTab({ topic: prompt.topic })).children(
-        prompt.tab,
-        value.notes.some((note) => note.key === reflectionKey(prompt.topic)) && h.span.attr("aria-hidden", "true").children(" •")
-      ))
+  h.div.class("tr-actions").attr("role", "group").attr("aria-label", layer === "personal" ? "Reflection prompts" : "Jungian lens").children(
+    promptsOf(layer).map((prompt) => {
+      const has = value.notes.some((note) => note.key === reflectionKey(prompt.topic))
+      return h.button.attrs({
+        type: "button", "aria-pressed": topic === prompt.topic ? "true" : "false"
+      }).class("mn-btn", "mn-btn-sm", topic === prompt.topic ? "mn-btn-tonal" : "mn-btn-ghost")
+        .disabled(locked).on("click", Message.ClickedTab({ topic: prompt.topic })).children(
+          has ? "✓ " + prompt.tab : prompt.tab
+        )
+    })
   )
 
 /** The open prompt, when it is on this layer: a conflict to settle first, or the editor. */
@@ -458,9 +469,10 @@ const answer = (
  */
 export const Reflection = Html.component({
   name: "DreamReflection",
-  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String, openAt: Schema.Boolean }),
+  props: Schema.Struct({ ownerId: Schema.String, dreamId: Schema.String, openAt: Schema.Boolean, theme: Theme }),
   model: Model,
   message: Message,
+  events: ReflectionEvents,
   restore: false,
   queries: {
     notes: { query: ListDreamNotes, args: ({ props, model }) => ({ ownerId: props.ownerId, dreamId: props.dreamId, attempt: model.attempt }) }
@@ -479,6 +491,8 @@ export const Reflection = Html.component({
     ClickedLens: ($) => $.model.busy ? $.model : { ...$.model, layer: "lens", open: null, removeOpen: null, removing: null },
     ClickedPersonal: ($) => $.model.busy ? $.model
       : { ...$.model, layer: "personal", open: null, removeOpen: null, removing: null },
+    // DreamPage, the sections' common parent, opens World Mythologies.
+    ClickedMythologies: ($) => $.model.busy ? $.model : $.emit(ReflectionEvents.OpenedMythologies()),
     UpdatedText: ($, { topic, text }) => $.model.busy || $.model.open !== topic ? $.model : redraft($, topic, { text }),
     ToggledFeelings: ($, { topic, feelings }) => $.model.busy || $.model.open !== topic
       ? $.model : redraft($, topic, { feelings: [...feelings] }),
@@ -578,6 +592,8 @@ export const Reflection = Html.component({
             h.small.children(count === 0 ? "Optional" : `Optional · ${count} ${count === 1 ? "note" : "notes"}`)
           )
         ),
+      // The mock's drawing over the open entry: the reflection shore, or the lens crossing.
+      model.expanded && ExploreBanner(h, model.layer === "lens" ? "lens" : "reflection", h.props.theme),
       model.expanded && AsyncResult.match(h.queries.notes, {
         onInitial: () => h.p.class("tr-note").attr("role", "status").children(Spinner(h), "Opening your notes…"),
         // Notes could not be read. Said here; the dream above goes on as it was.
