@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Somna · Android trial book</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f3ef;color:#212442;font:16px/1.53 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main,.wrap{max-width:1150px;margin:auto;padding:0 25px}header{background:#1b2045;color:#fffbf6;padding:32px 0 42px}h1,h2,h3,p{margin:0}h1,h2{font:normal clamp(31px,5vw,52px)/1.12 Georgia,serif;letter-spacing:-.03em}h2{font-size:30px}h3{font-size:18px;line-height:1.3}p+ p,pre+p{margin-top:10px}a{color:#3f4f94;text-underline-offset:3px}header p{max-width:720px;color:#e3e5f7;margin-top:12px}.eyebrow,.tag,small,label{font-size:13px;font-weight:600;letter-spacing:.015em}.eyebrow{letter-spacing:.15em;text-transform:uppercase;color:#ffcbab;margin-bottom:12px}.tag,small{color:#585976}.badge{display:inline-block;background:#eeeefa;border-radius:5px;padding:2px 6px;margin-right:5px;color:#404179;font-size:12px;font-weight:650}summary{cursor:pointer;font-weight:650;padding:14px 0}details[open] summary{color:#4d448c}details+details{border-top:1px solid #e3e3ed}details>div{padding:0 0 17px}li+li{margin-top:5px}ol,ul{padding-left:22px;margin-top:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;padding:13px;background:#222745;color:#ffffff;border-radius:10px;font-size:13px}code{overflow-wrap:anywhere}button,input,textarea,select{font:inherit;color:inherit;max-width:100%;border:1px solid #bcbdd0;border-radius:8px;padding:9px 11px;background:white;min-height:44px}button{cursor:pointer;font-weight:550;font-size:14px}button:hover{background:#f4f4fa}.primary{background:#373872;color:white;border-color:#373872}.primary:hover{background:#252650}button:focus-visible,summary:focus-visible,a:focus-visible,input:focus,textarea:focus,select:focus{outline:3px solid #ba601e;outline-offset:2px}input,textarea,select{width:100%;font-size:16px}label input,label select,label textarea{margin-top:4px;font-weight:400}textarea{resize:vertical;min-height:73px;display:block}button,select{touch-action:manipulation}.box,.row{background:white;border:1px solid #dedde4;border-radius:15px;margin-top:14px;padding:19px 22px}.box:first-child{margin-top:-21px}.line,.toolbar,.meta,.cols,.stats{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.meta,.cols{align-items:flex-start;gap:14px}.meta label{flex:1 1 175px}.cols>*{flex:1 1 290px;min-width:0}.toolbar{margin-top:11px}.line{justify-content:space-between}.stats{gap:20px;margin-top:4px}.stats b{font-size:23px;margin-right:4px}.stats span{color:#555770;font-size:14px}progress{width:100%;accent-color:#207164;height:11px}.good{color:#11685a}.bad{color:#a23133}.warn{color:#924f10}#save{font-size:13px;overflow-wrap:anywhere}.guide h3{margin:15px 0 7px}.guide p,.guide li{max-width:87ch}.call{background:#fff3e8;border-left:4px solid #d7834e;padding:12px 15px;margin:12px 0;border-radius:3px}.filter{margin:18px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.filter label:first-child{grid-column:span 2}.filter select{font-size:15px}.row{margin:10px 0;padding:16px 19px;border-left:5px solid #c6c6d9;break-inside:avoid}.row[data-s="Pass"]{border-left-color:#237764}.row[data-s="Fail"]{border-left-color:#b33939}.row[data-s="Blocked"],.row[data-s="Retest"]{border-left-color:#b56327}.row .line>div{flex:1 1 280px}.row .line select{width:auto;min-width:135px}.row h3{margin:4px 0 7px}.row p{font-size:15px}.row .cols{margin:6px 0}.row summary{font-size:14px;padding:7px 0 0}.row details>div{padding:14px 0 0}.row .meta{margin-top:10px}.row .meta label{flex-basis:135px}.row span.tag{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:3px}.row .cols p:last-child .tag{color:#17665c}.group{margin:27px 0 11px}footer{margin:28px 0 50px;color:#555770;font-size:14px}#audit{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:7px}#audit label{display:flex;gap:9px;align-items:center;background:#f5f5fa;padding:5px;border-radius:6px;min-height:44px}#audit input{width:20px;height:20px;min-height:0;flex-shrink:0;accent-color:#17665c}#audit h3{grid-column:1/-1}.links{display:flex;gap:18px;flex-wrap:wrap;margin-top:11px}.muted{color:#595b70;font-size:14px}.float{position:fixed;right:13px;bottom:15px;box-shadow:0 2px 10px #19183820}.report{white-space:pre-wrap;overflow-wrap:anywhere}.printonly{display:none}
+@media(max-width:720px){main,.wrap{padding:0 13px}.box,.row{padding:14px}.filter{grid-template-columns:repeat(2,minmax(0,1fr))}.stats{gap:11px}.stats b{font-size:19px}.line,.cols{gap:9px}.row .line select{width:100%}.meta label{flex-basis:145px}.toolbar button{flex:auto}header{padding-top:25px}h2{font-size:25px}.filter label{min-width:0}}
+#fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#fields label{min-width:0}
+#fields input{font-size:15px}
+@media(max-width:1020px){#fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:550px){#fields{grid-template-columns:minmax(0,1fr)}}
+@media print{body{font-size:10pt;background:white}main,.wrap{max-width:none;padding:0}header,.box,.row{color:black;background:white;margin:5px 0;padding:7px}header p,.eyebrow,pre{color:black;background:white}button,.toolbar,.filter,.float,.links,#save,.row details,.row select,progress,.noprint{display:none!important}.printonly{display:block}.row p{font-size:10pt}h1{font-size:21pt}h2{font-size:17pt}.row h3{font-size:12pt}.group{break-after:avoid}.cols{display:grid;grid-template-columns:1fr 1fr}.guide details>div{display:block}pre{font-size:8pt}label{break-inside:avoid}a{color:black}input,textarea{border:0}#audit{grid-template-columns:1fr 1fr}#audit label{min-height:0}.report{font-size:9pt}}
+</style>
+<body><header id="top"><div class="wrap"><div class="eyebrow">◐ &nbsp; Somna &nbsp; / &nbsp; Internal · Android</div><h1>Phone trial book</h1>
+<p>V1 journal & practice · V2 reflection & mythology</p><p>Can a person capture a dream half awake, return to it offline and trust what survives a sync, interruption or deletion?</p></div></header>
+<main>
+<section class="box">
+<div class="line"><h2>Run record</h2><span id="save" role="status"></span></div>
+<p class="muted" style="margin:8px 0 15px" id="device">Baseline b5e5721 · Protocol 5 · Journal migration 13. Confirm the device, browser and release revision for each run.</p>
+<div class="meta" id="fields"></div>
+<div class="stats" id="stats" aria-live="polite"></div><progress id="progress" aria-label="Passed checks"></progress>
+<div class="toolbar"><button class="primary" id="smoke">Start first session</button><button id="issues">Review findings</button><button id="export">Save run JSON</button><button id="restore">Import run</button><input type="file" id="file" hidden accept=".json"><button id="csv">Results CSV</button><button id="print">Print current view</button></div>
+<p class="muted" style="margin-top:10px">Keep this file open on the Mac in Canary. One tab per run. Local browser storage is best effort. Export JSON after each session and before changing profiles. Import JSON to resume. CSV includes all checks and the title audit. Keep results out of Git.</p>
+<div class="links"><a href="#guide">Field guide</a><a href="#checks">Test checklist</a><a href="#library">Story audit</a><a href="#decision">Sign-off</a></div>
+</section>
+<section class="box guide" id="guide"><h2>Field guide</h2>
+<details open><summary>01 &nbsp; First session and full schedule</summary><div>
+<p><strong>Start here.</strong> Expand 02 for USB setup first. Then use Start first session. Allow 45–60 minutes for the host, signup, installation, offline capture and V2 smoke checks. Browser and installed results are independent. If the icon opens a tab, record the browser result and mark installed checks Blocked until standalone launch works.</p>
+<p class="call"><strong>Disposable data only.</strong> Use a dedicated test origin, unique accounts and invented stories. Use only a consenting tester’s voice in private. Stop immediately for cross-account access, unauthorized recording or processing, lost committed work or an unexpected destructive action. Preserve redacted evidence before resets.</p>
+<ol>
+<li><b>Before the first save</b> inspect the empty Logbook. Set the test alias, candidate SHA, release revision, device and browser above. Assign a tester and an observer if possible. The observer times tasks and notes confusion before offering help. Check the empty state of Patterns before F1. For a short run ending here, also follow cleanup under 05 and record C18.</li>
+<li><b>Session 1</b> complete the first session on one phone. After setup, try the unprompted task “Keep a few words before they fade, find them offline, then add a private thought.” Record time, wrong turns, trust in save status and help needed.</li>
+<li><b>Session 2 · 2–3 hours</b> finish sections 01–04 on browser and installed surfaces. Break between interruption and voice scoring. Run permission tests before granting permanent permission. Use separate expendable takes for each wipe.</li>
+<li><b>Session 3 · 2–3 hours</b> cover Patterns, all seven exercises, timing and V2. Use the story audit as a separate 60–90 minute pass. Simulate wake-ups during the day. Do not rely on Somna for alarms or disrupt actual sleep.</li>
+<li><b>Session 4 · 1–2 hours plus idle time</b> repeat core journeys with TalkBack, large text and battery saver. Try one normal evening-to-morning idle period using fictional entries. Note whether Android actually killed the process.</li>
+<li><b>Session 5 · 2–3 hours</b> use a second physical phone for the two-phone checks. Finish edits and exports before any credential change, lock, clear or deletion. Reserve extra lab time for time-driven policies, faults, upgrades and approved hosted checks.</li>
+</ol>
+<p>Times are planning estimates. A single Android pass informs the PWA decision. Installed iPhone, other Android hardware, production recovery and cultural sign-off remain separate evidence.</p>
+</div></details>
+<details><summary>02 &nbsp; Start safely on USB</summary><div>
+<p>Use two Mac terminals at the root of <code>somna-proto</code>. These commands assume installed dependencies, Bun, ADB and an unused port. Verify that localhost:48173 is unused on both ends and the phone has no existing trial data on that origin. Pick a fresh port consistently if needed. Do not overwrite another reverse mapping.</p>
+<h3>Terminal 1 · Mac only</h3>
+<pre>git status -sb
+git rev-parse --short HEAD
+bun run check &amp;&amp; bun run build
+grep -E '"revision"|"protocol"|"migration"' dist/release.json | head -3
+command -v ffmpeg whisper-cli
+shasum -a 256 .somna/models/ggml-small.bin
+lsof -nP -iTCP:48173 -sTCP:LISTEN
+export TRIAL="$(mktemp -d "$TMPDIR/somna-phone.XXXXXXXX")"
+printf '%s\n' "$TRIAL"
+env -i HOME="$HOME" PATH="$PATH" PORT=48173 SOMNA_DATA_DIR="$TRIAL" bun --no-env-file apps/api/src/main.ts</pre>
+<p>Stop if checks fail or port is occupied. Match the model hash to scripts/voice-model.ts. Use the same private trial directory across server restarts. Only create a new directory for a fresh run. The server is loopback-only with a local outbox and no external push credentials. Use the same build throughout except for deliberate upgrades.</p>
+<h3>Terminal 2 · connection and local mail</h3>
+<pre>adb devices -l
+adb -d reverse --list
+curl -fsS http://localhost:48173/release.json | head -3
+adb -d reverse --no-rebind tcp:48173 tcp:48173
+adb -d reverse --list</pre>
+<p>Require exactly one authorized USB target for <code>-d</code>. Resolve any on-device trust prompt yourself. Open <strong>http://localhost:48173/</strong> in Android Chrome Canary. Use its normal profile. Install from the browser menu using Add to Home screen and Install if offered. Confirm an actual standalone launch. Record a shortcut separately. For local mail, replace the path with the private folder printed above and use only the requested sample address.</p>
+<pre>export TRIAL='/paste/the/printed/folder/here'
+env -i HOME="$HOME" PATH="$PATH" SOMNA_DATA_DIR="$TRIAL" bun --no-env-file scripts/mail.ts ember@example.test</pre>
+<p>Use a unique disposable password of 12–128 characters. Enter the newest code directly. Once verified, return to sign-in if needed. Keep codes, identifiers and directory paths out of the run log. Do not change Android profiles, install certificates, unlock other users, clear all Chrome data or lower device security.</p>
+<p><a target="_blank" rel="noopener noreferrer" href="https://developer.android.com/develop/ui/views/layout/webapps/access-local-server">Android’s ADB reverse guide</a> · <a target="_blank" rel="noopener noreferrer" href="https://support.google.com/chrome/answer/9658361?hl=en&amp;co=GENIE.Platform%3DAndroid">Chrome web app installation</a> · <a target="_blank" rel="noopener noreferrer" href="https://developer.chrome.com/docs/devtools/remote-debugging/">Remote inspection</a></p>
+</div></details>
+<details><summary>03 &nbsp; Routes, physical devices and prerequisites</summary><div>
+<ul>
+<li><b>Host</b> covers setup and teardown. <b>Browser</b> means Android Canary with visible browser controls. <b>Installed</b> means launched from the icon in standalone mode. Repeat separately where both rows exist. Desktop profiles can rehearse flows only.</li>
+<li><b>Server unavailable</b> means remove only this mapping. Keep the radios on. Confirm the server endpoint is unreachable from the phone and watch the sync state. A cached app shell is not proof of connectivity.</li>
+</ul>
+<pre>adb -d reverse --remove tcp:48173
+# To restore the same origin
+adb -d reverse --no-rebind tcp:48173 tcp:48173</pre>
+<ul>
+<li><b>Fully offline</b> means also unplug USB and disable Wi-Fi and mobile data on the test handset when safe. Confirm no other routed path. Do not interrupt essential communications. Restore original settings, reconnect USB, check mappings and reinstate the original port if missing. Airplane mode alone can leave a USB route working.</li>
+<li><b>Two phones</b> means physical handsets A and B with independent installs, same disposable account and build. Use one private trusted HTTPS origin from the repository README or reverse the same port for each authorized Android target with <code>adb -s DEVICE reverse --no-rebind tcp:48173 tcp:48173</code>. Substitute the selected serial locally only. Never change origins mid-case. Confirm baseline sync, disconnect both, apply distinct changes, reconnect A then B and repeat B then A on new entries. Record time to convergence after both foregrounds resume. If only one phone is present, mark these Blocked.</li>
+<li><b>Lab</b> requires a disposable isolated fixture, controlled failure or older builds. Use a separate port, data directory and clean profile. Do not corrupt real data, fill a personal phone, manipulate its system time or downgrade a live store. Use seeded timestamps, separate builds and a supervised fault harness. Flag unavailable instrumentation as Blocked.</li>
+<li><b>Hosted</b> requires an approved private HTTPS deployment, real provider eligibility and documented EU/EEA processing review. Keep external push off locally. A synthetic event cannot sign off provider delivery. No approval or second phone is assumed.</li>
+</ul>
+</div></details>
+<details><summary>04 &nbsp; Fixtures, voice and measurements</summary><div>
+<p>Use an alias per run. Use <code>ember@example.test</code> as account A, <code>harbor@example.test</code> for isolation, and <code>ash@example.test</code> for destructive tests. Use fresh copies of the fixtures for conflicting or destructive variants. Never reuse a real account. Add a unique surface and sequence suffix where needed.</p>
+<ul>
+<li><b>F1</b> Copper kite over a bridge · tags Copper, Bridge, Calm. <b>F2</b> Drie vliegers bij de brug 🌙 · Bridge, Kite. <b>F3</b> Quiet blue station · Station, Calm. Add 22 numbered synthetic entries to these three for a 25-entry personal collection. Keep the built-in 25 examples separate.</li>
+<li><b>Notes</b> use “Cool air” for waking, “Train ticket” for day residue, “Red thread” for associations and distinct first words for each lens. For conflicts append “east” on phone A and “west” on B. Use only fictional text.</li>
+<li><b>S1</b> I followed Noor across a narrow bridge to the blue house. <b>S2</b> Ik volgde Noor over een smalle brug naar het blauwe huis.</li>
+<li><b>S3</b> When Mila opened the window / zag ze drie rode vliegers boven het lege station. <b>S4</b> Toen Mila het raam opende / she saw three red kites above the empty station. Read the slash as a one-second pause, then repeat without it. Use normal and quiet speech. Never record bystanders.</li>
+</ul>
+<p><strong>Measure, then decide.</strong> Record seconds from icon tap to interactive Capture, tap to recording, stop to playable draft, keep to local confirmation, reconnect to agreement, and request to result. For repeated runs report individual times, median and worst. Log mic route, missed tail in seconds and whether the app was visible. For each voice clip record mode, prompt ID, speech level, length, errors, dropped clauses and correction time. Word error rate = (substitutions + deletions + insertions) / reference words. Compare both languages separately. Do not count unreviewed output as success.</p>
+<p style="margin-top:10px">For a battery comparison keep brightness, starting charge, route, workload and interval similar. Compare unplugged idle against active minutes. Note temperature warnings, start/end charge, disk space change and whether the process reloaded. If available, use scoped app memory totals only. Shared Chrome memory is approximate. USB charging skews the test. Treat performance as observations until budgets are agreed.</p>
+</div></details>
+<details><summary>05 &nbsp; Findings, decisions and cleanup</summary><div>
+<p><strong>P0</strong> is a required critical check. <strong>P1</strong> is broader coverage. Priority is independent of observed severity. Record each variant in Actual result. Only pass when every listed variant for that surface is observed. Blocked means a prerequisite is missing. Retest remains open until the fix and related cases pass on the affected surface.</p>
+<ul>
+<li><b>S0 · Stop</b> for privacy exposure, unauthorized capture, cross-account access, irrecoverable saved data loss or confirmed wipe failure. Freeze the run, contain the issue and inform the owner privately.</li>
+<li><b>S1 · Blocks progression</b> for an unusable core path, persistent crash, inaccessible critical control or unreliable recovery. <b>S2</b> covers recoverable impairment. <b>S3</b> covers minor layout or copy problems.</li>
+<li>For every failure record a short ID, severity, frequency, precise step, actual result, surface, direction of reconnect, timestamp and redacted evidence reference. Assign an owner and retest build. Use multiple IDs for separate defects. Save JSON before and after a retest. Retain the original observation.</li>
+<li>Do not attach raw audio, emails, codes, tokens, receipts, device serials, full URLs, account identifiers, logs or private screenshots. Use coarse operation counts and fictional references only. JSON and CSV exports are unencrypted. Store them privately.</li>
+</ul>
+<p><strong>Decision rule.</strong> Proceed beyond the smoke session only when its required checks pass and no S0/S1 is open. An Android recommendation requires completed browser and installed critical paths, physical two-phone checks, TalkBack and the critical lab checks. Any missing required evidence is a hold. Account for every P1 gap with a named owner and due date. Require a separate hosted review before external trials. One handset cannot establish iPhone, production or community approval.</p>
+<h3>Finish on the trial origin only</h3>
+<p>Verify exports reopen. Sync and confirm removals before stopping the server. Retain only approved fictional evidence. Remove trial accounts or data only by prior agreement. Restore display, permissions, battery and connectivity preferences. Remove only the test installation if intended. Never use global browser storage clear. If this run created the mapping, remove it before unplugging.</p>
+<pre>adb -d reverse --remove tcp:48173
+adb -d reverse --list
+# In Terminal 1 press Control-C after final sync</pre>
+<p>Keep the trial folder private pending the agreed disposal date. Discuss USB debugging with the device owner and restore its previous setting. Product references in somna-proto are README.md, docs/v1-coverage.md, docs/v2-coverage.md and docs/voice-quality.md.</p>
+</div></details>
+</section>
+<section id="checks" style="padding-top:26px"><div class="line"><h2>Test checklist</h2><button id="all">Show all checks</button></div>
+<p id="n" class="muted" aria-live="polite"></p>
+<div class="filter">
+<label>Find by case or phrase<input type="search" id="search" placeholder="Try offline, Fire or R07"></label>
+<label>Session<select id="scope"><option>All checks</option><option>First session</option><option>Findings</option><option>Open checks</option><option>V1 + shared</option><option>V2 + shared</option></select></label>
+<label>Surface<select id="surface"><option>Any surface</option></select></label>
+<label>Section<select id="section"><option>All sections</option></select></label>
+<label>Result<select id="result"><option>Any result</option></select></label>
+<label>Priority<select id="priority"><option>Any priority</option><option>P0</option><option>P1</option></select></label>
+<label>Severity<select id="severity"><option>Any severity</option></select></label>
+</div><div id="list"></div></section>
+<section class="box guide" id="library"><h2>Story audit</h2><p id="auditcount" class="muted"></p><details><summary>Check 12 readings and 31 pairs</summary><div>
+<p>Mark a title after inspecting the full reading, source, prompt and notice where present. Mark a pair only after both orders show the correct short texts and lead story. Record failures against M01–M08 with the title. These ticks support the checklist and do not set its status.</p>
+<div id="audit"></div></div></details></section>
+<section class="box guide" id="decision"><h2>Sign-off</h2><p id="gates" class="muted"></p>
+<div id="sign"></div>
+<div class="toolbar"><button class="primary" id="backup">Save final JSON</button><button id="clear">Start a blank run</button></div>
+</section>
+<footer>Somna · Internal Android trial · 19 December 2026 · Open this standalone file locally. No analytics, cloud sync or automatic uploads.</footer>
+</main><button hidden class="float" id="up" aria-label="Back to run record">↑ Top</button>
+<noscript>Open in a browser with JavaScript enabled for the checklist. The field guide is available without scripts.</noscript>
+<script id="data" type="text/plain">
+#01|Shared|Bring up the trial
+U01|M|0|Start a clean build|Run the host steps below. Check outbox isolation and compare the served revision with dist/release.json.|Typecheck and build succeed. Only the trial folder receives server data. Default push is off. Capture revision and protocol before continuing.
+U02|M|0|Establish the USB route|Run the device steps. Verify a single authorized target and the intended reverse mapping. In phone Canary open the trial URL.|Somna loads without a certificate warning, external server or existing journal. No mic or notification prompt on launch.
+U03|B|1|First visit and public help|From the install screen read Android instructions and privacy help. Return and choose Continue in browser.|Help is available without a session. Return preserves the correct origin. Browser use remains possible.
+U04|B|0|Registration boundary|Try a malformed address and an 11-character password. Register account A with a unique valid password. Try sign-in before verification.|Invalid input cannot create a usable account. Registration alone grants no journal access. Unverified sign-in stays gated.
+U05|B|1|Code handling|Try one wrong code. Request a replacement after 30 seconds. Use the newest within ten minutes. Sign in if prompted.|Clear recovery path. Only valid current proof establishes access. Empty journal, no inherited content. Never log the code.
+U06|L|0|Replay and expiry|With disposable accounts in a controlled run try a used code, a code older than ten minutes and five failed attempts. Repeat for password reset.|Each spent or expired challenge fails. Attempts are bounded. A fresh code works once. No account data leaks.
+U07|B|0|Install from Canary|From the correct origin use the Android install option. Close all Somna tabs. Launch from the added icon and inspect display mode.|Record whether installation created a standalone PWA or a shortcut opening a tab. Only standalone qualifies for installed tests. Sign in as A if needed.
+U08|P|1|First night and shortcuts|Choose Capture a dream now or Done for now. Reopen from icon. Long-press it and try New dream and Logbook if offered.|Setup can be deferred and revisited in Settings. Supported shortcuts land correctly without bypassing a locked account. Record missing OS affordances.
+U09|A|0|Offline readiness|Open Settings → Offline access. Check again. Confirm current account and running revision on each surface.|Both app files and journal read/write report success. Record actual storage conditions. A warm tab alone is insufficient.
+U10|A|0|Cold offline launch|After U09 close all Somna windows. Cut the server route and radio access. Reopen from the icon or the browser’s saved start URL.|Shell and signed-in journal open without server access. Device remains usable. No blank screen, implied sync or unexpected sign-out. Restore route.
+U11|A|1|Night and day|Change sleep hours around now, including a range spanning midnight. Open home inside and outside that range. Switch Automatic, Midnight, Indigo and Daylight.|Automatic opens Capture in sleep hours with Midnight. Outside, daytime appearance applies. Manual selection and sleep times persist. Restore initial settings.
+U12|P|1|In-app help|Open Help from Settings. Check instructions for offline use, recording, optional reflection and removals against public help. Use system Back.|Steps lead to available controls, with no trap or lost entry. Record stale wording separately from functional blockers.
+#02|V1|Journal and tags
+J01|A|0|Keep a single phrase|Capture → Type. Enter F1 and add its tags. Tap Keep dream twice quickly. Wait for local confirmation. Reopen from Logbook.|Exactly one entry per intentional save, correct words, tags and local time. Sync is reported separately. Use surface suffixes for repeats.
+J02|A|0|Only tags at night|Disconnect the server route. Try empty and spaces-only saves, then select just one pinned feeling and keep it. Restart offline and reconnect.|Empty content alone cannot save. A single tag suffices, persists offline and syncs once. No mandatory questions block saving.
+J03|P|1|Back and interrupted typing|Enter unkept text. Use keyboard Back, app navigation and discard/cancel. Repeat after Android dismisses the app.|Cancel during navigation retains current work. Explicit discard leaves no saved dream. Record any lost unkept typing on process death. It has no durability guarantee.
+J04|A|1|Multilingual keyboard|Compose F2 with accents, emoji, pasted line breaks and keyboard suggestions. Dismiss keyboard, save, reopen, edit one line and save again.|No duplicate composition, hidden action or character corruption. Edited version survives reload. Test Back without accidental deletion.
+J05|P|1|Boundary input|Try 20,000 and 20,001 plain letters, a 40 and 41 character tag and 24 then 25 distinct tags. Use a disposable entry.|At-limit valid input is usable. Excess is prevented or clearly rejected. No malformed save, silent replacement of an existing entry or freeze.
+J06|P|1|Pinned tags|Pin two feelings and a custom tag in Settings. Reorder if offered. Start fresh typed, tag-only and voice capture.|Configured pins appear where supported after restart. Selection toggles once. Removing a pin preserves historical associations.
+J07|P|1|Rename and merge|Create F1–F3 with overlapping tags. Rename a custom tag. Preview merging two tags present together. Cancel, inspect, then confirm.|Preview accounts for affected dreams. Cancel changes nothing. Confirm keeps each dream once and updates search and Patterns counts.
+J08|P|1|Remove and restore a tag|Use Settings to remove a tag, inspect past entries and restore the tag. Try a duplicate with spaces or different case.|History remains intelligible, restore does not double-count and duplicate handling is consistent across views.
+J09|A|1|Find a dream|Search by a unique word, displayed tag and local date. Combine filters, produce no results, then clear. Repeat offline.|Only matching current entries appear. Reset restores the list. Query is absent from navigation URLs and server requests.
+J10|P|1|Paging and return|Use the 25-entry personal fixture. Scroll past the first 24, open the oldest, return and refine search on page one.|All 25 can be reached without repeats or gaps. Search covers older entries. Empty, loading and retry states show no unrelated conflict marker.
+J11|P|0|Unsent edits across restart|Offline, edit F1 twice, restart and verify the last saved value. Reconnect, wait for sync and inspect version history.|Final edit survives, sync converges and history reflects committed revisions. Offline history does not pretend to be current.
+J12|L|0|Ambiguous save|Drop a response after the isolated host commits a keep. Resume and retry from the UI. Also simulate an actual local write failure.|One logical keep produces one dream. Unknown results can be reconciled. A failed write never reports success and offers recovery.
+#03|V1|Microphone and interruption
+R01|A|0|Refuse then recover|With microphone access unset, enter Record voice. Deny when asked. Try a typed entry, then allow the trial site and retry.|No recording before permission. Denial gives a usable alternative. A later allowed attempt can start without reinstalling.
+R02|A|0|Tap to record|Record S1 for 15 seconds, add two pins, stop, play through and seek. Check microphone indicator after stop. Leave as draft.|Dark active view shows elapsed time and selections. Indicator clears. Draft is playable with tags in Awaiting review. No automatic analysis.
+R03|P|0|Hold and release|Enable Hold to record. Hold through a complete S2 take and release. Repeat with a very brief touch.|Complete take is kept and queued once on release. Brief or failed capture never becomes a phantom recording. Tap mode remains available.
+R04|P|0|Release before permission|On a fresh site permission state begin a hold, release before granting, then grant. Inspect system mic use and Logbook.|Late permission leaves no stream, recording or ghost review. Next deliberate attempt works.
+R05|P|1|Hands-free recording|Hold and slide up. Lift the finger. Add a pin, stop manually and leave without keeping.|Release after sliding continues recording. Stop opens a local draft. Tags survive. No premature keep or upload.
+R06|A|0|Offline capture and recovery|Start offline after U09. Record S3, wait through several checkpoints, stop. Restart offline, replay and Keep. Reconnect.|Draft and kept audio play locally. Only the kept recording syncs, once. No live request or generated content without permission.
+R07|A|0|Home and app switch|During a 20-second take press Home, open another app and return. Repeat using app switching. Resume review.|Hiding the page stops capture. No silent background recording. Available checkpoints form an identifiable interrupted draft with playable duration.
+R08|P|0|Lock and screen timeout|Keep recording visible past normal timeout with no other interaction. Then manually lock and unlock. Repeat with battery saver.|Record wake-lock availability. Visible recording may keep the display on. A hidden page stops recording, releases the mic and offers saved checkpoints.
+R09|P|0|Call or lost input|With a consenting helper simulate an interruption without recording their voice. Separately disconnect a selected headset or revoke mic access mid-take.|On lost track or page hide recording stops safely. If Android reroutes or mutes, document actual gap. No claim of complete audio for missing speech.
+R10|P|0|Recent-app dismissal|Wait for confirmed chunks. Dismiss Somna from Recents during recording, then relaunch offline. Record elapsed versus playable time.|No stuck mic or false full-length take. Completed checkpoints are recoverable. Quantify any missing tail and whether the process actually died.
+R11|P|1|Ten-minute boundary|Use synthetic or scripted speech with time marks. Keep foreground through ten minutes. Observe temperature, storage, finalization and playback.|Recording stops at its limit with explanation. Retained audio remains reviewable. No runaway mic, nonresponsive UI or unmarked truncation.
+R12|L|0|Interrupted storage|On a lab device inject a failed chunk write and a finalization failure. Stop, relaunch and retry. Never fill the personal phone.|Failure is visible. No false successful keep. Previous committed chunks and unrelated journal entries survive. Recovery does not duplicate work.
+R13|P|1|Playback and routes|Replay one draft then another. Seek near the end. Connect headphones, pause, lock, resume and leave Review.|Only selected audio plays. Position and duration remain credible. No unexpected replay through a new output or after leaving.
+#04|V1|Voice assistance and review
+V01|A|0|Separate permissions|Keep a take. Decline both tools. Request Transcribe once, then request Detect tone separately. Verify prompts and operation counts.|Keep can upload audio for sync. It does not authorize either analysis. Each permission covers only its tool and scope.
+V02|P|1|Remember and withdraw|Remember transcription only. Open a new recording, inspect tone permission, forget transcription and try on a third recording.|Only chosen permission persists. Forgetting requires fresh consent. Withdrawing does not silently erase personal words.
+V03|P|1|English and Dutch|Record S1 and S2 separately in Auto, then select the matching language and repeat. Time processing and mark substitutions, omissions and insertions.|Manual correction always works. Score each language independently. Record missing names, colours, counts and whole clauses. Withheld results remain explicit.
+V04|P|1|Code switching|Run S3 and S4 with a pause and again as one phrase. Repeat at low waking volume. Compare unchanged playback with proposed words.|Record both clauses and switch accuracy for every condition. Flag dropped meaning. Mixed speech may need manual correction. No automatic approval.
+V05|P|1|Silence and tone|Try silence, steady background noise and quiet speech with two distinct pauses. Ask for both tools separately.|Unusable audio should withhold suggestions. Tone describes observable sound, never infers emotion or diagnoses. Editing tone requires confirmation again.
+V06|A|0|Live preview consent|Start one live take for at least 18 seconds. Switch live text off mid-take, continue, stop and start ordinary capture.|Only authorized live clips of roughly six seconds leave before Keep. Turning off stops new clips without stopping local capture. Next take starts without live permission.
+V07|P|0|Live connection loss|Disconnect the server route mid-live take. Speak another marked phrase. Reconnect, finish and inspect coverage in Review.|Missed speech and partial tail stay outside preview. No hidden replay. Local take remains reviewable. Gaps and incomplete coverage are clear.
+V08|P|0|Queued analysis|On an eligible kept take offline, request a first transcript, choose Queue and leave, relaunch and reconnect in foreground.|Pending request survives locally. One eligible operation completes after current account and revision checks. No duplicate result.
+V09|P|0|Cancel and protect edits|Queue tone while offline. Cancel from Logbook and reconnect. Try queueing with edited text or an existing suggestion.|Cancelled work stays cancelled. No suggestion silently replaces existing words. Ineligible requests explain what to do next.
+V10|T|0|Stale queued work|On A queue analysis offline. Discard the kept take on B. Reconnect A. Repeat with a revision change and account switch.|Revalidation rejects deleted, changed or wrong-account work before sending. No resurrected proposal or access under another identity.
+V11|L|0|Interrupted analysis|Cut the response after transmission. Repeat with unavailable model or worker and with permission withdrawn while processing.|No hidden resubmission or late result presented as approved. Clear recovery, fresh action where required and manual review remain available.
+V12|P|1|Defer a review|Change words and tags, reject a suggestion and choose Review later. Reopen after sync. Mix two drafts and one kept item.|Awaiting review and counts reflect actual items. Saved edits persist. No compulsory morning review or approval by omission.
+V13|P|0|Approve or retain text|Edit a transcript, inspect its deadline. On a separate eligible take choose Keep as journal text. Edit an accepted tone and review again.|Editing alone leaves applicable expiry in place. Explicit conversion preserves chosen journal text. Edited tone needs renewed approval.
+V14|A|0|Review and wipe|Preview Review & Wipe with personal text, tags and selected suggestions. Back to editing, check audio, then Save and wipe audio.|Preview matches retained contents. Back keeps playback. Confirm saves one entry and removes local audio access. Reopen and verify no unapproved text remains.
+V15|P|0|Discard a recording|Cancel discard, then confirm for one draft and one kept recording. Sync and inspect Logbook and Recently Deleted.|Cancel changes nothing. Final discard creates no dream or trash item. Audio is unavailable after acknowledged removal. Other recordings remain.
+V16|P|0|Confirm before any upload|Offline record, keep, review and wipe before first reconnect. Observe transfer categories during reconnect.|Only the approved entry and removal instruction need sync. No subsequent audio upload, duplicate dream or revived recording.
+V17|L|0|Key removal retry|Inject a local recording-key cleanup failure after confirmation. Relaunch and retry from the offered recovery path.|Pending cleanup is honest and retryable. Journal stays readable. Recording never returns as active and no extra entry is created.
+#05|V1|Patterns and practice
+P01|P|1|Empty and example data|Before adding personal entries inspect the empty state. Later switch between personal data and the 25 examples.|Examples remain separate and never create Logbook entries. Empty data has guidance and no misleading ratios.
+P02|P|1|Check known numbers|Choose the example dataset, compare Awe with and without Ocean. Drill into both groups and return.|Awe occurs in 6 of 10 with Ocean versus 3 of 15 without. Numerators, denominators and contributing entries agree. No causal claim.
+P03|A|1|Map and list|Create at least 13 different tags across personal entries. Select a shared tag, open contributing dreams and compare list and map.|Map limits visible tags to 12. List can reach every tag. Pinch, scroll, Back and selection do not trap navigation or change datasets.
+P04|P|1|Combine, exclude and compare dates|Select F1–F3 using a shared tag, require another, then exclude it. Change time window, compare adjacent periods, inspect trend and reset.|List and totals track the same intersection, exclusion and dates. Empty periods have no invented rate. Reset restores the full selection.
+P05|P|1|Recompute after change|Edit a contributing entry, move it to trash, restore it, then repeat a tag merge. Inspect Patterns after each change.|Each eligible dream counts once. Trash disappears and restore returns it. Old and merged labels cannot inflate counts.
+T01|P|1|Routine and questions|Select a routine, change question frequency, then skip one prompt and answer another negatively. Disable prompts and capture again.|Choice persists. Skip is distinct from No. No prompt prevents recording, saving or voluntary practice.
+T02|P|1|Dream Signs|Classify a sample scene, choose a clue, add an observation and save. Open History.|Class and clue match the selection. One practice appears without inserting the sample into the journal.
+T03|P|1|Reality Testing|Choose a check, cue and outcome. Log once without a linked dream, edit the observation in History if available.|Independent practice appears once with correct outcome. No fabricated dream, reminder completion or automatic success.
+T04|P|1|Prospective Memory|Create two targets, log a hit and a miss, leave a cue undecided. Rename and remove a target. Inspect scores and history.|Pending and undecided cues stay outside the score. Removal preserves prior history. Conflicting marks must be resolved before scoring.
+T05|P|1|MILD|Start a rehearsal, advance two steps, leave, reopen and finish. Repeat but cancel before completion.|Step recovery is understandable. Only deliberate completion counts. Cancellation never writes a false completed practice.
+T06|P|1|Wake Back to Bed|Use fictional waking and return times, try an invalid interval and then a valid one. Enter activity and outcome without setting a real alarm.|Invalid interval cannot create a misleading record. One valid waking appears. Clock instructions remain separate from any in-app timer.
+T07|P|1|WILD|Step through the WILD rehearsal. Pause or leave, reopen and finish a second attempt.|The correct sequence resumes or offers clear recovery. Abandoned work is distinct from completion. No background wake promise.
+T08|P|1|Dream Stabilisation|Choose a method and outcome, link F2 and save. Log a second observation with no dream.|Both observations retain the intended links. History distinguishes them and neither rewrites the linked dream.
+T09|P|1|Sleep grouping|Within a suggested sleep session record an early dream, practice, then two later dreams. Inspect comparisons. Move the practice or correct the session.|Only later dreams in the same session qualify. Practice counts once. Correcting a link updates History and denominators.
+T10|T|1|Practice continuity|Start a rehearsal on A and sync. Check B for pending work, finish there and refresh A. Edit a practice offline on both.|An interrupted exercise can be followed across sync. No duplicate completions or silent replacement of conflicting marks. Resolve through History.
+T11|P|1|Timing while visible|Create a short foreground timer and daytime cue. Keep open, pause, skip and resume. Inspect History and system Clock.|Only due, enabled cues fire. A cue never logs practice. No system alarm is silently created. Hidden timers are not guaranteed alarms.
+T12|P|1|Reminder permissions|Inspect Timing defaults with external push disabled. Exercise the separate foreground notification control, including denial. Reopen.|No automatic enrollment. Refusal leaves in-app tools working. Foreground consent does not create background bookings.
+T13|H|0|Real push delivery|Only on approved HTTPS with reviewed push route, opt in on A. Include one daytime cue and exclude another. Close Somna. Observe and tap a timely notification.|Only eligible booking triggers generic Somna text, Time for a pause. Tap opens or focuses Somna. Record latency, duplicates, missed delivery and actual tap behavior.
+T14|H|0|Respect opt-out|On that route pause or skip offline, reconnect, disable reminders, revoke permission and separately sign out or lock remotely. Inspect delivery on each device.|Local changes suppress unwanted prompts. Server reconciles on reconnect. No new delivery after confirmed opt-out. Re-enrollment is deliberate and device-specific.
+T15|H|1|Push expiry and deduplication|Using the approved test service simulate repeated, 90-second-old and expired triggers. Inspect booking horizon, session expiry, timezone rescheduling and plan types.|No duplicates or stale triggers. At most 512 distinct times over eight days, capped by session lifetime. Timers, WBTB and bedtime-relative plans stay out.
+#06|V2|Reflection and mythology
+F01|A|0|Optional entry points|Open F1 normally. Then from each Logbook exploration entry select F1. Also try a second-page dream.|Ordinary link opens both sections collapsed. Directed links open and scroll to the intended section once. No note content in URLs.
+F02|P|0|Waking feelings|Save words alone. Repeat with Calm, Uneasy, Curious and Awe where offered. Reopen and remove a selection.|Waking words work without a feeling. Choices persist exactly as saved. Other topics have no waking-feeling control.
+F03|P|1|Day residue and associations|Give each personal prompt distinct text. Skip one, return and save it. Reopen another dream.|Topics keep independent content, saved indicators and skip state. Nothing copies into another dream or interprets the dream.
+F04|P|1|Optional lens|Open the Jungian layer intentionally. Visit Shadow, Archetypes and Ancestry, answer each separately, then collapse.|Lens stays optional. Each answer survives separately. No diagnosis, universal symbol claim or forced disclosure.
+F05|A|0|Handoff without draft loss|Begin a lens draft and a story draft. Use Browse World Mythologies from the lens twice. Check focus, scroll and return.|Library opens without remounting editors. Both drafts remain. Focus is not stolen. Saving alone does not scroll to the library.
+F06|P|1|Note limits and removal|Try whitespace alone, 4,000 and 4,001 plain letters. Save a valid note, cancel removal, then remove it.|Only valid content persists. Invalid input is handled clearly. Cancel retains original. Removal affects exactly this topic and saved marker.
+F07|A|0|Durable offline drafts|Offline, leave distinct unsaved words in personal, lens, single-story and pair editors. Wait two seconds after each. Fully close and relaunch offline.|All four recover on that installation and account. Reverse order opens the same pair draft. Saving retires the draft. No draft sync.
+F08|P|1|Very last keystroke|Save a stable baseline, type a new suffix and immediately dismiss. Repeat after two seconds, then after backgrounding normally.|Record lost characters. A write waits about 400 ms and attempts to flush on hide. Latest uncommitted edits can be lost. Confirmed saves and settled drafts survive.
+F09|L|0|Draft-write warning|Inject a local draft storage failure without clearing the journal. Type, switch panels, restore storage and retry.|Visible warning, editable words and no false durable state. Retrying preserves the intended draft without affecting other topics.
+M01|A|0|Inventory offline|With the server unreachable, visit Boat, Shore, Birds, Water, Flying and Fire. Tick every available title in the reading audit. Check duplicates by ID.|Counts are 7, 2, 4, 4, 2 and 2. Twelve distinct titles appear. Tulan, Māui and Sedna are absent from discovery.
+M02|P|1|Respect context|Read each available full passage, source and short version. Check the credited edition, atmosphere, character actions and prompt.|Brief comparison stays faithful. Full copy may exceed four sentences for context. Prompts leave meaning to the reader. Shared images imply no common belief.
+M03|A|0|Content disclosures|For the seven marked titles try single reading, comparison and revisit. Open one notice and change story. Use TalkBack and keyboard activation.|Sensitive words stay hidden until requested. Notices reset on revisit. One disclosure never opens another. Source details remain independently available.
+M04|P|0|New Fire pair|Choose Fire → Prometheus and the Fire. Compare with The Flight from Yomi. Write a draft, back out and reverse the order. Save once.|Fire has exactly these two choices. One shared-image comparison, reader-selected order and one canonical note. Yomi notice remains closed initially.
+M05|P|1|All pairings|Use the pair audit below. For each offered pair open both orders, check short texts and headings, then return to the filter.|31 unique shared-image pairs. Thumbnails reflect the selected or shared image. No unrelated fallback choices or held reading. No duplicate key.
+M06|P|0|Save, revisit and remove|Save separate connections to one story and a pair. Reopen from My notes, edit the first, cancel then confirm removing the second.|Accurate counts, one row per saved key, independent content and correct revisit. Reflection notes stay in their own section.
+M07|A|0|Citations and privacy|Inspect source detail offline. Online, observe request categories while browsing, then deliberately open one source in a new tab. Return to the draft.|No prefetch or journal data sent. Only fixed citation URL on tap. No opener, referrer or request body. Context remains offline and draft survives return.
+M08|L|1|Check external destinations|From a clean environment with fictional data, intentionally visit the twelve available links. Compare edition, language, section or page with each label.|Each opens the cited text or its stated containing section. Record redirects, broken anchors, PDF handling and publisher failures by title.
+M09|L|0|Held-reading upgrade|Seed a disposable d5728e3 profile with a Sedna connection, Māui draft and Sedna–Odyssey draft. Upgrade same origin to the candidate with all windows closed.|My notes preserves each with review labels. Edit, save, reopen and remove work without revealing held prose. The hold is display-only, not bundle removal.
+M10|L|0|Earlier fallback pairs|On 6caabb8 seed Yomi–Gilgamesh saved and Yomi–Odyssey unsaved. Upgrade in place and restart offline. Save the draft, then reopen.|Only Prometheus is offered from Yomi now. Both older connections remain reachable under My notes. Draft and saved item never duplicate or show a false hold.
+#07|Shared|Two physical phones
+S01|T|0|Independent installs|Use the two-phone setup. Confirm both list the other installation and name them A and B. Keep a unique F1 variant on A while B is open. Repeat B → A.|Live update arrives once in each direction without manual refresh. Record both latency values and connection states. Two tabs never count as two devices.
+S02|T|0|Catch up on reconnect|Leave B offline. Edit and add entries on A. Create a different local entry on B. Reopen B, reconnect and compare histories.|No item disappears. B catches up and sends unsent work. Both converge after reconnect and retain exactly one of each logical save.
+S03|T|0|Independent edits|Start with synced F1. Disconnect both. A changes text and B adds a tag. Reconnect in each order on separate fixtures.|Independent fields merge without silent loss. No duplicate entries. Check the same result after a cold launch.
+S04|T|0|Same-word conflict|Change the same phrase differently on both while disconnected. Reconnect. In Settings → Sync try each side and a manual combination on fresh copies.|Both versions are inspectable. Only the chosen result wins. Markers clear on both after acknowledgement. Inspect history for retained revisions.
+S05|T|0|Resume audio upload|Interrupt a kept recording upload before completion. Check B, reconnect and request playback. Interrupt a download and retry.|B distinguishes Audio pending from a playable copy. No corrupt partial audio or duplicate recording. Final duration and markers agree.
+S06|T|1|Download policy|On B try Manual, Last 7 days and Everything with recent and older fixtures from A. Remove one downloaded copy, sync, then explicitly fetch it.|Eligibility uses capture age. Changing policy preserves existing audio. Removed copies stay off B until requested. A retains its original.
+S07|T|0|Remote discard|Keep audio on A. Download on B, take B offline and discard on A. Check both before and after B reconnects.|Disconnected B may retain its copy temporarily. After sync neither can play or redownload. No false claim of prior remote erasure.
+S08|T|0|Concurrent review and wipe|Download one recording on both. Offline edit personal text and tags on A. Confirm and wipe on B. Reconnect in both orders. Repeat with discard versus confirmation.|One approved dream survives. Preserve personal changes or surface an explicit resolution. No stale proposals, unapproved content, recording revival or duplicate dreams.
+S09|T|0|Saved versus local-only|Sync F1 with a saved reflection, story note and pair note. On A leave a new unsaved draft, then open B.|Saved texts appear on B beside F1 only. Draft stays on A. No note content in routes. Account switch must not expose it.
+S10|T|0|Resolve V2 conflicts|On the same synced topic edit offline on both. Reconnect and use Logbook. Repeat on a single story and reversed pair. Exercise both winners.|Marker deep-links to the right section. Both choices work and clear both markers after sync. Paging, unrelated entries and search do not show phantom markers.
+S11|T|0|Delete versus edit|Delete a note on A while B edits it offline. Try both outcomes. Separately delete the same note on both and recreate it after sync.|Edit versus delete offers a real choice. Double deletion stays cleared and permits a later save under the same key.
+S12|T|0|Open draft through resolution|Keep a new draft open during a conflict. Pick one version, reconnect, wait for acknowledgement, restart, then save. Repeat with a later independent edit on B.|Draft follows the exact chosen version including a deletion. Save works after acknowledgement. A later change still requires explicit reconciliation.
+S13|T|0|Purge with linked work|Use an expendable dream with reflection, story, pair, local draft and unresolved conflict on B. Permanently delete on A. Reconnect B.|After acknowledgement neither phone exposes the dream, its notes, draft, history or marker. Stale edits cannot recreate it.
+S14|T|0|Device lock|Rename B. Keep it offline while A requests its lock. Check the list, reconnect B, then unlock by signing in again.|Lock is visibly pending until contact. B locks on reconnect and stops syncing while locked. Local information is only accessible again after authentication.
+S15|T|0|Replacement installation|Sign into a fresh trial profile C with A’s account after sync. Inspect saved text, notes, audio eligibility, drafts, pins and timing.|Synced content returns once. Device-only drafts, removed downloads and scheduling do not silently migrate. Record device-local settings separately.
+#08|Shared|Storage, lifecycle and accessibility
+D01|A|0|TalkBack navigation|Using the tester’s preferred accessibility setup traverse signup, capture, stop, keep, Logbook, confirmation and cancel. Check focus after each screen and modal.|Controls have accurate names, roles and states. No trap. Save, refusal, errors and destructive actions are distinguishable. Focus returns to a sensible control.
+D02|A|0|TalkBack exploration|Move between a saved and empty reflection tab, select an image, open content notices, compare Fire and reach My notes. Follow the lens link.|Saved state is distinguishable by speech, not just a visual tick. Decorative art stays silent. Disclosures announce state. Link preserves focus without trapping.
+D03|A|1|Large text and keyboard|At largest comfortable Android font and display size open all three themes, forms, pair cards and conflict choices. Use an external keyboard when available.|No clipped labels, overlapping targets or lateral scrolling to reach actions. Chips wrap. Focus is visible and follows reading order. Restore settings.
+D04|P|1|Portrait, multi-window and motion|Check normal portrait, rotation attempt, narrow split-screen if offered and reduced motion. Open keyboard, edit long text and return via system Back.|Portrait preference is respected where supported. No accidental exit, lost settled work or hidden primary action. Record contrast, motion and touch problems.
+D05|A|1|Permissions and process return|While idle leave briefly, then for 15 minutes. Change trial-site microphone permission. Reopen and request voice. Test Back from a system prompt.|Permission state is respected. No spontaneous capture or repeated modal. Saved data survives suspension and resumes cleanly.
+D06|P|0|Long suspension and reboot|With consent on a trial device leave a settled draft, kept dream and interrupted recording. Disconnect, wait overnight or reboot manually. Relaunch before restoring connection.|Committed records and durable drafts recover, mic stays off. Re-establish USB forwarding after reboot. Record actual duration and process state.
+D07|P|1|Speed and battery|Run the measurement protocol below for three launches, five captures and ten minutes of foreground use unplugged. Repeat once with battery saver.|Record actual times, warmth, power change and any stutter or reload. Compare against agreed budgets. USB charging runs cannot establish battery cost.
+D08|P|1|Repeat use and resources|Open and close Review, Patterns and comparison editors ten times. Take coarse memory readings before, after and following idle on an isolated test device.|No growing number of players, prompts, repeated side effects, repeated crash or progressive slowdown. Mark shared-process memory as approximate.
+D09|P|0|Browser and installed overlap|Open the same trial account and dream in two windows on the phone if supported. Save changes serially. Sign out from one.|Same-profile surfaces do not count as separate phones. Find out whether storage is shared. No stale unlocked view after shared-profile sign-out.
+D10|L|0|Repair offline assets|In an isolated lab profile remove one cached shell asset only. Run Offline access and Repair offline files, then close, disconnect and relaunch.|Missing asset is detected. Repair fetches the correct release. No journal erasure or cached private API response. Restart works offline.
+D11|L|0|Service worker update|Stage candidate over a supported prior build with active recording, pending changes and drafts. Close every window only after stopping and saving. Reopen offline after activation.|Update waits during capture. No mixed shell, lost local work or duplicate transfer. Confirm revision changes and schema compatibility.
+D12|L|0|Unsupported upgrade and rollback|Use a cloned fixture with an incompatible client or interrupted migration. Try reopening with the stale build, then supported recovery.|No destructive downgrade, silent reset, mixed-format write or discarded queue. Access is gated with a viable recovery path.
+D13|L|0|Quota and key loss|In separate disposable profiles simulate storage pressure, journal open failure and missing journal key. Inspect retry, recovery and local-clear advice.|No false saved state, data crossover or reset without confirmation. Synced content can return after deliberate clear and sign-in. Unsent items cannot be promised back.
+D14|L|0|Clear inventory changes|Create two note drafts, a recording draft and a pending saved note. Preview Clear this phone, then change a draft without changing the count before confirming.|Preview distinguishes drafts and pending work. Stale confirmation stops for fresh review even when the count is unchanged. No unintended local clear.
+D15|L|0|Private diagnostics|Use synthetic canaries. Inspect request categories, application cache keys, visible error notices and sanitized server diagnostics after edits, processing and removal.|No private values in routing, external links, cached API responses or diagnostic output. Intended same-origin saves remain functional. Preserve only redacted conclusions.
+#09|Shared|Account, retention and closure
+C01|A|0|Explicit lock and wrong identity|Sync first. Sign out and lock, try Back, offline restart, wrong password and a different trial identity. Return as the original user.|Locked content stays hidden. Another account never sees previous journal, drafts or audio. Correct online sign-in restores only the right account.
+C02|L|0|Session expiry|Expire a trial server session without explicit sign-out. Edit offline and reconnect. Authenticate the same account.|Local access remains possible. Sync asks for authentication. Queued work synchronizes once without crossing accounts.
+C03|T|0|Change password|Signed in on A and B, change A’s password, reconnect B, test both old and new credentials.|A remains signed in. Other sessions are locked on reconciliation. Old password fails and new one accesses the correct journal.
+C04|T|0|Forgotten password|On a disposable account request reset, test wrong proof then correct code and new password. Revisit all sessions.|Existing server sessions end. No reuse of spent proof. Saved data belongs to the original account when signed in again.
+C05|P|0|Trash and restore|Move expendable F3 to Recently Deleted with linked notes. Inspect Logbook, Patterns and history. Restore before the 30-day deadline.|Entry disappears from normal views. Restore returns one dream and linked saved work. Existing independent retention clocks do not restart.
+C06|T|0|Stale removal action|Move an item to trash on A. Restore on B, delete it again and try the old restore or purge action on A.|Stale action cannot silently modify the newer deletion event. Both devices agree when refreshed. No ghost entries.
+C07|P|0|Policy preview|Inspect Settings → Retention & backups offline, reconnect and preview changing audio policy and existing approvals. Cancel, then apply on fixtures only.|Default synced audio lasts until confirmation or discard. 7, 30 and 90 day options show effects and local deadlines. Cancel preserves policy. Existing approvals require explicit inclusion.
+C08|L|0|Preview races and expiry|Use seeded timestamps just before and after deadlines. Change one affected item between preview and confirmation. Check deleted dream expiry at 30 days.|Stale preview is invalidated. Expiry uses elapsed deadlines and resume catch-up. Expired or permanently purged content cannot return through a longer policy or stale restore.
+C09|L|0|Audio retention|Seed verified audio with staggered upload dates and downloads. Exercise 7, 30 and 90 day policies with server checks and reconnect.|Time starts at complete verified upload. Expired cloud copy cannot download. Secondary copies are removed on sync. Original recording device retains its original under expiry.
+C10|L|0|Suggestion clocks|Compare unapproved 30-day processing limit with approved cloud-only and Everywhere policies. Seed personal edits, explicitly retained text and tags.|Unapproved clock starts at authorization. Approval clock starts at first approval. Expiry respects scope. Independently retained words and tags survive. A contentless marker is excluded from Patterns.
+C11|P|0|Backup controls|Inspect audio exclusion default. On fictional data verify a journal backup, include audio, verify again, then disable audio backup.|Eligible verified audio is included only by choice. Disabling revokes prior audio backup access without deleting live audio. Local drafts are outside the backup.
+C12|L|0|Recovery rehearsal|In isolated infrastructure use the operator recovery runbook with current keys and removal records. Try stale backup, revoked audio, deleted account and lost-host recovery.|Valid surviving data can be staged. Stale or tampered inputs fail closed. No wiped audio or deleted identity is revived. Record rehearsal separately from independent host proof.
+C13|P|0|Clear this phone|On a fresh expendable account sync one dream. Add a local draft and pending note. Disconnect, inspect loss warning, cancel, then intentionally clear only that trial account when offered.|Cancel retains data. Confirm removes account-local state and keys. No remaining access via Back. Sign-in restores synced data only. Another account remains independent.
+C14|L|0|Clear interruption|Interrupt local clear on a lab fixture after cleanup starts and before key deletion finishes. Relaunch offline and reconcile.|Cleanup resumes or explicitly blocks access pending retry. No premature success and no readable data or recording keys after completion.
+C15|T|0|Account deletion last|On disposable C keep B offline. Cancel deletion once. Confirm with password and final confirmation on A. Keep receipt private. Reconnect B and observe acknowledgements.|No accidental deletion on cancel. Access revoked. Receipt remains pending for unreachable devices and updates after contact. Old requests fail. Same-address registration produces an empty journal.
+C16|L|0|Lost deletion response|On an isolated account drop the confirmation response after server commit. Reopen and retry recovery. Test a delayed acknowledgement.|Status can be reconciled via the limited receipt. No new account or double operation. Never report that an unreachable copy was erased.
+C17|H|0|Hosted environment|Before hosted trials review actual app, database, mail, voice, temporary files, diagnostics, support, failover, backup and recovery paths using the README evidence table.|Responsible owner records deployment-specific evidence for processing locations, access, lifetime and deletion. Local device checks cannot satisfy this row.
+C18|M|0|Close the run|Export and verify the run, record unresolved issues, remove only the trial reverse mapping and stop its server. Restore changed settings. Check the cleanup guide.|No unintended active mapping, capture or notifications. Evidence is redacted. Account and directory disposition are documented. Unrun scenarios remain open.
+</script>
+<script>
+"use strict"
+const library=[{"title":"The Shipwrecked Sailor","notice":"Shipwreck and a threat","pair":["The Odyssey","The Epic of Gilgamesh","Manu and the Fish","The Mahājanaka Jātaka","The Shipwrecked Servant","The Voyage of Bran"]},{"title":"The Odyssey","notice":"","pair":["The Epic of Gilgamesh","Manu and the Fish","The Mahājanaka Jātaka","The Shipwrecked Servant","The Voyage of Bran"]},{"title":"The Epic of Gilgamesh","notice":"Flood","pair":["Manu and the Fish","The Mahājanaka Jātaka","The Shipwrecked Servant","The Voyage of Bran","The Water-Bird","Hræsvelgr"]},{"title":"Manu and the Fish","notice":"Flood","pair":["The Mahājanaka Jātaka","The Shipwrecked Servant","The Voyage of Bran","The Water-Bird"]},{"title":"The Mahājanaka Jātaka","notice":"Shipwreck","pair":["The Shipwrecked Servant","The Voyage of Bran","The Water-Bird"]},{"title":"The Flight from Yomi","notice":"Death and pursuit","pair":["Prometheus and the Fire"]},{"title":"The Shipwrecked Servant","notice":"Storm and battle","pair":["The Voyage of Bran","The Water-Bird"]},{"title":"Daedalus and Icarus","notice":"A fall into the sea","pair":["Hræsvelgr"]},{"title":"The Voyage of Bran","notice":"","pair":["The Water-Bird","Hræsvelgr"]},{"title":"The Water-Bird","notice":"","pair":["Hræsvelgr"]},{"title":"Hræsvelgr","notice":"","pair":[]},{"title":"Prometheus and the Fire","notice":"","pair":[]}]
+const $=id=>document.getElementById(id)
+const surfaces={M:"Host",B:"Browser",P:"Installed",T:"Two phones",L:"Lab",H:"Hosted"}
+const states=["Not run","Pass","Fail","Blocked","Retest"]
+const severities=["Unrated","S0","S1","S2","S3"]
+const smoke=new Set("U01-M U02-M U03-B U04-B U05-B U07-B U08-P U09-B U09-P U10-B U10-P J01-P J02-P R02-P R06-P F01-P F07-P M01-P M04-P".split(" "))
+const groups=[],cases=[],audit=[]
+let g
+for(const line of $("data").textContent.trim().split("\n")){
+  const [id,mode,pri,title,steps,expect]=line.split("|")
+  if(id.startsWith("#")){
+    g={number:id.slice(1),version:mode,title:pri}
+    groups.push(g)
+  }else for(const code of (mode==="A"?["B","P"]:[mode])){
+    const key=id+"-"+code
+    cases.push({key,id,mode:surfaces[code],priority:"P"+pri,title,steps,expect,g,smoke:smoke.has(key)})
+  }
+}
+for(const t of library) audit.push(t.title+(t.notice?" · "+t.notice:""))
+for(const t of library) for(const other of t.pair) audit.push(t.title+" × "+other)
+const format="somna-android-2026-12-19-v1", cacheKey=format+"-tracker-"+location.pathname.split("/").pop()
+const fields={run:"Run ID",tester:"Tester alias",date:"Local date",build:"Commit / revision",phone:"Phone / Android",browser:"Browser version",peer:"Peer / route",context:"Conditions / setup"}
+const sign={measure:"Timing, voice scores and resource measurements",observations:"What was confusing at night? What surprised the tester?",remaining:"Blocked checks, accepted limitations, next owner and due date",decision:"Decision · Hold, repeat or proceed to next internal stage",reviewer:"Reviewer alias, date and next build"}
+const finding={actual:"Actual result / frequency / steps that differed",proof:"Redacted evidence reference / measured values",severity:"Severity",issue:"Issue ID(s)",owner:"Owner / due date",retest:"Retest build, date and outcome"}
+const blank=()=>({format,meta:{build:"b5e5721",...{}},checks:{},audit:{}})
+let run=blank()
+function valid(d){
+  const record=v=>v&&typeof v==="object"&&!Array.isArray(v)
+  const strings=(o,keys)=>record(o)&&Object.keys(o).every(k=>Object.hasOwn(keys,k)&&typeof o[k]==="string")
+  return record(d)&&d.format===format&&strings(d.meta,{...fields,...sign})&&record(d.checks)&&record(d.audit)
+    &&Object.entries(d.checks).every(([k,r])=>cases.some(t=>t.key===k)&&strings(r,{...finding,state:"",updated:""})&&states.includes(r.state)&&(!r.severity||severities.includes(r.severity)))
+    &&Object.entries(d.audit).every(([k,v])=>audit.includes(k)&&typeof v==="boolean")
+}
+function status(s,bad=false){$("save").textContent=s;$("save").className=bad?"warn":"good"}
+try{
+  const saved=localStorage.getItem(cacheKey)
+  if(saved){const d=JSON.parse(saved);if(!valid(d))throw Error();run=d}
+  status(saved?"Resumed local run":"No tests recorded")
+}catch{status("Local storage unavailable or invalid. Export JSON often.",true)}
+function save(){
+  try{localStorage.setItem(cacheKey,JSON.stringify(run));status("Saved locally · "+new Date().toLocaleTimeString())}
+  catch{status("Memory only · save JSON before closing",true)}
+}
+function el(tag,txt,cls){
+  const z=document.createElement(tag)
+  if(txt!==undefined)z.textContent=txt
+  if(cls)z.className=cls
+  return z
+}
+function opts(s,values){values.forEach(v=>s.add(new Option(v,v)))}
+for(const [id,values] of Object.entries({surface:Object.values(surfaces),section:groups.map(g=>g.number+" "+g.title),result:states,severity:severities}))opts($(id),values)
+function field(title,value,cb,kind="input"){
+  const l=el("label",title),z=el(kind)
+  if(kind==="select")opts(z,severities)
+  if(kind==="textarea")z.rows=2
+  z.value=value|| (kind==="select"?severities[0]:"")
+  z.addEventListener(kind==="select"?"change":"input",()=>cb(z.value))
+  l.append(z)
+  return l
+}
+const entry=t=>run.checks[t.key]||{state:states[0]}
+const isIssue=t=>["Fail","Blocked","Retest"].includes(entry(t).state)||!!entry(t).issue
+const filters=["scope","surface","section","result","priority","severity"]
+function match(t){
+  const r=entry(t),v=$("scope").value
+  if(v==="First session"&&!t.smoke||v==="Findings"&&!isIssue(t)||v==="Open checks"&&r.state==="Pass"||
+     v==="V1 + shared"&&t.g.version==="V2"||v==="V2 + shared"&&t.g.version==="V1")return false
+  if([["surface",t.mode],["priority",t.priority],["result",r.state],["severity",r.severity||"Unrated"],["section",t.g.number+" "+t.g.title]].some(([k,s])=>$(k).selectedIndex&&$(k).value!==s))return false
+  const term=$("search").value.toLowerCase().trim()
+  return !term||[t.key,t.title,t.steps,t.expect,t.g.title,...Object.values(r)].join(" ").toLowerCase().includes(term)
+}
+let visible=[]
+function counts(){
+  const passed=cases.filter(t=>entry(t).state==="Pass").length
+  $("progress").max=cases.length;$("progress").value=passed
+  $("stats").replaceChildren()
+  for(const s of states){
+    const span=el("span"),qty=cases.filter(t=>entry(t).state===s).length
+    span.append(el("b",qty,({Pass:"good",Fail:"bad",Blocked:"warn"})[s]),s)
+    $("stats").append(span)
+  }
+  const open=cases.filter(t=>entry(t).state!=="Pass")
+  const urgent=cases.filter(t=>["S0","S1"].includes(entry(t).severity)&&entry(t).state!=="Pass")
+  const gaps=cases.filter(t=>["Fail","Blocked","Retest"].includes(entry(t).state)&&(!entry(t).actual?.trim()||!entry(t).owner?.trim()))
+  $("gates").textContent=open.filter(t=>t.smoke).length+" first-session checks outstanding · "+open.filter(t=>t.priority==="P0").length+" P0 checks outstanding · "+urgent.length+" open S0/S1 · "+gaps.length+" findings missing an observation or owner. Review manually before signing."
+  $("n").textContent=visible.length+" shown of "+cases.length+" surface checks · "+new Set(cases.map(t=>t.id)).size+" scenarios · "+passed+" passed overall. Status totals include hidden checks."
+  $("auditcount").textContent=audit.filter(k=>run.audit[k]).length+" / "+audit.length+" title and pair checks completed."
+}
+function row(t){
+  const a=el("article",undefined,"row"),r=entry(t),head=el("div",undefined,"line"),name=el("div"),select=el("select"),body=el("div",undefined,"cols")
+  a.id=t.key;a.dataset.s=r.state
+  name.append(el("span",t.key,"badge"),el("small",t.mode+" · "+t.priority+(t.smoke?" · First session":"")),el("h3",t.title))
+  opts(select,states);select.value=r.state;select.setAttribute("aria-label","Result "+t.key)
+  head.append(name,select);a.append(head)
+  for(const [k,s] of [["Do",t.steps],["Expect",t.expect]]){
+    const p=el("p");p.append(el("span",k,"tag"),s);body.append(p)
+  }
+  a.append(body)
+  const d=el("details"),sum=el("summary"),wrap=el("div"),text=el("div",undefined,"cols"),meta=el("div",undefined,"meta"),report=el("p",undefined,"report printonly")
+  const refresh=()=>{
+    sum.textContent=(r.severity&&r.severity!=="Unrated"?r.severity+" · ":"")+(r.issue||"Record finding / evidence")+(r.updated?" · "+r.updated:"")
+    report.textContent="□ "+r.state+"   "+Object.keys(finding).filter(k=>r[k]&&r[k]!=="Unrated").map(k=>finding[k]+" — "+r[k]).join(" · ")
+  }
+  const change=(k,v)=>{
+    r[k]=v;r.updated=new Date().toISOString().slice(0,16).replace("T"," ")+" UTC";run.checks[t.key]=r
+    a.dataset.s=r.state
+    refresh();save();counts()
+  }
+  select.onchange=()=>{
+    change("state",select.value)
+    if(["Fail","Blocked","Retest"].includes(select.value))d.open=true
+  }
+  for(const [k,label] of Object.entries(finding)){
+    const multi=["actual","proof","retest"].includes(k)
+    ;(k==="actual"||k==="proof"?text:meta).append(field(label,r[k],v=>change(k,v),k==="severity"?"select":multi?"textarea":"input"))
+  }
+  wrap.append(text,meta);d.append(sum,wrap);d.open=$("scope").value==="Findings";a.append(d,report)
+  refresh();return a
+}
+function render(){
+  visible=cases.filter(match);const nodes=[]
+  for(const g of groups){
+    const shown=visible.filter(t=>t.g===g)
+    if(!shown.length)continue
+    nodes.push(el("h2",g.number+"   "+g.title+" · "+g.version,"group"),...shown.map(row))
+  }
+  $("list").replaceChildren(...nodes.length?nodes:[el("p","No matching checks. Try Show all checks.","box")]);counts()
+}
+function reset(scope="All checks"){
+  $("search").value="";filters.forEach(id=>$(id).selectedIndex=0);$("scope").value=scope
+  render();$("checks").scrollIntoView()
+}
+function setup(){
+  for(const [id,defs] of [["fields",fields],["sign",sign]]){
+    $(id).replaceChildren(...Object.entries(defs).map(([k,label])=>field(label,run.meta[k],v=>{run.meta[k]=v;save()},id==="sign"?"textarea":"input")))
+  }
+  $("audit").replaceChildren()
+  audit.forEach((s,i)=>{
+    if(!i||i===library.length)$("audit").append(el("h3",!i?"Full readings":"Compare both orders"))
+    const l=el("label"),b=el("input");b.type="checkbox";b.checked=!!run.audit[s]
+    b.onchange=()=>{run.audit[s]=b.checked;save();counts()};l.append(b,s);$("audit").append(l)
+  })
+  render()
+}
+$("search").oninput=render;filters.forEach(id=>$(id).onchange=render)
+$("smoke").onclick=()=>reset("First session");$("issues").onclick=()=>reset("Findings");$("all").onclick=()=>reset()
+window.addEventListener("scroll",()=>{$("up").hidden=window.scrollY<850},{passive:true})
+$("up").onclick=()=>$("top").scrollIntoView()
+function download(body,type,ext){
+  const a=el("a"),link=URL.createObjectURL(new Blob([body],{type}))
+  a.href=link;a.download="Somna-Android-"+(run.meta.run||"trial").replace(/[^a-z0-9_-]/gi,"_")+"-"+new Date().toISOString().replace(/[:.]/g,"-")+"."+ext
+  a.click();setTimeout(()=>URL.revokeObjectURL(link),5000)
+}
+$("backup").onclick=$("export").onclick=()=>download(JSON.stringify(run,null,2),"application/json","json")
+$("csv").onclick=()=>{
+  const header=["Case","Version","Area","Surface","Priority","First session","Scenario","Steps","Expected","State",...Object.values(finding),"Updated",...Object.values(fields),...Object.values(sign)]
+  const rows=cases.map(t=>{const r=entry(t);return [t.key,t.g.version,t.g.title,t.mode,t.priority,t.smoke?"Yes":"",t.title,t.steps,t.expect,r.state,...Object.keys(finding).map(k=>r[k]),r.updated]})
+  audit.forEach((s,i)=>rows.push(["Audit "+(i+1),"V2","Story audit","Installed","P1","",s,i<library.length?"Inspect title, prompt, source and notice":"Compare both orders","See M01–M08",run.audit[s]?"Checked":"Not checked",...Array(7).fill("")]))
+  const meta=Object.keys({...fields,...sign}).map(k=>run.meta[k])
+  const quote=v=>{let s=String(v??"");if(/^\s*[=+@-]/.test(s))s="'"+s;return '"'+s.replaceAll('"','""')+'"'}
+  download("\ufeff"+[header,...rows.map(r=>[...r,...meta])].map(r=>r.map(quote).join(",")).join("\r\n"),"text/csv;charset=utf-8","csv")
+}
+$("restore").onclick=()=>$("file").click()
+$("file").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return
+  try{
+    if(f.size>10000000)throw Error()
+    const d=JSON.parse(await f.text())
+    if(!valid(d))throw Error()
+    if(confirm("Replace the open run with this file? Save the current JSON first if needed.")){run=d;save();setup();reset()}
+  }catch{alert("Could not read this trial JSON. The open run was kept.")}
+  e.target.value=""
+}
+$("clear").onclick=()=>{
+  if(confirm("Export JSON before clearing. Start over and remove local results from this tracker?")&&prompt("Type CLEAR to confirm")==="CLEAR"){run=blank();save();setup();reset()}
+}
+let closed=[]
+window.onbeforeprint=()=>{
+  closed=Array.from(document.querySelectorAll(".guide details:not([open])"));closed.forEach(d=>d.open=true)
+  $("sign").querySelectorAll("textarea").forEach(z=>{z.style.height="auto";z.style.height=(z.scrollHeight+10)+"px"})
+}
+window.onafterprint=()=>{closed.forEach(d=>d.open=false);$("sign").querySelectorAll("textarea").forEach(z=>z.style.height="")}
+$("print").onclick=()=>window.print()
+setup()
+</script>
+</body></html>

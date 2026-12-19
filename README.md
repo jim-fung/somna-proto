@@ -4,6 +4,8 @@ An installable dream journal for the web. This V1 preview syncs kept dreams and 
 
 See the [V1 coverage and release checklist](docs/v1-coverage.md) for the local walkthrough results, known limits and work left before a phone trial.
 
+Open the [Android trial book](docs/android-phone-trial.html) locally in a browser to test V1 and V2. It includes USB setup, a first session, separate browser and installed checks, and a findings log. Export the run as JSON to resume later. Keep results and device details outside the repository.
+
 ## Run locally
 
 Use Bun 1.4.4. For voice analysis, put `ffmpeg` and `whisper-cli` on the server’s PATH. On this Mac they come from the Homebrew packages `ffmpeg` and `whisper.cpp`. Run these commands from the repository root.
