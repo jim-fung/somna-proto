@@ -151,14 +151,14 @@ const STORY_ENTRIES = {
   },
   "servant-on-the-raft": {
     title: "The Shipwrecked Servant",
-    place: "Han Chinese, China, as recorded by E. T. C. Werner",
-    sub: "A raft in mid-ocean",
+    place: "China · The Eight Daoist Immortals, retold by E. T. C. Werner",
+    sub: "A raft for one",
     motifs: ["boat", "water"],
-    copy: "Eight Immortals cross the sea to a god's birthday, walking on the water while their servant follows behind with the gifts. He cannot follow, so one of the Eight makes him a raft from a cypress plank. Mid-ocean a typhoon breaks it up, and servant and gifts go under. In the Dragon-king's palace below, the Immortals demand their man back, and at last he and the gifts are restored.",
-    prompt: "Did anyone notice when you fell behind, or did you find your own way through?",
-    short: "The others walk on the waves; the servant rides a raft. When it sinks, they go and ask the sea's king for him back.",
-    ref: "E. T. C. Werner, Myths and Legends of China (London: George G. Harrap & Co., 1922), Chapter VII, \"Myths of the Waters\", sections \"The Shipwrecked Servant\" and \"A Battle and its Results\", pp. 214–216. The tale is Werner's own retelling; he names no Chinese source for it.",
-    url: "https://www.gutenberg.org/cache/epub/15250/pg15250-images.html"
+    copy: "The Eight Immortals can walk on waves. Lan Caihe notices that the servant carrying their gifts cannot, so Cao Guojiu makes him a raft. A storm tips it over. A messenger takes their demand for his return to the Dragon King. Only after a battle and the intervention of other deities does the king return the servant and the gifts.",
+    prompt: "Did anyone in the dream need help getting somewhere?",
+    short: "The Immortals walk on water. Their servant needs a raft. When a storm overturns it, a messenger carries their demand for his return.",
+    ref: "E. T. C. Werner, Myths and Legends of China (1922), ch. VII, “The Shipwrecked Servant” and “A Battle and its Results”, pp. 214–216. Werner names no source for this particular episode. His Lan Ts’ai-ho and Ts’ao Kuo-chiu appear here as Lan Caihe and Cao Guojiu.",
+    url: "https://www.gutenberg.org/cache/epub/15250/pg15250-images.html#d0e3526"
   },
   "daedalus-icarus": {
     title: "Daedalus and Icarus",
