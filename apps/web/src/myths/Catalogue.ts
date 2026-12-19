@@ -96,13 +96,13 @@ const STORY_ENTRIES = {
   },
   gilgamesh: {
     title: "The Epic of Gilgamesh",
-    place: "Ancient Mesopotamia",
-    sub: "Birds above the flood",
+    place: "Ancient Mesopotamia · The Epic of Gilgamesh, Tablet XI",
+    sub: "Three birds after the flood",
     motifs: ["boat", "birds"],
-    copy: "A boat settles on Mount Nimush after a flood. Its passenger sends out a dove, a swallow and a raven. The first two fly back. The raven finds the water falling and stays away.",
+    copy: "Utanapishtim tells Gilgamesh how his boat came to rest on Mount Nimush. On the seventh day he sent out a dove. It found nowhere to land and returned. A swallow came back too. The raven saw the water receding and stayed away.",
     prompt: "Was there a sign in your dream that things were changing?",
-    short: "Birds fly from a stranded boat as the flood waters recede. One stays away.",
-    ref: "Epic of Gilgamesh, Tablet XI, flood account. English translation by Maureen Gallery Kovacs, p. 3.",
+    short: "Utanapishtim sends out three birds. The dove and swallow return to the boat. The raven does not.",
+    ref: "Epic of Gilgamesh, Tablet XI, flood account. Utanapishtim tells Gilgamesh his story. English translation by Maureen Gallery Kovacs, electronic edition by Wolf Carnahan (1998), PDF p. 3.",
     url: "https://www.sjsu.edu/people/cynthia.rostankowski/courses/HUM177AF17/Lecture%2001%20Epic%20of%20Gilgamesh%20-%20Tablet%20XI.pdf#page=3"
   },
   "manu-and-the-fish": {
