@@ -118,14 +118,14 @@ const STORY_ENTRIES = {
   },
   "seven-days-at-sea": {
     title: "The Mahājanaka Jātaka",
-    place: "Buddhist (Pāli tradition), India, as recorded in the Jātaka collection",
-    sub: "Seven days swimming for an unseen shore",
+    place: "Buddhist tradition · A Pāli Jātaka",
+    sub: "Seven days at sea",
     motifs: ["boat", "water"],
-    copy: "A prince sails for the golden land to raise the fortune that will win back his father's throne. Mid-ocean, the ship breaks apart and everyone aboard is lost but him. For seven days he swims, until a goddess whose charge is the sea sees him, questions him, and carries him through the air to a city whose crown is waiting.",
-    prompt: "What did you keep doing even when you could not tell whether it was working?",
-    short: "His ship breaks up mid-ocean and all aboard are lost but him. Seven days he swims alone; on the seventh, heaven notices.",
-    ref: "The Jātaka, or Stories of the Buddha's Former Births, vol. VI, ed. E. B. Cowell, translated by E. B. Cowell and W. H. D. Rouse (Cambridge University Press, 1907), No. 539: Mahājanaka-Jātaka, pp. 22–24.",
-    url: "https://sacred-texts.com/bud/j6/j6005.htm"
+    copy: "In this story of a former life of the Buddha, Prince Mahājanaka swims for seven days after a shipwreck. Maṇimekhalā, guardian of the sea, asks why he keeps swimming when he may never reach land. He answers that he can still make the effort. She carries him to a mango grove at Mithilā.",
+    prompt: "Was there anything you kept trying in the dream? What was that like?",
+    short: "After seven days in the water, Mahājanaka is still swimming. The guardian of the sea asks him why.",
+    ref: "Mahājanaka-Jātaka, no. 539, The Jātaka, vol. VI, pp. 22–24. E. B. Cowell and W. H. D. Rouse (1907). This episode ends before the question of who will rule Mithilā is settled.",
+    url: "https://vellumandveil.com/buddhism/the-jataka-6/no-539"
   },
   "izanagi-yomi": {
     title: "The Flight from Yomi",
