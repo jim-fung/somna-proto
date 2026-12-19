@@ -129,14 +129,14 @@ const STORY_ENTRIES = {
   },
   "izanagi-yomi": {
     title: "The Flight from Yomi",
-    place: "Japan, as recorded in the Kojiki (712)",
-    sub: "The rock behind him",
+    place: "Japan · Kojiki, 712",
+    sub: "A flame in Yomi",
     motifs: ["fire"],
-    copy: "Izanagi follows his dead wife into Yomi, the land of the dead. He lights one small flame, sees what she has become, and runs. A head-dress and a comb thrown behind him become grapes and bamboo shoots, and peaches at the pass hold off her pursuers, until he hauls a great rock up and blocks the way between the living and the dead.",
-    prompt: "When your dream ended, what did you carry out of it, and what stayed behind?",
-    short: "A god flees the land of the dead and hauls a rock across the pass, closing the way he came.",
-    ref: "The Kojiki (Record of Ancient Matters), Part II, \"The Land of Hades\". English translation by Basil Hall Chamberlain, 1882.",
-    url: "https://www.sacred-texts.com/shi/kojiki.htm"
+    copy: "Izanagi follows his wife Izanami into Yomi, the land of the dead. She asks him not to look while she seeks leave to return. He lights a tooth from his comb and looks. As he flees, three peaches turn back the forces pursuing him. Izanami follows him herself. He blocks the pass with a boulder. Across it they say farewell.",
+    prompt: "What, if anything, stayed with you when you woke?",
+    short: "Izanami asks Izanagi not to look. He lights a flame and looks. They part on opposite sides of a boulder.",
+    ref: "Kojiki (Records of Ancient Matters), §IX, “The Land of Hades”, translated by Basil Hall Chamberlain (1882). The heading uses Chamberlain’s term for Yomi.",
+    url: "https://en.wikisource.org/wiki/Kojiki_%28Chamberlain%2C_1882%29/Section_9"
   },
   "crossing-from-tulan": {
     title: "The Crossing from Tulan",
