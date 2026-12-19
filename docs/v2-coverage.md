@@ -1,21 +1,39 @@
 # Somna V2 coverage · 19 December 2026
 
-**Both V2 sections — Self-reflection and World Mythologies — are implemented in the checkout and typechecked. Nothing in them has been run in a browser, an installed build or on a phone, and the library's stories await review by the product owners.**
+**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. Testing on phones and editorial review of the 14 stories remain open.**
 
-## How to read the estimate
-
-This is an engineering estimate from reading the code as it stands on 19 December 2026. The verification pass was skipped on instruction: nothing described here was exercised in a browser, a built app or on a phone, and no observation of any kind was recorded for V2 in this round. The only mechanical evidence is the typecheck, `bun run check` (`effect-tsgo tsc --noEmit`), which completed with no errors across the checkout while the documentation was still being written.
-
-Every statement below says what the code is written to do, not what was seen to happen. Unlike the V1 note, this one does not score the plan's outcomes: it records where each capability is written and what would have to be exercised before the sections can be trusted with a real journal.
-
-| Area | In place | Still open |
+| Area | Verified locally | Still open |
 | --- | --- | --- |
-| [Notes](../apps/web/src/notes/Notes.ts) | Runtime-validated note model • Encrypted storage beside the dream's linked data • Sync through the existing path • Two-version conflicts settled by the person • Removal with the dream | Behaviour in a running app |
-| [Self-reflection and the Jungian lens](../apps/web/src/notes/Reflection.ts) | Six prompts in two layers • Waking feelings • A draft per prompt • Link to World Mythologies | Behaviour in a running app |
-| [World Mythologies](../apps/web/src/myths/Mythologies.ts) | Catalogue of 14 stories browsed by 6 images • Reading with its source • Comparison of two stories • One connection per story and per pair | Behaviour in a running app; the library's wording, sources and framing (see Library) |
-| [Logbook marker](../apps/web/src/pages/LogbookPage.ts) | Entry point to both sections on a chosen saved dream • Marker on entries with a two-version note, linking to the section that settles it | Behaviour in a running app |
-| [Motif art](../packages/ui/src/MotifArt.ts) | Three wide banners • A square scene per image • A line glyph per image • Themes through the palette variables | Checks at 320 px, 200% text and with a screen reader |
-| [Docs](../README.md) | A V2 section in the [README](../README.md) • Both help views, in the app ([`HelpPage.ts`](../apps/web/src/pages/HelpPage.ts)) and public ([`help.html`](../apps/web/public/help.html)) | Checking the wording against the app as it runs |
+| [Notes](../apps/web/src/notes/Notes.ts) | Saving after a conflict, encrypted draft recovery, purge and clear preview | Sync and conflict handling between two physical devices |
+| [Self-reflection](../apps/web/src/notes/Reflection.ts) | Personal and Jungian prompts, feelings, handoff to the library | Installed app suspension and restart |
+| [World Mythologies](../apps/web/src/myths/Mythologies.ts) | Offline browsing, story and pair notes, source link privacy | Product owners’ review of wording, sources and cultural framing |
+| [Logbook](../apps/web/src/pages/LogbookPage.ts) | Conflict links, loading, failure, search and paging | Navigation on a phone |
+| [Motif art](../packages/ui/src/MotifArt.ts) | Three themes, narrow layout, enlarged text, virtual screen reader | Native screen readers and phone text scaling |
+
+## T15 verification on 19 December 2026
+
+Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic account on a loopback Bun server. Both upgraded from journal migration 12 to 13. The checks exercised an offline service worker and the browser database. The profiles ran headless. Physical phones, Home Screen installation and native assistive technology still need separate checks.
+
+| Check | Observations |
+| --- | --- |
+| Build and upgrade | `bun run check` and `bun run build` passed. A waiting update took over after the old pages closed. Both profiles listed 25 existing dreams across two pages. |
+| Offline editing | A full offline browser restart recovered drafts and saved notes across personal and Jungian prompts, single stories and comparisons. Waking was exercised with and without feelings. Reversing the story pair reopened the same draft. A simulated draft write failure displayed a warning and left the words editable. |
+| Concurrent edits | Both Logbooks showed a link to the right section after conflicting offline edits. Choosing the current or alternate version cleared the marker on both profiles. An edit against a deletion also presented both choices. An open draft survived a restart after choosing a version and could still be saved after sync acknowledged the choice. A later independent change still required confirmation. |
+| Deletion | Permanent removal on one profile removed the other profile’s dream, three linked notes, local draft and conflict marker. The database check used copies of the disposable journal and its write-ahead log. |
+| Search and paging | Searching narrowed the list to one result. Loading, a simulated storage failure and a search with no matches showed no conflict link. Reset restored the first 24 entries and the older page held the remaining one. |
+| Navigation | An ordinary dream link opened both sections collapsed. The Jungian lens button opened and scrolled to World Mythologies, kept keyboard focus on the button and preserved both drafts. |
+| Source privacy | Browsing made no external requests. Clicking a source opened a new tab without an opener or referrer. The intercepted GET contained the fixed citation address and no journal data. A local reply stood in for the publisher. |
+| Clear this phone | The preview counted two local drafts and one unsynced saved note. Delaying a draft update until after the preview changed its contents without changing the count. Confirmation stopped and asked for another review. |
+| Layout | At 320 CSS pixels with 200% root text, a thumbnail left about 20 px for a story title. Stacking the thumbnail restored about 129 px. All three themes passed at normal and double text size. Banners retained their aspect ratios, chips wrapped and the page had no horizontal overflow or CSP errors. |
+| Accessibility | Guidepup’s virtual screen reader included ✓ in the saved prompt’s button name. Decorative SVGs were hidden and silent. Native pronunciation of the check mark is unverified. |
+| Catalogue changes | A scratch build removed one story. Its saved connection and comparison disappeared from the list while the dream stayed usable. Both notes returned with the original catalogue. A story with no shared image offered all 12 other stories in the reduced catalogue. |
+
+### Changes verified during the pass
+
+- `94656d0` lets an open draft follow the chosen conflict version through sync. Another edit still prompts a choice between keeping the draft and using the saved note.
+- `0b39589` adds [local draft storage](../packages/database/browser/draftStore.ts) in migration 13. Only saved notes sync. Drafts are encrypted per account and cleared on save, removal or permanent dream deletion.
+- `f51bd69` stacks thumbnails when enlarged text leaves too little room for titles.
+- `59f04e8` counts note drafts in the clear preview and checks for changes to their contents before clearing.
 
 ## What is in place
 
@@ -29,7 +47,7 @@ Every statement below says what the code is written to do, not what was seen to 
 
 **Motif art.** Three wide banners drawn as SVG over the palette's colour variables — the reflection shore, the lens crossing and the library hills — plus a square scene and a line glyph for each of the six images. The stars come out in the darker themes and the birds in Daylight. The drawings carry no text and are hidden from assistive technology, and they are built from SVG presentation attributes only, so nothing depends on inline styles.
 
-**Docs.** A V2 section in the README and the two help views — one in the app and one public — are written as part of this round. Their wording is not repeated here, and nothing in them has been checked against the app as it runs.
+**Draft durability.** The [draft writer](../apps/web/src/notes/Drafts.ts) waits for 400 ms of quiet and also tries to flush when the page is hidden. Force-quitting before the write finishes can lose the latest edits. A storage warning means the current draft may exist only in the open editor. Clearing this phone removes drafts, and synced backups cannot restore them.
 
 ## Library
 
@@ -56,9 +74,9 @@ The stories from living oral traditions — Māori, Yoruba, K'iche' Maya and the
 
 ## Conditions before wider use
 
-The [V1 conditions](v1-coverage.md) still apply. For the V2 sections, add:
+The [V1 conditions](v1-coverage.md) still apply. V2 also needs the following checks.
 
 1. **Review the library.** Have the product owners review the wording, the sources and the cultural framing of every story, especially those from living oral traditions named above, and settle how the two modern citations are used. Adding or changing a story's wording never changes its id, so stored notes survive a review.
-2. **Run the sections.** Open Self-reflection and World Mythologies in a browser, an installed build and on a phone, and exercise writing, removing, revisiting, the offline catalogue and the source links.
-3. **Check the two-version flow across two devices.** Write one note from two devices, let the conflict appear, settle it in the section where it is marked, and confirm nothing was overwritten and the loser is not silently lost.
-4. **Check the art.** Look at the banners, thumbnails and glyphs at 320 px and at 200% text, and with a screen reader.
+2. **Try the installed app on iPhone and Android.** Exercise writing, removing, revisiting, offline reading and source links. Check recovery after backgrounding, closing and reopening the app.
+3. **Repeat conflicts on separate phones.** Edit the same note offline on each phone, reconnect, follow the marker and settle the conflict. Repeat with one side deleted and verify the outcome on both phones.
+4. **Check native accessibility.** Confirm VoiceOver and TalkBack announce the saved state and skip decorative art. Check titles, contrast and controls at large system text sizes.

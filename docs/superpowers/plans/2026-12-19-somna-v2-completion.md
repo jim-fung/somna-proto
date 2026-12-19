@@ -30,7 +30,7 @@ The scope questions went unanswered, so these are my calls. Flip any on review.
 **Order:** T09, T10 and T12 in parallel → T11 → T13 → T14 → T15.
 
 ## Progress
-Executed on 2026-12-19 by an orchestrating thread with parallel subagents, at the owner's instruction. Every task below was reviewed by a fresh reviewer. The record of what is in place and what is still open is `docs/v2-coverage.md`.
+Executed on 2026-12-19 by an orchestrating thread with parallel subagents, at the owner's instruction. The initial implementation tasks were reviewed individually. The record of what is in place and what is still open is `docs/v2-coverage.md`.
 
 - [x] T09 — Catalogue that grows by data
 - [x] T10 — Motif art module
@@ -38,7 +38,7 @@ Executed on 2026-12-19 by an orchestrating thread with parallel subagents, at th
 - [x] T12 — Flag notes with two versions in the Logbook. Added in execution: one scoped CSS rule so the marker reads as a link on a phone, and a recovery in `Notes.ts` for a note that was removed offline on two devices.
 - [x] T13 — First real library: 14 stories and 6 images (boat, shore, birds, water, flying, fire). Each source was checked independently. The wording and the sources await the product owners' review.
 - [x] T14 — Docs and help
-- [ ] T15 — Verification pass: skipped on the owner's instruction. `bun run check` passed; nothing was run in a browser, a build or a phone.
+- [x] T15 — Local verification completed on 19 December 2026 after the initial deferral. See [results and remaining phone checks](../../v2-coverage.md). Two Canary profiles and a virtual screen reader were used. Draft recovery required local migration 13, extending the original storage scope.
 
 ---
 
