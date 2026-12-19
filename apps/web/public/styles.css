@@ -1088,6 +1088,16 @@ a.mn-tag { color: inherit; text-decoration: none; }
 .motif-art { display: block; width: 100%; height: auto; aspect-ratio: 352 / 96; margin: 0; border-radius: var(--radius-md); }
 .motif-art-midnight { opacity: .92; }
 .motif-thumb { display: block; width: 2.6rem; height: 2.6rem; border-radius: .6rem; flex: none; }
+/* World Mythologies reads its story lists in text units: when the text is large for the phone,
+   a story's thumbnail moves above its title instead of squeezing it. The list is the container,
+   never the section, so nothing else laid out inside the section is contained. */
+.mythology .tr-entry:has(.tr-lesson) { container: mythology / inline-size; }
+@container mythology (max-width: 14em) {
+  .mythology .tr-lesson { grid-template-columns: minmax(0, 1fr) auto; align-items: start; row-gap: .6rem; }
+  .mythology .tr-lesson > .motif-thumb { grid-column: 1; grid-row: 1; }
+  .mythology .tr-lesson > .tr-copy { grid-column: 1; grid-row: 2; }
+  .mythology .tr-lesson > span:last-child { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+}
 .entry-meta .quiet-link { font-size: inherit; text-decoration: underline; text-underline-offset: .15em; }
 
 /* --- 17. Dream page: reading view + editor ------------------------------------ */
