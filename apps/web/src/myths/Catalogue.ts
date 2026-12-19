@@ -184,14 +184,14 @@ const STORY_ENTRIES = {
   },
   "maui-fishes-up-the-land": {
     title: "Māui Fishes Up the Land",
-    place: "Māori, New Zealand, as recorded by Sir George Grey in Polynesian Mythology (1855)",
-    sub: "The great fish that became the North Island",
+    place: "Māori · Aotearoa New Zealand · One telling of Te Ika-a-Māui",
+    sub: "The fish that stirred beneath the canoe",
     motifs: ["boat", "water"],
-    copy: "Māui stows away in his brothers' canoe and lures them far out to sea, beyond sight of land. He baits his enchanted hook with his own blood and casts it; it sinks to the floor of the ocean and catches in the doorway of a sunken house. When he hauls, a great fish rises — the land that becomes the North Island. His brothers' knives carve its hills and valleys.",
-    prompt: "Did anything come up only after great effort — and what became of it afterwards?",
-    short: "Far from shore, Māui hauls a great fish up from the sea floor: the island. His brothers' knives give it hills and valleys.",
-    ref: "Sir George Grey, Polynesian Mythology and Ancient Traditional History of the New Zealand Race, as Furnished by Their Priests and Chiefs (London: John Murray, 1855), chapter \"The Legend of Maui\", pp. 42–45.",
-    url: "https://archive.org/download/polynesianmythol00grey/polynesianmythol00grey_djvu.txt"
+    copy: "From his brothers’ canoe, Māui catches his hook in the doorway of a house beneath the sea. As he chants and pulls, a great fish rises. He asks his brothers to wait while he goes to make an offering. They cut into the fish too soon. The gods are angered and the fish thrashes. In this telling, its movements shape the hills and valleys of Te Ika-a-Māui, the North Island.",
+    prompt: "If the landscape in your dream changed, what did you notice?",
+    short: "Māui asks his brothers to wait for an offering. They cut the catch too soon. The great fish moves, and the land takes shape.",
+    ref: "One telling published in English by George Grey in Polynesian Mythology (1855), “The Legend of Maui”, pp. 39–45. Māori accounts of the land and the canoe vary by region.",
+    url: "https://archive.org/details/polynesianmythol00grey/page/39/mode/1up"
   },
   "water-bird": {
     title: "The Water-Bird",
