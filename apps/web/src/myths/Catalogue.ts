@@ -107,13 +107,13 @@ const STORY_ENTRIES = {
   },
   "manu-and-the-fish": {
     title: "Manu and the Fish",
-    place: "Vedic India, as recorded in the Śatapatha Brāhmaṇa",
-    sub: "Saved by the fish he reared",
+    place: "Vedic India · Śatapatha Brāhmaṇa",
+    sub: "The fish Manu raised",
     motifs: ["boat", "water"],
-    copy: "While washing his hands, Manu finds a little fish that begs to be reared, promising to save him from a coming flood. He keeps it first in a jar, then a pit, then the sea, where it grows huge. When the waters rise he boards a ship; the fish tows it to the northern mountain. As the water sinks, Manu climbs down alone.",
+    copy: "A small fish slips into Manu’s hands as he washes. It asks for protection from bigger fish and promises to save him from a flood. Manu keeps it in a jar, then a pit. Once it is large, he takes it to sea. When the waters rise, he ties his ship to its horn and the fish leads him to a mountain.",
     prompt: "Did you look after anything, or did anything look after you?",
-    short: "A little fish asks to be reared, then saves its keeper from a flood. It tows his ship to a mountain.",
-    ref: "Śatapatha Brāhmaṇa, Kanda I, Adhyāya 8, Brāhmaṇa 1, paragraphs 1–6. English translation by Julius Eggeling, Sacred Books of the East, vol. 12, Part 1 (Oxford, 1885).",
+    short: "Manu shelters a little fish. When the flood comes, that fish tows his ship to a mountain.",
+    ref: "Śatapatha Brāhmaṇa 1.8.1.1–6. Julius Eggeling, trans., Sacred Books of the East, vol. XII, Part I (Oxford, 1882). The fish in this passage of the Vedic ritual text goes unnamed.",
     url: "https://www.wisdomlib.org/hinduism/book/satapatha-brahmana-english/d/doc63144.html"
   },
   "seven-days-at-sea": {
