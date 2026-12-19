@@ -4,7 +4,7 @@
  * reading work offline. The catalogue is data: adding a story is writing its
  * id once in the id list and its entry once beside the others, and nothing
  * else changes. Ids never change once shipped, because stored notes are
- * keyed by them. Each entry is an original retelling of one passage, with
+ * keyed by them. Each entry is one telling of a passage, with
  * its citation and a link to the passage online. Nothing here says what a
  * story means: it stays in its own context and its relevance is left to the
  * reader.
@@ -65,6 +65,8 @@ export const Story = Schema.Struct({
   prompt: Schema.String,
   /** The citation, as shown under Source & context. */
   ref: Schema.String,
+  /** What the link to the passage online is called, named for that source. */
+  sourceLabel: Schema.String,
   /** The passage online. Opens only when the reader asks for it. */
   url: Schema.String.check(Schema.isPattern(/^https:\/\//))
 })
@@ -81,6 +83,7 @@ const STORY_ENTRIES = {
     prompt: "Did anything in your dream turn out differently from how it first appeared?",
     short: "A sailor mistakes the sound of a serpent for another wave. The creature that frightens him later brings news of home.",
     ref: "Papyrus Hermitage 1115, lines 38–44, 56–73 and 108–121. O Conto do Náufrago (2023), pp. 18–19, 22–24 and 30–31. Portuguese translation and notes by Ronaldo Gurgel Pereira, introduction by Thais Rocha da Silva and Pereira.",
+    sourceLabel: "Open the Portuguese PDF at p. 18",
     url: "https://research.unl.pt/ws/portalfiles/portal/75853005/2023_Conto_do_Naufrago.pdf#page=18"
   },
   odyssey: {
@@ -92,6 +95,7 @@ const STORY_ENTRIES = {
     prompt: "If you remember arriving somewhere, what was the first thing you noticed?",
     short: "The Phaeacians carry a sleeping Odysseus onto the sand of his home island.",
     ref: "Homer, Odyssey, Book 13, lines 93–125, especially 113–125. English translation by A. T. Murray. Perseus Digital Library.",
+    sourceLabel: "Read the passage",
     url: "https://beta.perseus.tufts.edu/urn:cts:greekLit:tlg0012.tlg002.perseus-eng3:13.93/"
   },
   gilgamesh: {
@@ -103,6 +107,7 @@ const STORY_ENTRIES = {
     prompt: "Was there a sign in your dream that things were changing?",
     short: "Utanapishtim sends out three birds. The dove and swallow return to the boat. The raven does not.",
     ref: "Epic of Gilgamesh, Tablet XI, flood account. Utanapishtim tells Gilgamesh his story. English translation by Maureen Gallery Kovacs, electronic edition by Wolf Carnahan (1998), PDF p. 3.",
+    sourceLabel: "Open the English PDF at p. 3",
     url: "https://www.sjsu.edu/people/cynthia.rostankowski/courses/HUM177AF17/Lecture%2001%20Epic%20of%20Gilgamesh%20-%20Tablet%20XI.pdf#page=3"
   },
   "manu-and-the-fish": {
@@ -114,6 +119,7 @@ const STORY_ENTRIES = {
     prompt: "Did you look after anything, or did anything look after you?",
     short: "Manu shelters a little fish. When the flood comes, that fish tows his ship to a mountain.",
     ref: "Śatapatha Brāhmaṇa 1.8.1.1–6. Julius Eggeling, trans., Sacred Books of the East, vol. XII, Part I (Oxford, 1882). The fish in this passage of the Vedic ritual text goes unnamed.",
+    sourceLabel: "Read the passage",
     url: "https://www.wisdomlib.org/hinduism/book/satapatha-brahmana-english/d/doc63144.html"
   },
   "seven-days-at-sea": {
@@ -125,6 +131,7 @@ const STORY_ENTRIES = {
     prompt: "Was there anything you kept trying in the dream? What was that like?",
     short: "After seven days in the water, Mahājanaka is still swimming. The guardian of the sea asks him why.",
     ref: "Mahājanaka-Jātaka, no. 539, The Jātaka, vol. VI, pp. 22–24. E. B. Cowell and W. H. D. Rouse (1907). This episode ends before the question of who will rule Mithilā is settled.",
+    sourceLabel: "Open the chapter",
     url: "https://vellumandveil.com/buddhism/the-jataka-6/no-539"
   },
   "izanagi-yomi": {
@@ -136,6 +143,7 @@ const STORY_ENTRIES = {
     prompt: "What, if anything, stayed with you when you woke?",
     short: "Izanami asks Izanagi not to look. He lights a flame and looks. They part on opposite sides of a boulder.",
     ref: "Kojiki (Records of Ancient Matters), §IX, “The Land of Hades”, translated by Basil Hall Chamberlain (1882). The heading uses Chamberlain’s term for Yomi.",
+    sourceLabel: "Open section IX",
     url: "https://en.wikisource.org/wiki/Kojiki_%28Chamberlain%2C_1882%29/Section_9"
   },
   "crossing-from-tulan": {
@@ -147,6 +155,7 @@ const STORY_ENTRIES = {
     prompt: "If there was a place in your dream, what do you remember about it?",
     short: "The ancestors cross on stones in the sand as the water divides. The telling leaves a question about how they made it across.",
     ref: "Popol Wuj, K’iche’ Maya sacred history. Allen J. Christenson, Popol Vuh, Mesoweb edition (2007), pp. 195–199 and 206. Compare Luis Enrique Sam Colop’s annotated Spanish translation, PDF p. 150, note 243.",
+    sourceLabel: "Open the English PDF at p. 206",
     url: "https://www.mesoweb.com/publications/Christenson/PopolVuh.pdf#page=206"
   },
   "servant-on-the-raft": {
@@ -158,6 +167,7 @@ const STORY_ENTRIES = {
     prompt: "Did anyone in the dream need help getting somewhere?",
     short: "The Immortals walk on water. Their servant needs a raft. When a storm overturns it, a messenger carries their demand for his return.",
     ref: "E. T. C. Werner, Myths and Legends of China (1922), ch. VII, “The Shipwrecked Servant” and “A Battle and its Results”, pp. 214–216. Werner names no source for this particular episode. His Lan Ts’ai-ho and Ts’ao Kuo-chiu appear here as Lan Caihe and Cao Guojiu.",
+    sourceLabel: "Read the passage",
     url: "https://www.gutenberg.org/cache/epub/15250/pg15250-images.html#d0e3526"
   },
   "daedalus-icarus": {
@@ -169,6 +179,7 @@ const STORY_ENTRIES = {
     prompt: "If you remember moving in your dream, how did it feel?",
     short: "Daedalus shows his son a path between the waves and the sun. Delighted by flight, Icarus climbs until the wax gives way.",
     ref: "Ovid, Metamorphoses 8.183–235 (Latin line numbers). English translation by Brookes More (1922). Perseus Digital Library.",
+    sourceLabel: "Read the passage",
     url: "https://www.perseus.tufts.edu/hopper/text?doc=Perseus%3Atext%3A1999.02.0028%3Abook%3D8%3Acard%3D183"
   },
   "voyage-of-bran": {
@@ -180,6 +191,7 @@ const STORY_ENTRIES = {
     prompt: "Was there anything in your dream that might have looked different to someone else?",
     short: "Bran rows across the sea. To Manannán, approaching in his chariot, the same stretch is a flowering plain.",
     ref: "Immram Brain, edited and translated by Kuno Meyer, The Voyage of Bran Son of Febal, vol. 1 (1895), §§7, 30–34. The woman’s song and the meeting at sea come from different parts of the tale.",
+    sourceLabel: "Read the parallel text at §32",
     url: "https://iso.ucc.ie/Immram-brain/Immram-brain-text.html#Section_32"
   },
   "maui-fishes-up-the-land": {
@@ -191,6 +203,7 @@ const STORY_ENTRIES = {
     prompt: "If the landscape in your dream changed, what did you notice?",
     short: "Māui asks his brothers to wait for an offering. They cut the catch too soon. The great fish moves, and the land takes shape.",
     ref: "One telling published in English by George Grey in Polynesian Mythology (1855), “The Legend of Maui”, pp. 39–45. Māori accounts of the land and the canoe vary by region.",
+    sourceLabel: "Open the book at p. 39",
     url: "https://archive.org/details/polynesianmythol00grey/page/39/mode/1up"
   },
   "water-bird": {
@@ -202,6 +215,7 @@ const STORY_ENTRIES = {
     prompt: "Did anything in your dream make you look twice?",
     short: "The crabs know their enemy by its pink legs. On a water-rat’s advice the bird tucks one away, and the crabs pass it by.",
     ref: "M. I. Ogumefu, Yoruba Legends (1929), ch. XIII, “The Water-Bird”, pp. 20–21. This English collection names no individual teller here. Its preface judges stories by a Christian standard.",
+    sourceLabel: "Read the chapter",
     url: "https://vellumandveil.com/african-traditions/yl/xiii-the-water-bird"
   },
   "sedna-and-the-fulmar": {
@@ -213,6 +227,7 @@ const STORY_ENTRIES = {
     prompt: "What, if anything, would you like to remember from your dream?",
     short: "Sedna asks to go home. In the storm her father turns against her. In this telling she survives the crossing.",
     ref: "Franz Boas, “Sedna and the Fulmar” (1888), pp. 583–585, first prose account. Boas credits the Oqomiut and Akudnirmiut, in his spelling. This excerpt stops at the return to shore. The song that follows tells a different ending.",
+    sourceLabel: "Read the passage",
     url: "https://www.gutenberg.org/files/42084/42084-h/42084-h.htm#social_religion_sedna"
   },
   "hraesvelg": {
@@ -224,6 +239,7 @@ const STORY_ENTRIES = {
     prompt: "Did your dream have a force you could feel but never see?",
     short: "Gangleri wonders where wind comes from. Hárr tells of a giant whose outspread wings send it across the world.",
     ref: "Snorri Sturluson, Prose Edda, Gylfaginning XVIII, translated by Arthur Gilchrist Brodeur (1916), p. 32. Hárr answers Gangleri in prose and then quotes a verse.",
+    sourceLabel: "Open the scan and transcription at p. 32",
     url: "https://en.wikisource.org/wiki/Page:The_Prose_Edda_%281916_translation_by_Arthur_Gilchrist_Brodeur%29.pdf/64"
   }
 } satisfies Record<StoryId, Omit<Story, "id">>
@@ -244,7 +260,7 @@ export const BROWSABLE_STORIES: ReadonlyArray<Story> = STORIES.filter((story) =>
 
 /** The one question a comparison asks about the dream. Nothing answers it but the reader. */
 export const PAIR_QUESTION =
-  "What feels familiar across the two stories? Where does your dream take a different turn?"
+  "What stands out in each story? Does either bring anything from your dream to mind?"
 
 /**
  * What a connection is about: one story, or two different stories. A pair is

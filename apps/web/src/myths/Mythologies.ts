@@ -196,8 +196,7 @@ const heldSubject = (subject: Subject | undefined): boolean =>
 const heldKey = (key: NoteKey | null): boolean => heldSubject(subjectAt(key))
 
 /** What is said about stories held for review: the story is away from the browse, the person's words are not. */
-const heldNote = (stories: ReadonlyArray<Story>): string =>
-  `Under review: ${stories.map((story) => `“${story.title}”`).join(" and ")} ${stories.length === 1 ? "is" : "are"} not offered in the browse for now, and the retelling isn't shown. Your own words stay and can be saved, changed or removed.`
+const HELD_NOTE = "These stories are under review. You can still edit, save or remove your connections."
 
 /** A subject's own notes only. Other connections, reflections and conflicts are not its to show or settle. */
 const savedIn = (value: DreamNotes | null, key: string | null): SavedNote | undefined =>
@@ -368,7 +367,8 @@ const examples = (h: H, motif: Motif, value: DreamNotes | null, locked: boolean)
     h.h3.children("Curated examples"),
     found.map((story) => h.button.attrs({ type: "button" }).class("tr-lesson")
       .on("click", Message.OpenedStory({ story: story.id })).children(
-        MotifThumb(h, story.motifs[0]),
+        // The image being browsed, which is not always the story's first one.
+        MotifThumb(h, motif),
         // Wraps on a narrow screen; the place and line stay under the title.
         h.span.class("tr-copy").children(
           h.small.children(story.place),
@@ -399,8 +399,6 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
       : [{ key, title: titleOf(subject), text: conn.text, held: true, draft: true }]
   })
   const items = [...own, ...drafted]
-  const underReview = items.flatMap(({ key }) => storiesOf(subjectAt(key)!))
-    .filter((story, at, all) => isHeld(story.id) && all.findIndex((other) => other.id === story.id) === at)
   // Nothing at all for a dream with only personal reflections.
   if (items.length === 0) return null
   return h.section.class("tr-entry").attr("aria-label", "My notes").children(
@@ -409,7 +407,7 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
       variant: "quiet", size: "sm", disabled: locked, onPress: Message.OpenedConnection({ key })
     }).children(`${title}${held ? (draft ? " (draft, under review)" : " (under review)") : ""}: ${excerpt(text)}`))),
     // Said once for every held item above.
-    underReview.length > 0 && h.p.class("tr-note").children(heldNote(underReview)),
+    items.some((item) => item.held) && h.p.class("tr-note").children(HELD_NOTE),
     own.some(({ note }) => note.pending) && h.small.children("Waiting to sync")
   )
 }
@@ -428,10 +426,10 @@ const passage = (h: H, story: Story, words: string) =>
     h.details.children(
       h.summary.children(`Source & context · ${story.title}`),
       h.p.class("tr-note").children(story.ref),
-      h.p.class("tr-note").children("This is a retelling of one passage. Other versions may differ."),
+      h.p.class("tr-note").children("This is one telling. Other versions may differ."),
       // Opens online, in a new tab, only when pressed. The link carries nothing but the address.
       h.a.attrs({ href: story.url, target: "_blank", rel: "noopener noreferrer" })
-        .children(Icon(h, ExternalLink), `Read the passage online: ${story.title} (opens in a new tab)`)
+        .children(Icon(h, ExternalLink), `${story.sourceLabel}: ${story.title} (opens in a new tab)`)
     )
   )
 
@@ -450,7 +448,8 @@ const reading = (h: H, key: NoteKey, value: DreamNotes | null, locked: boolean, 
   if (story === undefined) return [h.p.class("tr-note").children("That story isn't in this catalogue.")]
   const saved = savedIn(value, key)
   return [
-    h.p.class("tr-note").children(`${story.place} · Short reading`),
+    // The place is said once, with the reading below it.
+    h.p.class("tr-note").children("Short reading"),
     ExploreBanner(h, "library", theme),
     passage(h, story, story.copy),
     h.div.class("tr-actions").children(
@@ -482,7 +481,8 @@ const compare = (h: H, key: NoteKey, value: DreamNotes | null, locked: boolean, 
         : `Read ${story.title} alongside another story.`),
       others.map((other) => h.button.attrs({ type: "button" }).class("tr-lesson")
         .on("click", Message.ChoseOther({ story: other.id })).children(
-          MotifThumb(h, other.motifs[0]),
+          // An image the two share, when they share one; else the story's own, which claims no match.
+          MotifThumb(h, other.motifs.find((image) => story.motifs.includes(image)) ?? other.motifs[0]),
           h.span.class("tr-copy").children(h.small.children(other.place), h.strong.children(other.title)),
           h.span.attr("aria-hidden", "true").children("›")
         ))
@@ -508,7 +508,7 @@ const pair = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, locked
       shared !== "" && h.p.class("tr-note").children(`Shared image · ${shared}`),
       h.h3.children("Two stories"),
       h.p.class("tr-note").children(
-        "Each story stays in its own place and time. Where they meet and what that means for your dream is yours to say."
+        "These images help you browse. Each story has its own context. You decide whether the stories have anything in common."
       ),
       // Beside another story each passage is shown in its short form.
       readingsOf(model, key).map((story) => passage(h, story, story.short))
@@ -548,9 +548,11 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
   // A story held for review keeps its wording back: not its retelling, and not its question.
   const held = stories.filter((story) => isHeld(story.id))
   const lead = stories[0]
-  const question = pairReadings
-    ? PAIR_QUESTION
-    : lead === undefined ? "" : isHeld(lead.id) ? `Your connection to “${lead.title}”` : lead.prompt
+  // With a story held, the pair's question would ask about wording that is not shown, so the
+  // label only names the connection the person already has.
+  const question = held.length > 0
+    ? pairReadings ? "Your connection to these two stories" : `Your connection to “${lead?.title ?? ""}”`
+    : pairReadings ? PAIR_QUESTION : lead === undefined ? "" : lead.prompt
   return [
     h.section.class("tr-entry").attr("aria-label", "My connection").children(
       h.p.class("tr-note").children(titleIn(model, key)),
@@ -564,7 +566,7 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
           : pairReadings ? "Back to the two readings" : "Back to the reading")
       ),
       // Said here, where the retelling would be: what is withheld and what is not.
-      held.length > 0 && Notice(h, { tone: "info", children: [heldNote(held)] }),
+      held.length > 0 && Notice(h, { tone: "info", children: [HELD_NOTE] }),
       h.details.children(
         h.summary.children("Revisit the dream and reading"),
         parts.length === 0
@@ -574,8 +576,14 @@ const connection = (h: H, model: Model, key: NoteKey, value: DreamNotes | null, 
           ? h.p.class("tr-note").children(`“${story.title}” is under review, so its retelling is not shown here.`)
           : h.p.class("tr-note").children(`${story.title} · ${story.copy}`))
       ),
+      // Nothing is written until the notes are open. A held connection has no reading to fall back
+      // to, so until then the person's own words are shown, not edited.
+      value === null && h.div.class("tr-stack").children(
+        conn.touched && conn.text.trim() !== "" && h.blockquote.children(h.p.children(conn.text)),
+        h.p.class("tr-note").attr("role", "status").children("This connection can be edited once your notes are open.")
+      ),
       // The question is the only prompt. It assumes nothing about the dream, and nothing interprets it.
-      conflict === undefined && h.form.class("tr-stack").on("submit", Message.RequestedSave()).children(
+      conflict === undefined && value !== null && h.form.class("tr-stack").on("submit", Message.RequestedSave()).children(
         TextArea(h, {
           key: "connection:" + key,
           label: question,
@@ -886,7 +894,9 @@ export const Mythologies = Html.component({
                 : reading(h, subject, value, locked, writable, h.props.theme)
           : [
             ExploreBanner(h, "library", h.props.theme),
-            h.p.class("tr-note").children("Choose an image. Explore how it appears in different stories."),
+            h.p.class("tr-note").children(
+              "These stories come from different places, times and traditions. Choose an image to browse. You decide whether anything connects to your dream."
+            ),
             h.div.class("tr-actions").attr("role", "group").attr("aria-label", "Filter by image").children(
               MOTIFS.map((motif) => h.button.attrs({
                 type: "button", "aria-pressed": filter === motif.id ? "true" : "false"
