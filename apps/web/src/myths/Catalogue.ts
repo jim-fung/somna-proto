@@ -217,14 +217,14 @@ const STORY_ENTRIES = {
   },
   "hraesvelg": {
     title: "Hræsvelgr",
-    place: "Norse, Iceland, as recorded in the Prose Edda (thirteenth century)",
-    sub: "The giant whose wings make the wind",
+    place: "Medieval Iceland · Snorri Sturluson’s Prose Edda",
+    sub: "Where does the wind come from?",
     motifs: ["birds", "flying"],
-    copy: "At the far northern edge of the sky a giant sits in the shape of an eagle. When he spreads his wings to fly, the wind lifts from beneath them and travels over all the world of people. No one ever sees the wind itself.",
+    copy: "Gangleri asks how the wind can stir the sea and fan a fire when nobody can see it. Hárr tells him of Hræsvelgr, a giant in eagle feathers who sits at the northern edge of the sky. When he spreads his wings to fly, the wind rises beneath them.",
     prompt: "Did your dream have a force you could feel but never see?",
-    short: "An eagle-shaped giant sits at heaven's northern edge. The wind is what his wings do.",
-    ref: "Snorri Sturluson, The Prose Edda, Gylfaginning, section XVIII (\"Whence comes the wind?\"), p. 32. English translation by Arthur Gilchrist Brodeur, The American-Scandinavian Foundation, New York, 1916.",
-    url: "https://archive.org/details/proseedda00snor/page/32/mode/2up"
+    short: "Gangleri wonders where wind comes from. Hárr tells of a giant whose outspread wings send it across the world.",
+    ref: "Snorri Sturluson, Prose Edda, Gylfaginning XVIII, translated by Arthur Gilchrist Brodeur (1916), p. 32. Hárr answers Gangleri in prose and then quotes a verse.",
+    url: "https://en.wikisource.org/wiki/Page:The_Prose_Edda_%281916_translation_by_Arthur_Gilchrist_Brodeur%29.pdf/64"
   }
 } satisfies Record<StoryId, Omit<Story, "id">>
 
