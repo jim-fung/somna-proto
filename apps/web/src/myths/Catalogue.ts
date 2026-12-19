@@ -85,13 +85,13 @@ const STORY_ENTRIES = {
   },
   odyssey: {
     title: "The Odyssey",
-    place: "Ancient Greece",
-    sub: "A sleeping passenger",
+    place: "Ancient Greece · Homer’s Odyssey",
+    sub: "Home before waking",
     motifs: ["boat", "shore"],
-    copy: "Odysseus reaches Ithaca asleep. His Phaeacian hosts carry him from the ship in his bedding and leave his gifts by an olive tree. His voyage ends before he wakes.",
-    prompt: "In your dream, did you feel in charge of where things were going, or carried along?",
-    short: "Odysseus is asleep when others carry him ashore in Ithaca.",
-    ref: "Homer, Odyssey, Book 13, lines 93–125. English translation by A. T. Murray, Perseus Digital Library.",
+    copy: "Odysseus sleeps through his arrival on Ithaca. The Phaeacians lift him out of the ship, sheet and rug and all, and lay him on the sand. They set his gifts beside an olive tree, away from the path. Then they sail away.",
+    prompt: "If you remember arriving somewhere, what was the first thing you noticed?",
+    short: "The Phaeacians carry a sleeping Odysseus onto the sand of his home island.",
+    ref: "Homer, Odyssey, Book 13, lines 93–125, especially 113–125. English translation by A. T. Murray. Perseus Digital Library.",
     url: "https://beta.perseus.tufts.edu/urn:cts:greekLit:tlg0012.tlg002.perseus-eng3:13.93/"
   },
   gilgamesh: {
