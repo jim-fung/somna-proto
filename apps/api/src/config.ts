@@ -35,7 +35,8 @@ export interface ApiConfigService {
 /**
  * Process settings from the environment:
  *   PORT                 listening port, default 4173
- *   SOMNA_ORIGIN         explicit HTTPS origin for directly trusted TLS or a local reverse proxy
+ *   SOMNA_ORIGIN         explicit HTTPS origin for directly trusted TLS or a local reverse proxy, or
+ *                        http://somna-lab[-name].localhost:<port> for one named journal on loopback
  *   SOMNA_HOST           bind address, loopback unless explicitly set with a certificate and key
  *   SOMNA_TLS_CERT       PEM file for direct HTTPS
  *   SOMNA_TLS_KEY        matching key file
@@ -59,9 +60,17 @@ export class ApiConfig extends Context.Service<ApiConfig, ApiConfigService>()("@
       const origin = yield* Config.String("SOMNA_ORIGIN").pipe(Config.withDefault(`http://localhost:${port}`))
       const cert = yield* Config.String("SOMNA_TLS_CERT").pipe(Config.withDefault(""))
       const key = yield* Config.String("SOMNA_TLS_KEY").pipe(Config.withDefault(""))
+      // Plain HTTP is confined to names that always mean this machine: localhost itself, or one
+      // named journal under it. A session cookie belongs to a host name, never to a port, so
+      // journals that differ only by port on localhost replace each other's sign-in; a name of
+      // its own keeps each one apart. Nothing is accepted beyond the single origin named here.
+      const lab = new RegExp(`^http://somna-lab(?:-[a-z0-9]{1,24})?\\.localhost:${port}$`).test(origin)
       if (!URL.canParse(origin) || new URL(origin).origin !== origin ||
-        (!origin.startsWith("https://") && origin !== `http://localhost:${port}`)) {
-        return yield* new InvalidConfig({ key: "SOMNA_ORIGIN", reason: "expected a single HTTPS origin" })
+        (!origin.startsWith("https://") && origin !== `http://localhost:${port}` && !lab)) {
+        return yield* new InvalidConfig({
+          key: "SOMNA_ORIGIN",
+          reason: "expected a single HTTPS origin, http://localhost:<port> or http://somna-lab[-name].localhost:<port>"
+        })
       }
       if (!!cert !== !!key || (host !== "127.0.0.1" && !cert) || (cert && !origin.startsWith("https://"))) {
         return yield* new InvalidConfig({ key: "SOMNA_HOST", reason: "non-loopback requires HTTPS, certificate and key" })
