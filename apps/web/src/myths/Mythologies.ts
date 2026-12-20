@@ -422,6 +422,8 @@ const myNotes = (h: H, model: Model, value: DreamNotes, locked: boolean) => {
  */
 const passage = (h: H, story: Story, words: string) => {
   const note = contentNote(story.id)
+  // Use the citation’s own page number. A scan on an HTML page such as .pdf/64 is a normal web link.
+  const pdfPage = /\.pdf#page=(\d+)$/i.exec(story.url)?.[1]
   return h.div.class("tr-entry").children(
     h.p.class("tr-note").children(story.place),
     h.h4.children(story.title),
@@ -438,9 +440,11 @@ const passage = (h: H, story: Story, words: string) => {
       h.summary.children(`Source & context · ${story.title}`),
       h.p.class("tr-note").children(story.ref),
       h.p.class("tr-note").children("This is one telling. Other versions may differ."),
-      // Opens online, in a new tab, only when pressed. The link carries nothing but the address.
+      pdfPage !== undefined && h.p.class("tr-note").children(
+        `If the file downloads, open it from Downloads. In your PDF viewer, go to page ${pdfPage}.`
+      ),
       h.a.attrs({ href: story.url, target: "_blank", rel: "noopener noreferrer" })
-        .children(Icon(h, ExternalLink), `${story.sourceLabel} · ${story.title} (opens in a new tab)`)
+        .children(Icon(h, ExternalLink), `${story.sourceLabel} · ${story.title} (${pdfPage === undefined ? "opens in a new tab" : "may download"})`)
     )
   )
 }

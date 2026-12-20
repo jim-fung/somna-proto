@@ -84,7 +84,7 @@ const STORY_ENTRIES = {
     prompt: "Did anything in your dream turn out differently from how it first appeared?",
     short: "A sailor mistakes the sound of a serpent for another wave. The creature that frightens him later brings news of home.",
     ref: "Papyrus Hermitage 1115, lines 38–44, 56–73 and 108–121. O Conto do Náufrago (2023), pp. 18–19, 22–24 and 30–31. Portuguese translation and notes by Ronaldo Gurgel Pereira, introduction by Thais Rocha da Silva and Pereira.",
-    sourceLabel: "Open the Portuguese PDF at p. 18",
+    sourceLabel: "Portuguese PDF",
     url: "https://research.unl.pt/ws/portalfiles/portal/75853005/2023_Conto_do_Naufrago.pdf#page=18"
   },
   odyssey: {
@@ -108,7 +108,7 @@ const STORY_ENTRIES = {
     prompt: "Was there a sign in your dream that things were changing?",
     short: "Utanapishtim sends out three birds. The dove and swallow return to the boat. The raven does not.",
     ref: "Epic of Gilgamesh, Tablet XI, flood account. Utanapishtim tells Gilgamesh his story. English translation by Maureen Gallery Kovacs, electronic edition by Wolf Carnahan (1998), PDF p. 3.",
-    sourceLabel: "Open the English PDF at p. 3",
+    sourceLabel: "English PDF",
     url: "https://www.sjsu.edu/people/cynthia.rostankowski/courses/HUM177AF17/Lecture%2001%20Epic%20of%20Gilgamesh%20-%20Tablet%20XI.pdf#page=3"
   },
   "manu-and-the-fish": {
@@ -156,7 +156,7 @@ const STORY_ENTRIES = {
     prompt: "If there was a place in your dream, what do you remember about it?",
     short: "The ancestors cross on stones in the sand as the water divides. The telling leaves a question about how they made it across.",
     ref: "Popol Wuj, K’iche’ Maya sacred history. Allen J. Christenson, Popol Vuh, Mesoweb edition (2007), pp. 195–199 and 206. Compare Luis Enrique Sam Colop’s annotated Spanish translation, PDF p. 150, note 243.",
-    sourceLabel: "Open the English PDF at p. 206",
+    sourceLabel: "English PDF",
     url: "https://www.mesoweb.com/publications/Christenson/PopolVuh.pdf#page=206"
   },
   "servant-on-the-raft": {
