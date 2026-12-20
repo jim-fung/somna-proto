@@ -2,9 +2,9 @@
 
 An installable dream journal for the web. This V1 preview syncs kept dreams and unreviewed recordings across devices using the same account and Bun server. Use a disposable email, a unique sample password and fictional material, including for recordings.
 
-See the [V1 coverage and release checklist](docs/v1-coverage.md) for the local walkthrough results, known limits and work left before a phone trial.
+See the [V1 coverage and release checklist](docs/v1-coverage.md) for the local walkthrough results, known limits and work left before wider use.
 
-Open the [Android trial book](docs/android-phone-trial.html) locally in a browser to test V1 and V2. It includes USB setup, a first session, separate browser and installed checks, and a findings log. Export the run as JSON to resume later. Keep results and device details outside the repository.
+Open the [Android trial book](docs/android-phone-trial.html) locally in a browser to test V1 and V2 on one handset. It includes USB setup, a first session, separate browser and installed checks, and a findings log. Export the run as JSON to resume later. Keep results and device details outside the repository.
 
 ## Run locally
 
@@ -50,11 +50,11 @@ This operator-only command reads the private development inbox. Enter the newest
 
 After deletion the signed-out screen shows an opaque receipt. Server completion and device acknowledgements are tracked separately. A device holding the status credential can learn only its own decision and acknowledge the matching revision. A deletion receipt cannot read a journal. Close and reopen Somna online to retry after an interrupted response. An unreachable installation or a lost status credential can leave the receipt pending indefinitely. Registering the address again creates a fresh identity.
 
-## Use two devices
+## Sync and private network setup
 
 For a local walkthrough, open [Somna](http://localhost:4173) in two independent browser profiles. Create a sample account in one and sign in to that account in the other. Two tabs in one profile share local storage.
 
-On physical phones, use one HTTPS address that both phones can reach and a matching certificate they trust. The address `localhost` points back to each phone. To run on a private network, substitute the server’s actual private interface, DNS name and PEM paths below. Keep certificate keys outside the repository. The origin must include any nonstandard port and omit the trailing slash.
+For a private network trial, use an HTTPS address that the phone can reach and a certificate it trusts. Without USB forwarding, `localhost` points back to the phone. To run on a private network, substitute the server’s actual private interface, DNS name and PEM paths below. Keep certificate keys outside the repository. The origin must include any nonstandard port and omit the trailing slash.
 
 ```sh
 bun run build
@@ -247,4 +247,4 @@ For support, share only the build revision, browser family and version, operatio
 
 ## Scope of this build
 
-This preview runs on one Bun host. Browser expiry checks use the last observed clock, elapsed time and server reconciliation. A clock change during an entirely unobserved offline interval can remain undetectable. Off-host provisioning, independent rollback protection, production key custody and evidence from unreachable devices remain open. Host-loss recovery requires explicitly configured witness mode. The hosted EU/EEA environment and email relay remain undecided. Self-reflection and World Mythologies passed [local verification in two Chrome Canary profiles](docs/v2-coverage.md). The editorial revisions are in place. Cultural consultation and final publication decisions remain open. Real Android and iPhone installation, microphone interruptions, background behavior, accessibility and storage durability still need a physical trial.
+This preview runs on one Bun host. Browser expiry checks use the last observed clock, elapsed time and server reconciliation. A clock change during an entirely unobserved offline interval can remain undetectable. Off-host provisioning, independent rollback protection, production key custody and evidence from unreachable devices remain open. Host-loss recovery requires explicitly configured witness mode. The hosted EU/EEA environment and email relay remain undecided. Self-reflection and World Mythologies passed [local verification in two Chrome Canary profiles](docs/v2-coverage.md). The editorial revisions are in place. Cultural consultation and final publication decisions remain open. The Android trial covered installation and the V2 checklist. Installed iPhone testing and wider checks for microphone interruptions, background behavior, accessibility and storage durability remain open.

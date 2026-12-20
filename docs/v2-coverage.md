@@ -1,18 +1,24 @@
-# Somna V2 coverage · 19 December 2026
+# Somna V2 coverage · 20 December 2026
 
-**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. The library has 15 stories, including 12 available to readers. Three await cultural review. Phone trials and final publication decisions remain open.**
+**Self-reflection and World Mythologies passed the local T15 checks in two Canary profiles. The library has 15 stories, including 12 available to readers. Three await cultural review. All 25 V2-specific Android checks passed across five sessions. Shared checks, iPhone testing and publication decisions remain open.**
 
 | Area | Verified locally | Still open |
 | --- | --- | --- |
-| [Notes](../apps/web/src/notes/Notes.ts) | Saving after a conflict, encrypted draft recovery, purge and clear preview | Sync and conflict handling between two physical devices |
-| [Self-reflection](../apps/web/src/notes/Reflection.ts) | Personal and Jungian prompts, feelings, handoff to the library | Installed app suspension and restart |
+| [Notes](../apps/web/src/notes/Notes.ts) | Saving after a conflict, encrypted draft recovery, purge and clear preview | Session expiry, interrupted recovery and storage pressure |
+| [Self-reflection](../apps/web/src/notes/Reflection.ts) | Personal and Jungian prompts, feelings, handoff to the library | Extended suspension and reboot |
 | [World Mythologies](../apps/web/src/myths/Mythologies.ts) | Offline browsing, story and pair notes, source link privacy | Cultural consultation, permissions review and product owner sign-off |
-| [Logbook](../apps/web/src/pages/LogbookPage.ts) | Conflict links, loading, failure, search and paging | Navigation on a phone |
+| [Logbook](../apps/web/src/pages/LogbookPage.ts) | Conflict links, loading, failure, search and paging | Spoken navigation with TalkBack and VoiceOver |
 | [Motif art](../packages/ui/src/MotifArt.ts) | Three themes, narrow layout, enlarged text, virtual screen reader | Native screen readers and phone text scaling |
+
+## Android trial scope · 20 December 2026
+
+The [Android trial](android-phone-trial.html) uses one handset. The 21 scenarios that required two physical phones have been removed from the checklist and sign-off requirements. They were never run. The two-profile results below remain the evidence for concurrent edits and conflict resolution.
+
+The Android trial covered all 18 V2 P0 checks and seven P1 checks across builds through `4c3d96d`. The final session verified over-limit drafts and all 12 live source links. Saves in that session were local because the trial account was signed out.
 
 ## T15 verification on 19 December 2026
 
-Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic account on a loopback Bun server. Both upgraded from journal migration 12 to 13. The checks exercised an offline service worker and the browser database. The profiles ran headless. Physical phones, Home Screen installation and native assistive technology still need separate checks.
+Two disposable Google Chrome Canary 162 profiles on macOS used one synthetic account on a loopback Bun server. Both upgraded from journal migration 12 to 13. The checks exercised an offline service worker and the browser database. The profiles ran headless. That pass did not exercise a physical handset, Home Screen installation or native assistive technology.
 
 | Check | Observations |
 | --- | --- |
@@ -95,7 +101,7 @@ Invite compensated reviewers familiar with each specific tradition. Share the dr
 - Typecheck and production build passed after each story. All original IDs and 91 possible unordered keys still resolve in both directions. At that point the review holds left 40 distinct reachable pairs, including the fallback choices for the sole available Fire story.
 - A separate synthetic journal created on `d5728e3` retained a saved Sedna connection, a Māui draft and a Sedna–Odyssey draft through the browser update. Each remained accessible offline under **My notes**. Reopening the dream and reading showed no held text.
 - On `ee700e7`, headless Chrome Canary checked all 11 available readings and 40 possible comparisons offline. Content disclosures opened by keyboard, protected the passages before opening and showed notices again when revisiting. Source details remained independently available. The filter images, comparison images and enlarged layout were checked at 320 CSS pixels and 200% root text size.
-- Three previous Sacred Texts destinations returned HTTP 403 to Canary. Their replacement chapters opened in Canary. An isolated run intercepted all 11 public source clicks and confirmed the expected GET destination, with no request body, opener or referrer. Link behaviour on a physical phone remains unverified.
+- Three previous Sacred Texts destinations returned HTTP 403 to Canary. Their replacement chapters opened in Canary. An isolated run intercepted all 11 public source clicks and confirmed the expected GET destination, with no request body, opener or referrer. The later Android trial covered live destinations.
 
 ### Adding a second Fire reading
 
@@ -110,6 +116,5 @@ Invite compensated reviewers familiar with each specific tradition. Share the dr
 The [V1 conditions](v1-coverage.md) still apply. V2 also needs the following checks.
 
 1. **Review the library.** Complete the consultations and publication decisions above. Confirm the final wording with the product owners, then recheck both reading lengths, disclosures and saved connections.
-2. **Try the installed app on iPhone and Android.** Exercise writing, removing, revisiting, offline reading and source links. Check recovery after backgrounding, closing and reopening the app.
-3. **Repeat conflicts on separate phones.** Edit the same note offline on each phone, reconnect, follow the marker and settle the conflict. Repeat with one side deleted and verify the outcome on both phones.
-4. **Check native accessibility.** Confirm VoiceOver and TalkBack announce the saved state and skip decorative art. Check titles, contrast and controls at large system text sizes.
+2. **Check the installed app on iPhone.** Exercise writing, removing, revisiting, offline reading and source links. Check recovery after backgrounding, closing and reopening the app.
+3. **Check native accessibility.** Confirm VoiceOver and TalkBack announce the saved state and skip decorative art. Check titles, contrast and controls at large system text sizes.
