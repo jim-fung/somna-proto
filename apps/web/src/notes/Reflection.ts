@@ -374,9 +374,9 @@ const editor = (h: H, model: Model, topic: Topic, value: DreamNotes | null) => {
       key: `answer:${topic}`,
       label: prompt.question,
       value: draft.text,
-      error: tooLong(draft) ? `Use up to ${NOTE_LIMITS.textMaxLength} characters.` : null,
+      error: tooLong(draft) ? `Shorten your text to ${NOTE_LIMITS.textMaxLength} characters to save.` : null,
       rows: 3,
-      maxlength: NOTE_LIMITS.textMaxLength,
+      description: `${draft.text.trim().length} / ${NOTE_LIMITS.textMaxLength} characters`,
       placeholder: "Write in your own words…",
       disabled: locked,
       onUpdate: (text) => Message.UpdatedText({ topic, text })

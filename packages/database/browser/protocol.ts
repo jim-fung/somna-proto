@@ -4,7 +4,7 @@ import { PolicyState, TrashAction, TrashItem } from "../../domain/src/retention.
 import { ApprovalDecision, ChangePage, Digest, DownloadStep, ReplicaState, SyncOperation, SyncRecord, SyncValue } from "../../domain/src/sync.ts"
 import { TrainingEdit, TrainingItem, TrainingRecord } from "../../domain/src/training.ts"
 import { ReviewChoices, VoiceApproval, VoiceItem } from "../../domain/src/voice.ts"
-import { NOTE_LIMITS, NoteKey, WakingFeeling, WAKING_FEELINGS } from "../../domain/src/notes.ts"
+import { NoteKey, WakingFeeling, WAKING_FEELINGS } from "../../domain/src/notes.ts"
 import { isJournalErrorCode, type JournalErrorCode } from "./errors.ts"
 
 export const PROTOCOL = 5
@@ -32,7 +32,8 @@ const VoiceMime = Schema.declare(
 /** One stored note draft: the slot it belongs to, its words, and the stamp it began on. */
 export const NoteDraftRow = Schema.Struct({
   key: NoteKey,
-  text: Schema.String.pipe(Schema.check(Schema.isMaxLength(NOTE_LIMITS.textMaxLength))),
+  // Allow a paste to survive a restart while the writer shortens it to the saved note limit.
+  text: Schema.String.pipe(Schema.check(Schema.isMaxLength(DREAM_LIMITS.textMaxLength))),
   feelings: Schema.Array(WakingFeeling).pipe(Schema.check(Schema.isMaxLength(WAKING_FEELINGS.length))),
   // The stamp exactly as the section froze it, whatever fields its rule carries.
   // It is read back by the section's own schema, never by this one.

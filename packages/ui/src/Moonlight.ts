@@ -106,6 +106,7 @@ export const TextField = <M>(h: Html.H<M>, options: TextFieldOptions<M>) =>
   })
 
 export interface TextAreaOptions<M> {
+  readonly description?: string
   readonly key: string
   readonly label: string
   readonly value: string
@@ -127,6 +128,7 @@ export const TextArea = <M>(h: Html.H<M>, options: TextAreaOptions<M>) =>
     props: {
       invalid: options.error !== null,
       filled: options.value !== "",
+      described: options.description !== undefined,
       disabled: options.disabled
     },
     view: (field) =>
@@ -141,6 +143,7 @@ export const TextArea = <M>(h: Html.H<M>, options: TextAreaOptions<M>) =>
           })
           .value(options.value)
           .on("input", ({ value }) => options.onUpdate(value)),
+        options.description !== undefined && field.description(h.small).children(options.description),
         field.error(h.p.class("mn-error"))?.children(options.error ?? "")
       )
   })
