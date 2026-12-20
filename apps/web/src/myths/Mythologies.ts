@@ -693,9 +693,16 @@ export const Mythologies = Html.component({
       return model
     },
     // The other section asked for this one: back to the browse view with the entry open. Every draft and the chosen image stay.
-    Called: ($) => $.model.busy ? $.model
-      : $.set({ ...$.model, open: true, subject: null, first: null, page: "reading", removeOpen: null, removing: null })
-        .run(HtmlCommand.scrollIntoView(panel, () => Component.noop, { block: "start" })),
+    // An open connection editor stays exactly as it is, mounted with its words: the call only brings the entry into view.
+    Called: ($) => {
+      const { model } = $
+      if (model.busy) return $.model
+      const editing = model.page === "connection" && model.subject !== null
+      return $.set(editing
+        ? { ...model, open: true }
+        : { ...model, open: true, subject: null, first: null, page: "reading", removeOpen: null, removing: null })
+        .run(HtmlCommand.scrollIntoView(panel, () => Component.noop, { block: "start" }))
+    },
     PickedMotif: ($, { motif }) => ({ ...$.model, filter: motif }),
     OpenedStory: ($, { story }) => $.model.busy ? $.model
       : { ...$.model, subject: keyOfStory(story), first: null, page: "reading", removeOpen: null, removing: null },
